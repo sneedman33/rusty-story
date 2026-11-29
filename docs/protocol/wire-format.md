@@ -76,7 +76,7 @@ field, so Rusty Story:
 * hand-encodes `EntityPosition` yaw/pitch, which can be negative fixed-point
   values.
 
-Captured game-authored frames are still replayed raw. See `docs/phase1.md`.
+Captured game-authored frames are still replayed raw. See `docs/features.md`.
 
 The generated proto is authoritative for field numbers. The outer dispatch
 ids are in `docs/protocol/packet-ids.md`.

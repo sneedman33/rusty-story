@@ -9,141 +9,25 @@ The workspace crates and built binary keep their historical `vs-*` names
 
 ## Status
 
-Phase 0 is complete:
+Rusty Story is in active development and already runs the official Vintage
+Story 1.22.7 client against official `.vcdbs` saves.
 
-* [x] Decompiled all five shipped assemblies with ILSpy 11.2
-* [x] Extracted the exact 1.22.7 protobuf schema from metadata
-* [x] Generated packet id tables and a machine-readable schema
-* [x] Recovered TCP framing, compression, limits and auth flow
-* [x] Captured a real handshake + full join and validated the schema against them
-* [x] Documented the join state machine and asset model
+* **Implemented:** protocol/login, native save read/write, chunk and map
+  streaming, survival and inventory, crafting and stations, containers, land
+  claims, waypoints and prospecting, core mobs and combat, persistence, metrics and
+  load tooling.
+* **Partial:** native worldgen edge cases, dynamic lighting, scripted boss
+  phases, trading and uncommon villager actions, and large-scale production
+  validation.
+* **Pending:** mod support, additional dimensions and the 1k/256 and 5k/512
+  production targets.
 
-Phase 1 is implemented:
+See [docs/features.md](docs/features.md) for the complete feature list and
+[docs/missing-features.md](docs/missing-features.md) for compatibility details.
 
-* [x] Rust workspace: `vs-proto`, `vs-wire`, `vs-server`
-* [x] Big-endian framing, zstd, protobuf codec
-* [x] Login token, identification, ServerReady
-* [x] RequestJoin, world-load sequence, ClientLoaded, ClientPlaying
-* [x] Optional fixture asset/world replay for real-client testing
-* [x] End-to-end capture validation with zero unknown fields
+## Community
 
-See [docs/phase1.md](docs/phase1.md).
-
-Phase 2 has started:
-
-* [x] `vs-assets` crate and `vsxtool`
-* [x] Asset id/code registry from the official `ServerAssets` frame
-* [x] Standalone `data/serverassets.frame` and `--assets-frame`
-* [x] 14 KB minimal flat-world asset frame (`tools/assets/build_minimal_assets.py`)
-* [ ] Vanilla JSON asset loader and real `ServerAssets` generation
-* [ ] Game-compatible negative-`int32` encoder
-
-See [docs/phase2.md](docs/phase2.md).
-
-Phase 3 has started:
-
-* [x] Experimental flat-world chunk generator (`--flat-world`)
-* [x] Game-compatible block palette + bit-packed zstd layer
-* [x] Full-sunlight empty chunks and surface light approximation
-* [x] Generated flat MapChunks with 32x32 heightmaps
-* [x] Generated placeholder MapRegions with official map dimensions
-* [x] TCP position fallback and chunk streaming on chunk crossings
-* [x] Chunk de-duplication and unload packets for streamed chunks
-* [x] Basic chat echo over TCP
-* [x] Dedicated writer task with 10-second server pings
-* [x] Server-side capture validation
-* [x] Real climate/forest/landform MapRegion data from official saves
-* [ ] Real-client rendering check of the flat world
-
-See [docs/phase3.md](docs/phase3.md).
-
-Phase 4 has started:
-
-* [x] Shared world state and per-connection player entities
-* [x] Block breaking and placing with `SetBlock` broadcasts
-* [x] Survival mode by default with a crafting/gathering starting kit
-* [x] Block drops into the player inventory
-* [x] Placement consumes blocks in survival mode
-* [x] Simple tool durability on block breaking
-* [x] Persistent hotbar, backpack, character, mouse and crafting-grid slots
-* [x] Clayforming from the 88 vanilla `clayformingrecipes`, with persisted
-  16x16x16 voxel forms, recipe selection and clay replenishment
-* [x] Anvil smithing from the 290 vanilla `smithingrecipes`, including work
-  items, voxel hits/upsets/splits, recipe selection, rotation and completion
-* [x] Firepit fuel, heating, open-fire smelting and cooking-pot recipes; timed
-  barrel recipes, sealing and liquid outputs
-* [x] 1:1 vanilla grid crafting from the 12,995 ServerAssets recipes:
-  vanilla fast-search order, shaped/shapeless rules, tags, exact attribute
-  subsets, tools/durability and breaking, returned stacks, attribute
-  copy/merge, average durability, slab mode, nugget counts, armor repair,
-  fishing bait, quenchable buffs, liquid-container contents, pie slicing,
-  chiseled-block combining, food-freshness carry-over and shift crafting
-* [x] Creative inventory parsing and server-side hotbar tracking
-* [x] Every block in the creative menu can be selected and placed
-* [x] Block edit persistence in the writable `.vcdbs`
-* [x] Background world simulation: random crop/sapling/leaf/fire ticks,
-  finite water/lava spreading/receding, falling sand/gravel/snow,
-  snow/ice melt, seasonal snow accumulation, torch burnout, farmland moisture
-  and rain
-* [x] Server-side chests, crates, bookshelves and tool racks with open/close,
-  slot moves, shift transfers, drops and persistence; official-save container
-  inventories are adopted without modifying the save
-* [x] Mining-tier/tool gating, log/stairs/beam placement orientation and
-  chunk decor breaking/drops
-* [x] Cattail/papyrus/tule/sedge harvesting: knife/sickle/scythe leaves the
-  harvested root block, roots drop separately, and harvested reeds regrow
-* [x] Vanilla-shaped land claims with `/land`, claim protection, permissions,
-  persistence and the `allowLandClaiming` world-config switch
-* [x] Sign text/pigment editing and persistence through the vanilla sign
-  block-entity packets
-* [x] Vanilla-formula mechanical networks, pulverizer/helve-hammer timing,
-  oriented gear ratios and brakes, plus crucible alloy smelting and
-  tool/ingot mold fill/hardening and casting
-* [x] Vanilla item pickup cadence/range and player-drop delay; thrown stones,
-  slings, arrows and spears use the vanilla projectile speeds/gravity and
-  spawn visible recoverable projectile entities
-* [x] Oven baking stages, perishable spoilage, armor mitigation, melee tool
-  wear, fall/drowning damage, bed spawns and `/sleep`, and manual quern
-  grinding
-* [x] Live mob, ground-item, projectile and knapping-surface persistence in
-  the writable `.vcdbs` server state, restored on startup
-* [x] Player spawn, position, held-item and despawn sync
-* [x] Broadcast chat and join/leave notices
-* [x] Ticking calendar broadcast to clients
-* [x] Autosave, Ctrl-C/SIGTERM save
-* [x] Health, melee and projectile damage, death, gear drops and respawn
-* [x] Ground item entities with gravity, merging and pickup
-* [x] Character skin selection, persistence and equipment sync
-* [x] Entity attributes/tags and walk/idle animation controls
-* [x] Official Vintage Story save (`.vcdbs`) terrain loading
-* [x] Official MapChunk/MapRegion, decor and block-entity streaming
-* [x] Official player data import (inventory, spawn, game mode, move speed)
-* [x] Flat-world and official-save server-side player collision
-* [x] UDP movement handshake/input with TCP fallback
-* [x] Hunger, nutrition, body temperature, wetness, temporal stability,
-  character classes and food consumption
-* [x] Saved entity (animal/dropped-item) loading from official saves
-* [ ] Collision for captured/replay chunks and richer block behavior
-
-See [docs/phase4.md](docs/phase4.md).
-
-Phase 5 scalability work is in progress:
-
-* [x] Bounded per-connection outbound queues with snapshot coalescing
-* [x] Shared encoded/compressed broadcast frames (`Arc<[u8]>`)
-* [x] Spatial interest management with a 256-player visible cap
-* [x] Observer-sharded snapshot workers, one batched TCP bulk-position frame
-* [x] Chunk cache, missing-chunk-only generation, batch frame reuse
-* [x] Chunk-indexed block edits and off-thread autosave
-* [x] Event-driven global player roster for the player list
-* [x] Optional CPU pinning with NUMA topology logging
-* [x] Synthetic `vs-load` protocol load harness
-* [x] UDP movement transport with token handshake and TCP fallback
-* [ ] Official-client validation of dynamic spawn/despawn and 256 visible players
-* [ ] Zone actors for mobs/entities and cross-zone handoff
-* [ ] Production admission control
-
-See [docs/scalability.md](docs/scalability.md).
+Join the Rusty Story Discord: <https://discord.gg/sMA225FpX>
 
 ## Layout
 
@@ -153,10 +37,7 @@ crates/vs-wire/        TCP framing + zstd
 crates/vs-assets/      asset registry and vsxtool
 crates/vs-server/      the Rusty Story server
 docs/protocol/         protocol specification (start here)
-docs/phase1.md         Phase 1 status and limitations
-docs/phase2.md         Phase 2 asset-registry status
-docs/phase3.md         Phase 3 flat-world chunk experiment
-docs/phase4.md         survival/inventory/crafting behavior
+docs/features.md       feature list and implementation status
 docs/scalability.md    interest management, snapshot workers and load testing
 docs/server-config.md  serverconfig.json keys and precedence
 docs/server-commands.md chat and terminal command reference
@@ -369,9 +250,8 @@ Bots decode the server's map-chunk heightmaps and walk on the actual surface
 with a random wander (`--wander`). They also break and place random surface
 blocks; use `--edit-rate` (`0` disables) and `--edit-radius` to tune that.
 
-See [docs/phase4.md](docs/phase4.md) for details and current limits.
-
-For the full end-to-end status see [docs/phase1.md](docs/phase1.md).
+See [docs/features.md](docs/features.md) for feature status and
+[docs/missing-features.md](docs/missing-features.md) for current limits.
 For the official-client recipe see
 [docs/connect-official-client.md](docs/connect-official-client.md).
 

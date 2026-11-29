@@ -1,4 +1,4 @@
-# Scaling architecture (Phase 5)
+# Scaling architecture
 
 Target: **1,000 connected players with up to 256 visible players per client**.
 The 14-core machine is a development/load-test box; production capacity should
@@ -6,7 +6,7 @@ be measured on 32-64+ cores with a 10-25 Gbps NIC.
 
 The old server used a global `RwLock<World>`, O(players) broadcasts,
 O(players²) movement, per-recipient encoding/compression, unbounded queues and
-full-radius chunk regeneration. Phase 5 replaces all of those hot paths.
+full-radius chunk regeneration. The current architecture replaces all of those hot paths.
 
 ## Data path
 

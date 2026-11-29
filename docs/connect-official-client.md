@@ -190,22 +190,13 @@ Common development checks:
 * Did the client connect to the right port with TCP 42420 open?
 * Is the client game version 1.22.7 and network version 1.22.6?
 
-## What is intentionally missing
+## Current limitations
 
-* Real terrain generation (the world is a flat block column)
-* Hunger, food consumption and saturation
-* Full tool durability costs/repair, mining tiers and block-specific behavior
-* Collision in captured/replay chunks; only the flat world has complete
-  collision data
-* Mob/animal AI and general entity simulation beyond players, ground items and
-  arrows
-* Real climate/landform MapRegion data
-* Full asset JSON generation (the asset frame is still captured)
-
-Implemented basics: survival starting kit, block drops, placement
-consumption, persistent inventories, grid crafting, block breaking/placing,
-player spawn/position/held-item sync, broadcast chat, and a ticking calendar.
-See [phase4.md](phase4.md).
+See [features.md](features.md) for the feature/status list and
+[missing-features.md](missing-features.md) for compatibility details. Notable
+remaining gaps include full asset generation from vanilla JSON, mod support,
+dynamic relighting, scripted boss phases, the trading UI, and large-scale
+production validation.
 
 The server patches the captured player entity data for the connecting
 client’s name/UID and rebuilds `PlayerData` with the player’s persistent

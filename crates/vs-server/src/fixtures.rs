@@ -63,7 +63,7 @@ impl Fixtures {
             return Ok(fixtures);
         };
 
-        // Only these server frames are used by the Phase 1 world-load flow.
+        // Only these server frames are used by the world-load flow.
         const REPLAY_IDS: [i32; 12] = [2, 8, 13, 19, 21, 40, 41, 49, 56, 75, 76, 83];
 
         // Startup channel traffic (network channels and ambient state) must be

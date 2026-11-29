@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use serde::Deserialize;
 
-/// Protocol-compatible Vintage Story 1.22.7 server (Phase 1).
+/// Rusty Story: protocol-compatible Vintage Story 1.22.7 server.
 #[derive(Debug, Clone, Parser)]
 #[command(name = "vs-server", version, about)]
 pub struct Config {
@@ -154,7 +154,7 @@ pub struct Config {
 
     /// Validate MpToken with the Vintage Story auth server.
     ///
-    /// Phase 1 only implements the offline path. Keep this false for local
+    /// This build only implements the offline path. Keep this false for local
     /// testing; a true value rejects players with a clear message.
     #[arg(long, env = "VS_VERIFY_PLAYER_AUTH", default_value_t = false)]
     pub verify_player_auth: bool,
