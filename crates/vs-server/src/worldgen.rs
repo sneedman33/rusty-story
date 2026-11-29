@@ -1,0 +1,3990 @@
+//! Native world generation service for the live server.
+//!
+//! The comparison harness in `vs-worldgen/examples/generator_ref.rs` runs the
+//! vanilla passes in the order the official server logged them. A live server
+//! receives chunk requests in arbitrary order, so this module keeps the same
+//! pass semantics inside a bounded chunk tile: every requested chunk is
+//! generated together with the three-chunk halo vanilla passes need for
+//! structures, trees and rivulets.
+//!
+//! Generation runs on one dedicated thread. That keeps the non-`Send` pass
+//! state inside one place and gives deterministic RNG ordering for a tile.
+//! The worker returns encoded `ServerChunk` fields, so large block columns can
+//! be dropped as soon as a tile is complete.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context, Result};
+use tokio::sync::oneshot;
+use vs_proto as proto;
+
+use vs_worldgen::blocklayers::{BlockRegistry, ChunkColumn, LakeBedLayer, Map2D};
+use vs_worldgen::climate::ClimateConfig;
+use vs_worldgen::deposits::DepositGenerator;
+use vs_worldgen::dungeons::{
+    load_tiled_dungeon_config, DungeonLocation, DungeonPlaceTask, DungeonRegionState,
+    TiledDungeonConfig,
+};
+use vs_worldgen::generator::{
+    ColumnGenerator, ColumnWorld, GeneratorBlockIds, GeneratorConfig, PatchMap, RegionMaps,
+};
+use vs_worldgen::landforms::Landforms;
+use vs_worldgen::noise::{DotNetRandom, LcgRandom};
+use vs_worldgen::ponds::PondSystem;
+use vs_worldgen::postprocess::FloatingBlockCleaner;
+use vs_worldgen::rivulets::RivuletSystem;
+use vs_worldgen::rockstrata::RockStrataMaps;
+use vs_worldgen::schematic::SchematicMetaBlocks;
+use vs_worldgen::snow::apply_snow_layer;
+use vs_worldgen::storygen::{
+    build_story_forces, generate_story_locations, WorldGenStoryStructuresConfigJson,
+};
+use vs_worldgen::storyplace::StoryGen;
+use vs_worldgen::structuregen::StructureGen;
+use vs_worldgen::structures::WorldGenStructuresConfigJson;
+use vs_worldgen::villages::{VillageGen, WorldGenVillagesConfigJson};
+
+use crate::chunkcache::ChunkKey;
+use crate::config::Config;
+use crate::packets;
+use crate::world::World;
+
+const REGION_BLOCKS: i32 = 512;
+const CHUNK_SIZE: i32 = 32;
+
+const BLOCKS_PER_CHUNK: usize = 32 * 32 * 32;
+/// Requested chunks are generated in tiles so a large join radius does not
+/// allocate a full screen's worth of columns at once.
+const TILE_CHUNKS: i32 = 9;
+/// Drop lazily initialized worldgen state after this much idle time. The
+/// schematics and tiled-dungeon caches are several hundred MiB, and a server
+/// playing inside its saved region does not need them resident.
+const DEFAULT_WORLDGEN_IDLE_UNLOAD_SECS: u64 = 300;
+
+fn trim_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ScheduledColumn {
+    current: i32,
+    until: i32,
+    flag: bool,
+    prettified: bool,
+}
+
+/// Reproduce the vanilla chunk scheduler's TerrainFeatures order for a tile.
+///
+/// Vanilla queues each requested column and advances one worldgen pass at a
+/// time. A pass above Terrain requires the 8 neighbours to have reached the
+/// same pass (`ensurePrettyNeighbourhood`), which inserts dependency requests
+/// with that pass as their `untilPass`. The indexed FIFO requeues blocked
+/// columns at the tail. This is the order in which `GenDeposits`,
+/// `GenStructures` and `GenVillages` actually run, and it matters because a
+/// column's deposits only become visible when its own pass runs.
+fn vanilla_feature_order(
+    requested: &[(i32, i32)],
+    min_x: i32,
+    min_z: i32,
+    max_x: i32,
+    max_z: i32,
+) -> Vec<(i32, i32)> {
+    const DONE: i32 = 6;
+    let mut queue: Vec<(i32, i32)> = Vec::new();
+    let mut columns: HashMap<(i32, i32), ScheduledColumn> = HashMap::new();
+    let mut done: HashSet<(i32, i32)> = HashSet::new();
+    let mut order = Vec::new();
+
+    fn run_until_done(
+        target: (i32, i32),
+        queue: &mut Vec<(i32, i32)>,
+        columns: &mut HashMap<(i32, i32), ScheduledColumn>,
+        done: &mut HashSet<(i32, i32)>,
+        order: &mut Vec<(i32, i32)>,
+        bounds: (i32, i32, i32, i32),
+    ) {
+        let (min_x, min_z, max_x, max_z) = bounds;
+        let mut guard = 0usize;
+        while columns
+            .get(&target)
+            .map(|column| column.current < DONE)
+            .unwrap_or(false)
+        {
+            guard += 1;
+            if guard > 1_000_000 {
+                break;
+            }
+            // `CleanupRequestsQueue`: only consecutive flagged heads requeue.
+            while let Some(&head) = queue.first() {
+                if !columns
+                    .get(&head)
+                    .map(|column| column.flag)
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+                queue.remove(0);
+                if let Some(column) = columns.get_mut(&head) {
+                    column.flag = false;
+                }
+                queue.push(head);
+            }
+            if queue.is_empty() {
+                break;
+            }
+            let end = queue.len();
+            for index in 0..end {
+                if index >= queue.len() {
+                    break;
+                }
+                let key = queue[index];
+                let Some(mut column) = columns.get(&key).copied() else {
+                    continue;
+                };
+                if column.current >= DONE {
+                    continue;
+                }
+                if column.current == 0 {
+                    column.current = 1;
+                }
+                if column.current >= column.until {
+                    column.flag = true;
+                    columns.insert(key, column);
+                    continue;
+                }
+                if column.current == 1 {
+                    column.current = 2;
+                    column.flag = true;
+                    columns.insert(key, column);
+                    continue;
+                }
+                let mut missing = false;
+                'neighbours: for nx in (key.0 - 1)..=(key.0 + 1) {
+                    for nz in (key.1 - 1)..=(key.1 + 1) {
+                        if nx == key.0 && nz == key.1 {
+                            continue;
+                        }
+                        if nx < min_x || nx > max_x || nz < min_z || nz > max_z {
+                            continue;
+                        }
+                        let dependency = (nx, nz);
+                        if !columns.contains_key(&dependency) {
+                            if done.contains(&dependency) {
+                                continue;
+                            }
+                            columns.insert(
+                                dependency,
+                                ScheduledColumn {
+                                    current: 0,
+                                    until: -1,
+                                    flag: false,
+                                    prettified: false,
+                                },
+                            );
+                            queue.push(dependency);
+                        }
+                        let neighbour = columns.get_mut(&dependency).expect("inserted");
+                        if neighbour.current < column.current {
+                            if neighbour.until < column.current {
+                                neighbour.until = column.current;
+                            }
+                            missing = true;
+                            if column.prettified {
+                                break 'neighbours;
+                            }
+                        }
+                    }
+                }
+                column.prettified = true;
+                if missing {
+                    column.flag = true;
+                    columns.insert(key, column);
+                    continue;
+                }
+                if column.current == 2 {
+                    order.push(key);
+                }
+                column.current += 1;
+                column.flag = true;
+                columns.insert(key, column);
+            }
+            // Done columns are removed from the active queue.
+            let finished: Vec<(i32, i32)> = queue
+                .iter()
+                .copied()
+                .filter(|key| {
+                    columns
+                        .get(key)
+                        .map(|column| column.current >= DONE)
+                        .unwrap_or(false)
+                })
+                .collect();
+            if !finished.is_empty() {
+                let finished: HashSet<(i32, i32)> = finished.into_iter().collect();
+                queue.retain(|key| !finished.contains(key));
+                for key in finished {
+                    columns.remove(&key);
+                    done.insert(key);
+                }
+            }
+        }
+    }
+
+    let mut initial: Vec<(i32, i32)> = requested
+        .iter()
+        .copied()
+        .filter(|&(x, z)| x >= min_x && x <= max_x && z >= min_z && z <= max_z)
+        .collect();
+    initial.sort_unstable_by_key(|&(x, z)| (x, z));
+    initial.dedup();
+
+    for target in initial {
+        if done.contains(&target) {
+            continue;
+        }
+        if let Some(column) = columns.get_mut(&target) {
+            if column.until < DONE {
+                column.until = DONE;
+            }
+        } else {
+            columns.insert(
+                target,
+                ScheduledColumn {
+                    current: 0,
+                    until: DONE,
+                    flag: false,
+                    prettified: false,
+                },
+            );
+            queue.push(target);
+        }
+        run_until_done(
+            target,
+            &mut queue,
+            &mut columns,
+            &mut done,
+            &mut order,
+            (min_x, min_z, max_x, max_z),
+        );
+    }
+    order
+}
+
+// ---------------------------------------------------------------------------
+// Asset-backed block registry
+// ---------------------------------------------------------------------------
+
+struct RegistryBlock {
+    code: String,
+    material: i32,
+    fertility: i32,
+    rain_permeable: bool,
+    side_solid: [bool; 6],
+    replaceable: i32,
+    light_absorption: u8,
+}
+
+/// `BlockRegistry` adapter over the `ServerAssets` block table the client and
+/// server already use. Worldgen stores the same numeric ids as the wire
+/// protocol, so generated chunks need no remapping.
+pub struct ServerBlockRegistry {
+    blocks: HashMap<i32, RegistryBlock>,
+    codes: HashMap<String, i32>,
+    matching: Mutex<HashMap<String, Vec<i32>>>,
+    light_absorption: Vec<u8>,
+}
+
+impl ServerBlockRegistry {
+    pub fn new(assets: Arc<vs_assets::AssetRegistry>) -> Self {
+        let mut blocks = HashMap::with_capacity(assets.block_count());
+        let mut codes = HashMap::with_capacity(assets.block_count());
+        let max_id = assets
+            .blocks()
+            .map(|block| block.block_id.unwrap_or(0))
+            .max()
+            .unwrap_or(0)
+            .max(0) as usize;
+        let mut light_absorption = vec![0u8; max_id + 1];
+        for block in assets.blocks() {
+            let id = block.block_id.unwrap_or(0);
+            let code = block.code.clone().unwrap_or_default();
+            if !code.is_empty() {
+                codes.insert(code.clone(), id);
+            }
+            let flags = &block.side_solid_flags;
+            let side_solid = std::array::from_fn(|face| flags.get(face).copied().unwrap_or(0) != 0);
+            let absorption = block.light_absorption.unwrap_or(0).clamp(0, 255) as u8;
+            if let Some(slot) = light_absorption.get_mut(id.max(0) as usize) {
+                *slot = absorption;
+            }
+            blocks.insert(
+                id,
+                RegistryBlock {
+                    code,
+                    material: block.block_material.unwrap_or(0),
+                    fertility: block.fertility.unwrap_or(0),
+                    rain_permeable: block.rain_permeable.unwrap_or(0) != 0,
+                    side_solid,
+                    replaceable: block.replacable.unwrap_or(0),
+                    light_absorption: absorption,
+                },
+            );
+        }
+        Self {
+            blocks,
+            codes,
+            matching: Mutex::new(HashMap::new()),
+            light_absorption,
+        }
+    }
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (pb, tb) = (pattern.as_bytes(), text.as_bytes());
+    let mut star = None;
+    let mut matched = 0usize;
+    while ti < tb.len() {
+        if pi < pb.len() && (pb[pi] == b'?' || pb[pi] == tb[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pb.len() && pb[pi] == b'*' {
+            star = Some(pi);
+            matched = ti;
+            pi += 1;
+        } else if let Some(star_pos) = star {
+            pi = star_pos + 1;
+            matched += 1;
+            ti = matched;
+        } else {
+            return false;
+        }
+    }
+    while pi < pb.len() && pb[pi] == b'*' {
+        pi += 1;
+    }
+    pi == pb.len()
+}
+
+impl BlockRegistry for ServerBlockRegistry {
+    fn id(&self, code: &str) -> Option<i32> {
+        let path = code.split_once(':').map(|(_, path)| path).unwrap_or(code);
+        self.codes.get(path).copied()
+    }
+
+    fn code(&self, id: i32) -> Option<&str> {
+        self.blocks.get(&id).map(|block| block.code.as_str())
+    }
+
+    fn material(&self, id: i32) -> i32 {
+        if id == 0 {
+            0
+        } else {
+            self.blocks
+                .get(&id)
+                .map(|block| block.material)
+                .unwrap_or(0)
+        }
+    }
+
+    fn fertility(&self, id: i32) -> i32 {
+        self.blocks
+            .get(&id)
+            .map(|block| block.fertility)
+            .unwrap_or(0)
+    }
+
+    fn light_absorption(&self, id: i32) -> i32 {
+        self.light_absorption
+            .get(id.max(0) as usize)
+            .copied()
+            .unwrap_or(0) as i32
+    }
+
+    fn light_absorption_table(&self) -> Option<&[u8]> {
+        Some(&self.light_absorption)
+    }
+
+    fn is_liquid(&self, id: i32) -> bool {
+        let Some(block) = self.blocks.get(&id) else {
+            return false;
+        };
+        matches!(
+            block.code.as_str(),
+            code if code.starts_with("water-")
+                || code.starts_with("saltwater-")
+                || code.starts_with("boilingwater")
+                || code.starts_with("lava-")
+        )
+    }
+
+    fn fluid_code(&self, id: i32) -> Option<&str> {
+        let code = self.blocks.get(&id)?.code.as_str();
+        if code.starts_with("water-") {
+            Some("water")
+        } else if code.starts_with("saltwater-") {
+            Some("saltwater")
+        } else if code.starts_with("boilingwater") {
+            Some("boilingwater")
+        } else if code.starts_with("lava-") {
+            Some("lava")
+        } else {
+            None
+        }
+    }
+
+    fn rain_permeable(&self, id: i32) -> bool {
+        self.blocks
+            .get(&id)
+            .map(|block| block.rain_permeable)
+            .unwrap_or(false)
+    }
+
+    fn side_solid_up(&self, id: i32) -> bool {
+        self.blocks
+            .get(&id)
+            .map(|block| block.side_solid[4])
+            .unwrap_or(false)
+    }
+
+    fn side_solid(&self, id: i32, face: usize) -> bool {
+        self.blocks
+            .get(&id)
+            .map(|block| block.side_solid[face.min(5)])
+            .unwrap_or(false)
+    }
+
+    fn replaceable(&self, id: i32) -> i32 {
+        if id == 0 {
+            9999
+        } else {
+            self.blocks
+                .get(&id)
+                .map(|block| block.replaceable)
+                .unwrap_or(0)
+        }
+    }
+
+    fn blocks_matching(&self, pattern: &str) -> Vec<i32> {
+        if let Some(cached) = self
+            .matching
+            .lock()
+            .expect("block match cache poisoned")
+            .get(pattern)
+        {
+            return cached.clone();
+        }
+        let mut result: Vec<i32> = self
+            .blocks
+            .iter()
+            .filter(|(_, block)| wildcard_match(pattern, &block.code))
+            .map(|(id, _)| *id)
+            .collect();
+        result.sort_unstable();
+        self.matching
+            .lock()
+            .expect("block match cache poisoned")
+            .insert(pattern.to_string(), result.clone());
+        result
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Worker handle
+// ---------------------------------------------------------------------------
+
+fn fail_request(request: Request) {
+    match request {
+        Request::Chunks { keys, reply } => {
+            let _ = reply.send(vec![None; keys.len()]);
+        }
+        Request::MapChunk { reply, .. } => {
+            let _ = reply.send(None);
+        }
+        Request::MapChunks { keys, reply } => {
+            let _ = reply.send(vec![None; keys.len()]);
+        }
+        Request::MapRegion { reply, .. } => {
+            let _ = reply.send(None);
+        }
+        Request::Prefetch { .. } => {}
+    }
+}
+
+enum Request {
+    Chunks {
+        keys: Vec<ChunkKey>,
+        reply: oneshot::Sender<Vec<Option<Arc<[u8]>>>>,
+    },
+    MapChunk {
+        x: i32,
+        z: i32,
+        reply: oneshot::Sender<Option<proto::ServerMapChunk>>,
+    },
+    MapChunks {
+        keys: Vec<(i32, i32)>,
+        reply: oneshot::Sender<Vec<Option<proto::ServerMapChunk>>>,
+    },
+    MapRegion {
+        x: i32,
+        z: i32,
+        reply: oneshot::Sender<Option<proto::MapRegion>>,
+    },
+    /// Generate chunks ahead of the player without a reply. The encoded
+    /// fields stay in the worker cache for the next streaming request.
+    Prefetch { keys: Vec<ChunkKey> },
+}
+
+#[derive(Clone)]
+pub struct WorldGenHandle {
+    tx: Sender<Request>,
+}
+
+impl WorldGenHandle {
+    /// Start the worldgen worker lazily. The expensive pass state (schematic
+    /// caches, tiled-dungeon config and region maps) is only built when the
+    /// first chunk/map request actually needs native generation. A server
+    /// playing inside an already-saved official world therefore keeps the
+    /// idle footprint of a plain save reader.
+    ///
+    /// The registry is leaked because the pass objects hold
+    /// `&dyn BlockRegistry` for the lifetime of the generation state; one
+    /// registry per process is the intended shape.
+    pub fn start(
+        config: Config,
+        assets: Arc<vs_assets::AssetRegistry>,
+        official: Option<Arc<crate::official::OfficialWorld>>,
+        vanilla_save: Option<Arc<crate::vcdb::VanillaSave>>,
+        world: Arc<World>,
+    ) -> Result<Self> {
+        if !config.worldgen_assets.is_dir() {
+            bail!(
+                "worldgen assets directory does not exist: {}",
+                config.worldgen_assets.display()
+            );
+        }
+        let (tx, rx) = mpsc::channel();
+        thread::Builder::new()
+            .name("vs-worldgen".to_string())
+            .spawn(move || {
+                let idle_unload = std::env::var("VS_WORLDGEN_IDLE_SECS")
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .filter(|seconds| *seconds > 0)
+                    .map(Duration::from_secs)
+                    .unwrap_or(Duration::from_secs(
+                        DEFAULT_WORLDGEN_IDLE_UNLOAD_SECS,
+                    ));
+                // One registry per process; reusing it keeps idle unload and
+                // lazy re-initialization from leaking a new block table each
+                // cycle. Building it is also deferred until the first request.
+                let mut registry: Option<&'static (dyn BlockRegistry + Sync)> = None;
+                let mut worker: Option<GenWorker> = None;
+                loop {
+                    let request = if worker.is_some() {
+                        match rx.recv_timeout(idle_unload) {
+                            Ok(request) => request,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                tracing::info!(
+                                    "unloading idle worldgen worker after {}s",
+                                    idle_unload.as_secs()
+                                );
+                                worker = None;
+                                trim_allocator();
+                                continue;
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    } else {
+                        match rx.recv() {
+                            Ok(request) => request,
+                            Err(_) => break,
+                        }
+                    };
+                    if worker.is_none() {
+                        let registry = match registry {
+                            Some(registry) => registry,
+                            None => {
+                                let created: &'static (dyn BlockRegistry + Sync) =
+                                    Box::leak(Box::new(ServerBlockRegistry::new(
+                                        Arc::clone(&assets),
+                                    )));
+                                registry = Some(created);
+                                created
+                            }
+                        };
+                        match GenWorker::new(
+                            config.clone(),
+                            registry,
+                            Arc::clone(&assets),
+                            official.clone(),
+                            vanilla_save.clone(),
+                            Arc::clone(&world),
+                        ) {
+                            Ok(initialized) => {
+                                tracing::info!("native worldgen worker initialized lazily");
+                                worker = Some(initialized);
+                            }
+                            Err(err) => {
+                                tracing::error!(
+                                    "native worldgen initialization failed: {err:#}"
+                                );
+                                fail_request(request);
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(worker) = worker.as_mut() {
+                        worker.handle_request(request);
+                    }
+                }
+            })
+            .context("spawn worldgen worker")?;
+        Ok(Self { tx })
+    }
+
+    pub fn chunks(&self, keys: &[ChunkKey]) -> Vec<Option<Arc<[u8]>>> {
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let (reply, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Request::Chunks {
+                keys: keys.to_vec(),
+                reply,
+            })
+            .is_err()
+        {
+            return vec![None; keys.len()];
+        }
+        rx.blocking_recv()
+            .unwrap_or_else(|_| vec![None; keys.len()])
+    }
+
+    pub fn map_chunk(&self, x: i32, z: i32) -> Option<proto::ServerMapChunk> {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(Request::MapChunk { x, z, reply }).is_err() {
+            return None;
+        }
+        rx.blocking_recv().ok().flatten()
+    }
+
+    /// Generate several map chunks in one worker request. The first join asks
+    /// for the whole visible map at once; batching lets the worker generate
+    /// the missing base columns with all terrain threads instead of one at a
+    /// time on the streaming task.
+    pub fn map_chunks(&self, keys: &[(i32, i32)]) -> Vec<Option<proto::ServerMapChunk>> {
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let (reply, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Request::MapChunks {
+                keys: keys.to_vec(),
+                reply,
+            })
+            .is_err()
+        {
+            return vec![None; keys.len()];
+        }
+        rx.blocking_recv()
+            .unwrap_or_else(|_| vec![None; keys.len()])
+    }
+
+    /// Queue generation without waiting for the result. `chunks` on a later
+    /// request will hit the worker's encoded cache. The short delay keeps an
+    /// actively moving player's real chunk requests ahead of speculation.
+    pub fn prefetch(&self, keys: &[ChunkKey]) {
+        if keys.is_empty() {
+            return;
+        }
+        let keys = keys.to_vec();
+        let tx = self.tx.clone();
+        let _ = thread::Builder::new()
+            .name("vs-worldgen-prefetch".to_string())
+            .spawn(move || {
+                thread::sleep(std::time::Duration::from_millis(2500));
+                let _ = tx.send(Request::Prefetch { keys });
+            });
+    }
+
+    pub fn map_region(&self, x: i32, z: i32) -> Option<proto::MapRegion> {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(Request::MapRegion { x, z, reply }).is_err() {
+            return None;
+        }
+        rx.blocking_recv().ok().flatten()
+    }
+
+    /// Terrain surface Y for a fresh-world spawn point.
+    pub fn surface_y(&self, x: i32, z: i32) -> Option<i32> {
+        let map = self.map_chunk(x.div_euclid(32), z.div_euclid(32))?;
+        let bytes = map.terrain_height_map?;
+        let index = ((x.rem_euclid(32) + z.rem_euclid(32) * 32) * 2) as usize;
+        let raw = bytes.get(index..index + 2)?;
+        Some(u16::from_le_bytes([raw[0], raw[1]]) as i32 + 1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Generation state
+// ---------------------------------------------------------------------------
+
+struct GenWorker {
+    config: GeneratorConfig,
+    registry: &'static (dyn BlockRegistry + Sync),
+    assets: Arc<vs_assets::AssetRegistry>,
+    official: Option<Arc<crate::official::OfficialWorld>>,
+    vanilla_save: Option<Arc<crate::vcdb::VanillaSave>>,
+    world: Arc<World>,
+    halo: i32,
+    parallel_passes: bool,
+    parallel_vegetation: bool,
+    parallel_ponds: bool,
+    parallel_rivulets: bool,
+    spawn: (i32, i32, i32),
+
+    generator: ColumnGenerator<'static>,
+    /// Independent terrain generators used for the expensive base-column
+    /// pass. Each has its own caches/RNG and is driven by one worker thread.
+    base_generators: Vec<ColumnGenerator<'static>>,
+    deposit_generators: Vec<DepositGenerator>,
+    column_world: ColumnWorld<'static>,
+    structures: StructureGen,
+    villages: VillageGen,
+    generated_structures: Vec<vs_worldgen::structuregen::GeneratedStructure>,
+    saved_regions: HashMap<(i32, i32), Arc<crate::official::SavedRegionGeneration>>,
+    authoritative_regions: std::collections::HashSet<(i32, i32)>,
+    story: Option<StoryGen>,
+    village_rng: LcgRandom,
+    ponds: PondSystem,
+    rivulets: RivuletSystem,
+    pond_systems: Vec<PondSystem>,
+    rivulet_systems: Vec<RivuletSystem>,
+    cleaners: Vec<FloatingBlockCleaner>,
+    lakebed: LakeBedLayer,
+    snow_block_id: i32,
+    snow_max_temp: i32,
+    snow_transition: i32,
+    meta: SchematicMetaBlocks,
+
+    region_maps: HashMap<(i32, i32), RegionMaps>,
+    patch_maps: HashMap<(i32, i32), HashMap<String, PatchMap>>,
+    landform_forces: Vec<vs_worldgen::storyforce::LandformForce>,
+    climate_forces: Vec<vs_worldgen::storyforce::ClimateForce>,
+    story_locations: Vec<vs_worldgen::story::StoryLocation>,
+
+    dungeon_config: Option<Arc<TiledDungeonConfig>>,
+    dungeon_regions: HashMap<(i32, i32), DungeonRegionState>,
+    dungeon_locations: Vec<DungeonLocation>,
+
+    /// Optional diagnostic directory for full-column TSV dumps.
+    /// `VS_WORLDGEN_DUMP_TSV=<dir>` enables it without affecting normal runs.
+    dump_dir: Option<PathBuf>,
+    /// Base terrain columns are expensive and are needed twice: once for the
+    /// MapChunk heightmaps and again for the chunk tile. Keep a bounded cache.
+    base_cache: HashMap<(i32, i32), vs_worldgen::generator::GeneratedColumn>,
+    /// Fully generated columns. Each chunk is generated exactly once; later
+    /// moves reuse these columns instead of recomputing the entire halo.
+    final_cache: HashMap<(i32, i32), vs_worldgen::generator::GeneratedColumn>,
+    encoded: HashMap<ChunkKey, Arc<[u8]>>,
+    map_chunks: HashMap<(i32, i32), proto::ServerMapChunk>,
+    map_regions: HashMap<(i32, i32), proto::MapRegion>,
+    reported_claims: HashSet<(i32, i32, i32, i32, i32, i32)>,
+    reported_unknown_blocks: HashSet<i32>,
+    reported_meta_blocks: HashSet<String>,
+}
+
+impl GenWorker {
+    fn new(
+        config: Config,
+        registry: &'static (dyn BlockRegistry + Sync),
+        assets: Arc<vs_assets::AssetRegistry>,
+        official: Option<Arc<crate::official::OfficialWorld>>,
+        vanilla_save: Option<Arc<crate::vcdb::VanillaSave>>,
+        world: Arc<World>,
+    ) -> Result<Self> {
+        let assets_root = config.worldgen_assets.clone();
+        if !assets_root.is_dir() {
+            bail!(
+                "worldgen assets directory does not exist: {}",
+                assets_root.display()
+            );
+        }
+        let seed = config.seed as i64;
+        let map_size_x = config.map_size_x;
+        let map_size_y = config.map_size_y;
+        let map_size_z = config.map_size_z;
+
+        let block_layers = vs_worldgen::data::block_layers();
+        let rock_strata = vs_worldgen::data::rock_strata();
+        let deposits = vs_worldgen::data::deposits();
+
+        let mut climate = ClimateConfig::realistic(
+            seed,
+            map_size_z,
+            config.polar_equator_distance,
+            &config.starting_climate,
+        );
+        climate.global_temperature = config.global_temperature;
+        climate.geologic_activity = config.geologic_activity;
+
+        let id = |code: &str| {
+            registry
+                .id(code)
+                .ok_or_else(|| anyhow!("worldgen requires block '{code}' in ServerAssets"))
+        };
+        let generator_config = GeneratorConfig {
+            seed,
+            map_size_x,
+            map_size_y,
+            map_size_z,
+            sea_level: config.sea_level,
+            climate,
+            landform_scale: config.landform_scale,
+            landcover: config.landcover,
+            oceanscale: config.oceanscale,
+            upheavel_commonness: config.upheavel_commonness,
+            region_x: (config.spawn_x as i32).div_euclid(REGION_BLOCKS),
+            region_z: (config.spawn_z as i32).div_euclid(REGION_BLOCKS),
+            block_ids: GeneratorBlockIds {
+                mantle: id("mantle")?,
+                rock: id("rock-granite")?,
+                water: id("water-still-7")?,
+                salt_water: id("saltwater-still-7")?,
+                lake_ice: id("lakeice")?,
+                basalt: id("rock-basalt")?,
+                lava: id("lava-still-7")?,
+                sludgy_gravel: id("sludgygravel")?,
+                boiling_water: id("boilingwater-still-7")?,
+            },
+        };
+
+        let mut generator = ColumnGenerator::new(
+            generator_config.clone(),
+            registry,
+            &block_layers,
+            &rock_strata,
+            &deposits,
+        );
+
+        let story_config = load_json5::<WorldGenStoryStructuresConfigJson>(
+            &assets_root.join("survival/worldgen/storystructures.json"),
+        )
+        .ok();
+        let story_locations = if let Some(official) = &official {
+            let persisted = official.story_locations();
+            if !persisted.is_empty() {
+                persisted
+                    .into_iter()
+                    .map(|location| {
+                        vs_worldgen::story::StoryLocation::new(
+                            location.code,
+                            location.center,
+                            (
+                                (
+                                    location.location.0,
+                                    location.location.1,
+                                    location.location.2,
+                                ),
+                                (
+                                    location.location.3,
+                                    location.location.4,
+                                    location.location.5,
+                                ),
+                            ),
+                            location.landform_radius,
+                            location.generation_radius,
+                            location.dir_x,
+                            location.skip_generation_flags,
+                        )
+                    })
+                    .collect()
+            } else if let Some(story_config) = &story_config {
+                generate_story_locations(
+                    story_config,
+                    &assets_root,
+                    seed,
+                    map_size_x,
+                    map_size_z,
+                    config.sea_level,
+                )
+            } else {
+                Vec::new()
+            }
+        } else if let Some(story_config) = &story_config {
+            generate_story_locations(
+                story_config,
+                &assets_root,
+                seed,
+                map_size_x,
+                map_size_z,
+                config.sea_level,
+            )
+        } else {
+            Vec::new()
+        };
+        generator.set_story_locations(story_locations.clone());
+        let available_threads = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(4)
+            .clamp(2, 32);
+        let thread_count = std::env::var("VS_WORLDGEN_THREADS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(available_threads)
+            .clamp(2, 32);
+        let base_threads = std::env::var("VS_WORLDGEN_BASE_THREADS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(thread_count)
+            .clamp(2, 32);
+        let deposit_threads = std::env::var("VS_WORLDGEN_DEPOSIT_THREADS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(thread_count)
+            .clamp(2, 32);
+        tracing::info!(
+            "worldgen threads: {thread_count} (base {base_threads}, deposits {deposit_threads})"
+        );
+        let mut base_generators = Vec::with_capacity(base_threads.saturating_sub(1));
+        for _ in 1..base_threads {
+            let mut extra = ColumnGenerator::new(
+                generator_config.clone(),
+                registry,
+                &block_layers,
+                &rock_strata,
+                &deposits,
+            );
+            extra.set_story_locations(story_locations.clone());
+            base_generators.push(extra);
+        }
+        let mut deposit_generators = Vec::with_capacity(deposit_threads);
+        for _ in 0..deposit_threads {
+            deposit_generators.push(DepositGenerator::new(
+                &deposits,
+                seed,
+                map_size_y,
+                registry,
+                generator_config.climate.clone(),
+            ));
+        }
+
+        let (landform_forces, climate_forces) = match &story_config {
+            Some(story_config) if !story_locations.is_empty() => build_story_forces(
+                story_config,
+                &story_locations,
+                &Landforms::vanilla(map_size_y),
+            ),
+            _ => (Vec::new(), Vec::new()),
+        };
+
+        let structures_config = load_json5::<WorldGenStructuresConfigJson>(
+            &assets_root.join("survival/worldgen/structures.json"),
+        )
+        .context("load worldgen structures.json")?;
+        let structures = StructureGen::new(
+            structures_config.clone(),
+            &assets_root,
+            registry,
+            generator.rock_types(),
+            seed,
+            (config.spawn_x, config.spawn_z),
+            &block_layers,
+        );
+        let villages_config = load_json5::<WorldGenVillagesConfigJson>(
+            &assets_root.join("survival/worldgen/villages.json"),
+        )
+        .context("load worldgen villages.json")?;
+        let villages = VillageGen::new(
+            villages_config,
+            &structures_config,
+            &assets_root,
+            registry,
+            generator.rock_types(),
+            seed,
+        );
+
+        let story = story_config.as_ref().map(|story_config| {
+            let mut story = StoryGen::new(
+                story_config,
+                &story_locations,
+                &assets_root,
+                registry,
+                generator.rock_types(),
+                seed,
+                &block_layers,
+            );
+            if let Some(official) = &official {
+                for location in official.story_locations() {
+                    if let Some(height) = location.worldgen_height {
+                        story.set_worldgen_height(&location.code, height);
+                    }
+                    if let Some(code) = &location.rock_block_code {
+                        if let Some(id) = registry.id(code) {
+                            story.set_rock_block(&location.code, id);
+                        }
+                    }
+                }
+            }
+            story
+        });
+
+        let lakebed = LakeBedLayer::from_json(&block_layers.lakebedlayer, registry);
+        let initial_region = (generator_config.region_x, generator_config.region_z);
+        let initial_saved = official
+            .as_ref()
+            .and_then(|official| official.region_generation(initial_region.0, initial_region.1));
+        let mut initial_maps = if landform_forces.is_empty() && climate_forces.is_empty() {
+            generator.region_maps().clone()
+        } else {
+            RegionMaps::generate_for_with_forces(
+                &generator_config,
+                initial_region.0,
+                initial_region.1,
+                &landform_forces,
+                &climate_forces,
+            )
+        };
+        if let Some(saved) = &initial_saved {
+            Self::apply_saved_region_maps(&mut initial_maps, saved);
+            generator.set_region_maps(initial_region.0, initial_region.1, initial_maps.clone());
+            generator.set_region_climate(
+                initial_region.0,
+                initial_region.1,
+                initial_maps.climate.clone(),
+            );
+            if let Some(strata) = Self::saved_strata_maps(saved) {
+                generator.set_strata_maps(initial_region.0, initial_region.1, strata.clone());
+                for base in &mut base_generators {
+                    base.set_strata_maps(initial_region.0, initial_region.1, strata.clone());
+                }
+            }
+            let (ore_maps, vertical_top, vertical_bottom) = Self::saved_ore_maps(saved);
+            generator.set_saved_region_ore_data(
+                initial_region.0,
+                initial_region.1,
+                &ore_maps,
+                vertical_top.clone(),
+                vertical_bottom.clone(),
+            );
+            for deposit in &mut deposit_generators {
+                deposit.set_saved_region_data(
+                    (initial_region.0, initial_region.1),
+                    &ore_maps,
+                    vertical_top.clone(),
+                    vertical_bottom.clone(),
+                );
+            }
+            for base in &mut base_generators {
+                base.set_region_maps(initial_region.0, initial_region.1, initial_maps.clone());
+                base.set_region_climate(
+                    initial_region.0,
+                    initial_region.1,
+                    initial_maps.climate.clone(),
+                );
+            }
+        }
+        let initial_authoritative = initial_saved
+            .as_ref()
+            .is_some_and(|saved| saved.created_game_version.as_deref() != Some("rust-1.22.7"));
+        let item_assets = Arc::clone(&assets);
+        let column_world = ColumnWorld::new(registry, map_size_y, config.sea_level)
+            .with_item_lookup(Arc::new(move |code: &str| {
+                item_assets.item_by_code(code).and_then(|item| item.item_id)
+            }))
+            .with_story_locations(story_locations.clone())
+            .with_maps(
+                map_size_x,
+                map_size_z,
+                seed,
+                HashMap::from([(initial_region, initial_maps.clone())]),
+            );
+
+        let meta = SchematicMetaBlocks {
+            filler: registry.id("meta-filler").unwrap_or(0),
+            pathway: registry.id("meta-pathway").unwrap_or(0),
+            underground: registry.id("meta-underground").unwrap_or(0),
+            aboveground: registry.id("meta-aboveground").unwrap_or(0),
+            connector: registry.id("meta-connector").unwrap_or(0),
+        };
+
+        let dungeon_config = load_tiled_dungeon_config(&assets_root, registry)
+            .ok()
+            .map(Arc::new);
+
+        let spawn = (config.spawn_x, config.spawn_y, config.spawn_z);
+        let snow_block_id = registry.id(&block_layers.snowlayer.block_code).unwrap_or(0);
+        let snow_max_temp = block_layers.snowlayer.max_temp;
+        let snow_transition = block_layers.snowlayer.transition_size;
+
+        Ok(Self {
+            config: generator_config,
+            registry,
+            assets,
+            official,
+            vanilla_save,
+            world,
+            halo: config.worldgen_halo.clamp(0, 8),
+            parallel_passes: std::env::var_os("VS_WORLDGEN_SERIAL_PASSES").is_none(),
+            parallel_vegetation: std::env::var_os("VS_WORLDGEN_SERIAL_VEGETATION").is_none()
+                && std::env::var_os("VS_WORLDGEN_SERIAL_PASSES").is_none(),
+            parallel_ponds: std::env::var_os("VS_WORLDGEN_SERIAL_PONDS").is_none()
+                && std::env::var_os("VS_WORLDGEN_SERIAL_PASSES").is_none(),
+            parallel_rivulets: std::env::var_os("VS_WORLDGEN_SERIAL_RIVULETS").is_none()
+                && std::env::var_os("VS_WORLDGEN_SERIAL_PASSES").is_none(),
+            spawn,
+            generator,
+            base_generators,
+            deposit_generators,
+            column_world,
+            structures,
+            villages,
+            generated_structures: Vec::new(),
+            saved_regions: initial_saved
+                .map(|saved| HashMap::from([(initial_region, saved)]))
+                .unwrap_or_default(),
+            authoritative_regions: if initial_authoritative {
+                std::collections::HashSet::from([initial_region])
+            } else {
+                std::collections::HashSet::new()
+            },
+            story,
+            village_rng: LcgRandom::new(seed + 1090),
+            ponds: PondSystem::new(seed),
+            rivulets: RivuletSystem::new(seed),
+            pond_systems: (0..thread_count).map(|_| PondSystem::new(seed)).collect(),
+            rivulet_systems: (0..thread_count)
+                .map(|_| RivuletSystem::new(seed))
+                .collect(),
+            cleaners: (0..thread_count)
+                .map(|_| FloatingBlockCleaner::new())
+                .collect(),
+            lakebed,
+            snow_block_id,
+            snow_max_temp,
+            snow_transition,
+            meta,
+            region_maps: HashMap::from([(initial_region, initial_maps)]),
+            patch_maps: HashMap::new(),
+            landform_forces,
+            climate_forces,
+            story_locations,
+            dungeon_config,
+            dungeon_regions: HashMap::new(),
+            dungeon_locations: Vec::new(),
+            dump_dir: std::env::var_os("VS_WORLDGEN_DUMP_TSV").map(PathBuf::from),
+            base_cache: HashMap::new(),
+            final_cache: HashMap::new(),
+            encoded: HashMap::new(),
+            map_chunks: HashMap::new(),
+            map_regions: HashMap::new(),
+            reported_claims: HashSet::new(),
+            reported_unknown_blocks: HashSet::new(),
+            reported_meta_blocks: HashSet::new(),
+        })
+    }
+
+    fn handle_request(&mut self, request: Request) {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        match request {
+            Request::Chunks { keys, reply } => {
+                let result = catch_unwind(AssertUnwindSafe(|| self.generate_chunks(&keys)))
+                    .unwrap_or_else(|_| {
+                        tracing::error!("worldgen worker panicked while generating chunks");
+                        vec![None; keys.len()]
+                    });
+                let _ = reply.send(result);
+            }
+            Request::MapChunk { x, z, reply } => {
+                let result = catch_unwind(AssertUnwindSafe(|| self.map_chunk(x, z)))
+                    .unwrap_or_else(|_| {
+                        tracing::error!("worldgen worker panicked while generating map chunk");
+                        None
+                    });
+                let _ = reply.send(result);
+            }
+            Request::MapChunks { keys, reply } => {
+                let result = catch_unwind(AssertUnwindSafe(|| self.map_chunks(&keys)))
+                    .unwrap_or_else(|_| {
+                        tracing::error!(
+                            "worldgen worker panicked while generating map chunk batch"
+                        );
+                        vec![None; keys.len()]
+                    });
+                let _ = reply.send(result);
+            }
+            Request::MapRegion { x, z, reply } => {
+                let result = catch_unwind(AssertUnwindSafe(|| self.map_region(x, z)))
+                    .unwrap_or_else(|_| {
+                        tracing::error!("worldgen worker panicked while generating map region");
+                        None
+                    });
+                let _ = reply.send(result);
+            }
+            Request::Prefetch { keys } => {
+                let _ = catch_unwind(AssertUnwindSafe(|| self.generate_chunks(&keys)));
+            }
+        }
+    }
+
+    fn generate_chunks(&mut self, keys: &[ChunkKey]) -> Vec<Option<Arc<[u8]>>> {
+        let mut results: HashMap<ChunkKey, Arc<[u8]>> = HashMap::new();
+        let mut missing: Vec<ChunkKey> = Vec::new();
+        for key in keys {
+            if let Some(field) = self.encoded.get(key) {
+                results.insert(*key, Arc::clone(field));
+            } else if !missing.contains(key) {
+                missing.push(*key);
+            }
+        }
+        if !missing.is_empty() {
+            let min_x = missing.iter().map(|key| key.0).min().unwrap_or(0);
+            let max_x = missing.iter().map(|key| key.0).max().unwrap_or(0);
+            let min_z = missing.iter().map(|key| key.2).min().unwrap_or(0);
+            let max_z = missing.iter().map(|key| key.2).max().unwrap_or(0);
+            let mut tile_x = min_x;
+            while tile_x <= max_x {
+                let x2 = (tile_x + TILE_CHUNKS - 1).min(max_x);
+                let mut tile_z = min_z;
+                while tile_z <= max_z {
+                    let z2 = (tile_z + TILE_CHUNKS - 1).min(max_z);
+                    let tile_keys: Vec<ChunkKey> = missing
+                        .iter()
+                        .copied()
+                        .filter(|key| {
+                            key.0 >= tile_x && key.0 <= x2 && key.2 >= tile_z && key.2 <= z2
+                        })
+                        .collect();
+                    if !tile_keys.is_empty() {
+                        self.generate_tile(tile_x, tile_z, x2, z2, &tile_keys, &mut results);
+                    }
+                    tile_z = z2 + 1;
+                }
+                tile_x = x2 + 1;
+            }
+        }
+        keys.iter().map(|key| results.get(key).cloned()).collect()
+    }
+
+    fn apply_saved_region_maps(
+        maps: &mut RegionMaps,
+        saved: &crate::official::SavedRegionGeneration,
+    ) {
+        fn replace(dst: &mut Vec<i32>, src: &Option<crate::official::SavedRegionMap>) {
+            if let Some(src) = src {
+                if src.data.len() == dst.len() {
+                    dst.clear();
+                    dst.extend_from_slice(&src.data);
+                }
+            }
+        }
+        replace(&mut maps.landform, &saved.landform);
+        replace(&mut maps.climate, &saved.climate);
+        replace(&mut maps.forest, &saved.forest);
+        replace(&mut maps.shrub, &saved.bush);
+        replace(&mut maps.beach, &saved.beach);
+        replace(&mut maps.biome, &saved.biome);
+        replace(&mut maps.geo, &saved.geologic_province);
+        replace(&mut maps.upheaval, &saved.upheaval);
+        replace(&mut maps.ocean, &saved.ocean);
+    }
+
+    fn saved_strata_maps(saved: &crate::official::SavedRegionGeneration) -> Option<RockStrataMaps> {
+        let first = saved.rock_strata.first()?;
+        let size = usize::try_from(first.size).ok()?;
+        let pad = usize::try_from(first.top_left_padding).ok()?;
+        if size == 0 || pad >= size || usize::try_from(first.bottom_right_padding).ok()? != pad {
+            return None;
+        }
+        let mut maps = Vec::with_capacity(saved.rock_strata.len());
+        for map in &saved.rock_strata {
+            if usize::try_from(map.size).ok()? != size
+                || usize::try_from(map.top_left_padding).ok()? != pad
+                || usize::try_from(map.bottom_right_padding).ok()? != pad
+                || map.data.len() != size * size
+            {
+                return None;
+            }
+            maps.push(map.data.clone());
+        }
+        Some(RockStrataMaps { maps, size, pad })
+    }
+
+    fn saved_ore_maps(
+        saved: &crate::official::SavedRegionGeneration,
+    ) -> (
+        HashMap<String, Vec<i32>>,
+        Option<Vec<i32>>,
+        Option<Vec<i32>>,
+    ) {
+        const ORE_SIZE: usize = 33;
+        const VERTICAL_SIZE: usize = 260;
+        let mut ore = HashMap::new();
+        for (code, map) in &saved.ore_maps {
+            if map.data.len() == ORE_SIZE * ORE_SIZE {
+                ore.insert(code.clone(), map.data.clone());
+            }
+        }
+        let vertical = |map: &Option<crate::official::SavedRegionMap>| {
+            map.as_ref()
+                .filter(|map| map.data.len() == VERTICAL_SIZE * VERTICAL_SIZE)
+                .map(|map| map.data.clone())
+        };
+        (
+            ore,
+            vertical(&saved.ore_map_vertical_distort_top),
+            vertical(&saved.ore_map_vertical_distort_bottom),
+        )
+    }
+
+    fn sync_base_region_maps(&mut self, min_x: i32, min_z: i32, max_x: i32, max_z: i32) {
+        let region_chunks = REGION_BLOCKS / CHUNK_SIZE;
+        let min_rx = min_x.div_euclid(region_chunks);
+        let max_rx = max_x.div_euclid(region_chunks);
+        let min_rz = min_z.div_euclid(region_chunks);
+        let max_rz = max_z.div_euclid(region_chunks);
+        for rz in min_rz..=max_rz {
+            for rx in min_rx..=max_rx {
+                if let Some(maps) = self.region_maps.get(&(rx, rz)).cloned() {
+                    for generator in &mut self.base_generators {
+                        generator.set_region_maps(rx, rz, maps.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Generate the base terrain columns for one tile. This pass is pure per
+    /// column and dominates generation time, so give each CPU an independent
+    /// `ColumnGenerator` and keep the remaining passes single-threaded.
+    fn fill_base_columns(
+        &mut self,
+        min_x: i32,
+        min_z: i32,
+        max_x: i32,
+        max_z: i32,
+    ) -> Vec<(i32, i32)> {
+        self.sync_base_region_maps(min_x, min_z, max_x, max_z);
+        let mut work = Vec::new();
+        for z in min_z..=max_z {
+            for x in min_x..=max_x {
+                if let Some(column) = self.final_cache.remove(&(x, z)) {
+                    self.column_world.insert(x, z, column);
+                } else {
+                    work.push((x, z));
+                }
+            }
+        }
+        let mut new_columns = Vec::with_capacity(work.len());
+        let mut generate = Vec::new();
+        for (x, z) in work {
+            new_columns.push((x, z));
+            if let Some(base) = self.base_cache.remove(&(x, z)) {
+                self.column_world.insert(x, z, base);
+            } else {
+                generate.push((x, z));
+            }
+        }
+        if generate.is_empty() {
+            return new_columns;
+        }
+        let generated = self.generate_base_columns_parallel(generate);
+        for ((x, z), column) in generated {
+            // These columns are immediately finalized by the remaining
+            // passes, so keep only one copy.
+            self.column_world.insert(x, z, column);
+        }
+        new_columns
+    }
+
+    /// Generate base columns with one independent `ColumnGenerator` per CPU.
+    /// The result is left in `base_cache`, so a preceding map-chunk batch and
+    /// the following terrain tile share the same work.
+    fn generate_base_columns_parallel(
+        &mut self,
+        work: Vec<(i32, i32)>,
+    ) -> Vec<((i32, i32), vs_worldgen::generator::GeneratedColumn)> {
+        if work.is_empty() {
+            return Vec::new();
+        }
+        let min_x = work.iter().map(|key| key.0).min().unwrap_or(0);
+        let max_x = work.iter().map(|key| key.0).max().unwrap_or(0);
+        let min_z = work.iter().map(|key| key.1).min().unwrap_or(0);
+        let max_z = work.iter().map(|key| key.1).max().unwrap_or(0);
+        self.sync_base_region_maps(min_x, min_z, max_x, max_z);
+
+        const MAX_BASE_COLUMNS: usize = 384;
+        let keep = MAX_BASE_COLUMNS.saturating_sub(work.len());
+        while self.base_cache.len() > keep {
+            let Some(key) = self.base_cache.keys().next().copied() else {
+                break;
+            };
+            self.base_cache.remove(&key);
+        }
+
+        let mut generated = Vec::with_capacity(work.len());
+        if self.base_generators.is_empty() || work.len() < 2 {
+            for (x, z) in work {
+                generated.push(((x, z), self.generator.generate_base(x, z)));
+            }
+        } else {
+            let mut generators: Vec<&mut ColumnGenerator<'static>> = Vec::new();
+            generators.push(&mut self.generator);
+            generators.extend(self.base_generators.iter_mut());
+            let thread_count = generators.len().min(work.len());
+            let per_thread = work.len().div_ceil(thread_count);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(thread_count);
+                let mut chunks = work.chunks(per_thread);
+                for generator in generators {
+                    let Some(chunk) = chunks.next() else {
+                        break;
+                    };
+                    handles.push(scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|&(x, z)| ((x, z), generator.generate_base(x, z)))
+                            .collect::<Vec<_>>()
+                    }));
+                }
+                for handle in handles {
+                    generated.extend(handle.join().expect("worldgen base column worker"));
+                }
+            });
+        }
+        generated
+    }
+
+    /// `GenVegetationAndPatches` is per-chunk deterministic, but trees and
+    /// patches can write into neighbouring columns. Generate every chunk
+    /// against a read-only snapshot in parallel, then replay the recorded
+    /// writes in the original serial chunk order. Rare overlapping plants at
+    /// chunk borders may resolve in a different order than the serial pass;
+    /// `VS_WORLDGEN_SERIAL_PASSES=1` restores the exact serial order.
+    fn apply_vegetation_parallel(&mut self, columns: &[(i32, i32)]) {
+        use vs_worldgen::chunk_overlay::{ChunkOverlay, ChunkWrites};
+
+        let thread_count = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(4)
+            .clamp(1, 32)
+            .min(columns.len().max(1));
+        let mut queues: Vec<Vec<(i32, i32)>> = (0..thread_count).map(|_| Vec::new()).collect();
+        for (index, key) in columns.iter().copied().enumerate() {
+            queues[index % thread_count].push(key);
+        }
+        let overlays: HashMap<(i32, i32), ChunkWrites> = {
+            let base = &self.column_world;
+            let generator = &self.generator;
+            let generated = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(thread_count);
+                for queue in queues {
+                    handles.push(scope.spawn(move || {
+                        queue
+                            .into_iter()
+                            .map(|(x, z)| {
+                                let mut overlay = ChunkOverlay::new(base);
+                                generator.apply_vegetation(&mut overlay, x, z);
+                                ((x, z), overlay.into_writes())
+                            })
+                            .collect::<Vec<_>>()
+                    }));
+                }
+                let mut output = Vec::with_capacity(columns.len());
+                for handle in handles {
+                    output.extend(handle.join().expect("worldgen vegetation worker"));
+                }
+                output
+            });
+            generated.into_iter().collect()
+        };
+        let mut overlays = overlays;
+        for &key in columns {
+            if let Some(writes) = overlays.remove(&key) {
+                self.column_world.apply_chunk_writes(writes);
+            }
+        }
+    }
+
+    fn apply_postprocess_parallel(&mut self, columns: &[(i32, i32)]) {
+        use vs_worldgen::chunk_overlay::{ChunkOverlay, ChunkWrites};
+
+        let thread_count = self.cleaners.len().min(columns.len().max(1)).max(1);
+        let mut queues: Vec<Vec<(i32, i32)>> = (0..thread_count).map(|_| Vec::new()).collect();
+        for (index, key) in columns.iter().copied().enumerate() {
+            queues[index % thread_count].push(key);
+        }
+        let overlays: HashMap<(i32, i32), ChunkWrites> = {
+            let base = &self.column_world;
+            let generator = &self.generator;
+            let generated = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(thread_count);
+                for (cleaner, queue) in self.cleaners.iter_mut().zip(queues) {
+                    handles.push(scope.spawn(move || {
+                        queue
+                            .into_iter()
+                            .map(|(x, z)| {
+                                let mut overlay = ChunkOverlay::new(base);
+                                generator.apply_postprocess(&mut overlay, cleaner, x, z);
+                                ((x, z), overlay.into_writes())
+                            })
+                            .collect::<Vec<_>>()
+                    }));
+                }
+                let mut output = Vec::with_capacity(columns.len());
+                for handle in handles {
+                    output.extend(handle.join().expect("worldgen postprocess worker"));
+                }
+                output
+            });
+            generated.into_iter().collect()
+        };
+        let mut overlays = overlays;
+        for &key in columns {
+            if let Some(writes) = overlays.remove(&key) {
+                self.column_world.apply_chunk_writes(writes);
+            }
+        }
+    }
+
+    fn apply_ponds_parallel(&mut self, columns: &[(i32, i32)]) {
+        use vs_worldgen::chunk_overlay::{ChunkOverlay, ChunkWrites};
+
+        let thread_count = self.pond_systems.len().min(columns.len().max(1)).max(1);
+        let mut queues: Vec<Vec<(i32, i32)>> = (0..thread_count).map(|_| Vec::new()).collect();
+        for (index, key) in columns.iter().copied().enumerate() {
+            queues[index % thread_count].push(key);
+        }
+        let overlays: HashMap<(i32, i32), ChunkWrites> = {
+            let base = &self.column_world;
+            let generator = &self.generator;
+            let lakebed = &self.lakebed;
+            let generated = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(thread_count);
+                for (ponds, queue) in self.pond_systems.iter_mut().zip(queues) {
+                    handles.push(scope.spawn(move || {
+                        queue
+                            .into_iter()
+                            .map(|(x, z)| {
+                                let mut overlay = ChunkOverlay::new(base);
+                                generator.apply_ponds(&mut overlay, ponds, lakebed, x, z);
+                                ((x, z), overlay.into_writes())
+                            })
+                            .collect::<Vec<_>>()
+                    }));
+                }
+                let mut output = Vec::with_capacity(columns.len());
+                for handle in handles {
+                    output.extend(handle.join().expect("worldgen pond worker"));
+                }
+                output
+            });
+            generated.into_iter().collect()
+        };
+        let mut overlays = overlays;
+        for &key in columns {
+            if let Some(writes) = overlays.remove(&key) {
+                self.column_world.apply_chunk_writes(writes);
+            }
+        }
+    }
+
+    fn apply_rivulets_parallel(&mut self, columns: &[(i32, i32)]) {
+        use vs_worldgen::chunk_overlay::{ChunkOverlay, ChunkWrites};
+
+        let thread_count = self.rivulet_systems.len().min(columns.len().max(1)).max(1);
+        let mut queues: Vec<Vec<(i32, i32)>> = (0..thread_count).map(|_| Vec::new()).collect();
+        for (index, key) in columns.iter().copied().enumerate() {
+            queues[index % thread_count].push(key);
+        }
+        let overlays: HashMap<(i32, i32), ChunkWrites> = {
+            let base = &self.column_world;
+            let generator = &self.generator;
+            let generated = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(thread_count);
+                for (rivulets, queue) in self.rivulet_systems.iter_mut().zip(queues) {
+                    handles.push(scope.spawn(move || {
+                        queue
+                            .into_iter()
+                            .map(|(x, z)| {
+                                let mut overlay = ChunkOverlay::new(base);
+                                generator.apply_rivulets(&mut overlay, rivulets, x, z);
+                                ((x, z), overlay.into_writes())
+                            })
+                            .collect::<Vec<_>>()
+                    }));
+                }
+                let mut output = Vec::with_capacity(columns.len());
+                for handle in handles {
+                    output.extend(handle.join().expect("worldgen rivulet worker"));
+                }
+                output
+            });
+            generated.into_iter().collect()
+        };
+        let mut overlays = overlays;
+        for &key in columns {
+            if let Some(writes) = overlays.remove(&key) {
+                self.column_world.apply_chunk_writes(writes);
+            }
+        }
+    }
+
+    fn apply_deposits_parallel(&mut self, columns: &[(i32, i32)]) {
+        struct SendPtr(*mut ChunkColumn);
+        // SAFETY: the pointer targets one distinct value in
+        // `column_world.columns`; the map is not mutated while workers run.
+        unsafe impl Send for SendPtr {}
+        unsafe impl Sync for SendPtr {}
+
+        let rain_heights: HashMap<(i32, i32), Vec<u16>> = columns
+            .iter()
+            .filter_map(|&(x, z)| {
+                self.column_world
+                    .columns
+                    .get(&(x, z))
+                    .map(|generated| ((x, z), generated.column.rain_height.clone()))
+            })
+            .collect();
+        let rain_heights_ref = &rain_heights;
+        let mut targets = Vec::new();
+        for &(x, z) in columns {
+            if let Some(column) = self.column_world.columns.get_mut(&(x, z)) {
+                targets.push(((x, z), SendPtr(&mut column.column as *mut ChunkColumn)));
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+        let threads = self.deposit_generators.len().min(targets.len()).max(1);
+        let per_thread = targets.len().div_ceil(threads);
+        let registry = self.registry;
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(threads);
+            let mut chunks = targets.chunks(per_thread);
+            for generator in &mut self.deposit_generators {
+                let Some(chunk) = chunks.next() else {
+                    break;
+                };
+                handles.push(scope.spawn(move || {
+                    for ((x, z), column) in chunk {
+                        // SAFETY: each target is a different HashMap value.
+                        let column = unsafe { &mut *column.0 };
+                        generator.apply(
+                            *x,
+                            *z,
+                            column,
+                            registry,
+                            (
+                                x.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
+                                z.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
+                            ),
+                            rain_heights_ref,
+                        );
+                    }
+                }));
+            }
+            for handle in handles {
+                handle.join().expect("worldgen deposit worker");
+            }
+        });
+    }
+
+    /// Finish `withBlockCallback` saltpeter placements after every source
+    /// deposit in the tile has been applied. This mirrors
+    /// `BlockFullCoating.TryPlaceBlockForWorldGen`: height band, liquid and
+    /// replaceability checks, then the face variant from the six neighbours.
+    fn apply_pending_coatings(&mut self, columns: &[(i32, i32)]) {
+        let height = self.column_world.map_size_y as f32;
+        let low = 16.0 / 255.0 * height;
+        let high = 70.0 / 255.0 * height;
+        const FACES: [((i32, i32, i32), usize, char); 6] = [
+            ((0, 0, -1), 2, 'n'),
+            ((1, 0, 0), 3, 'e'),
+            ((0, 0, 1), 0, 's'),
+            ((-1, 0, 0), 1, 'w'),
+            ((0, 1, 0), 5, 'u'),
+            ((0, -1, 0), 4, 'd'),
+        ];
+        for &(chunk_x, chunk_z) in columns {
+            let Some(pending) = self
+                .column_world
+                .column_mut(chunk_x, chunk_z)
+                .map(|column| std::mem::take(&mut column.pending_coatings))
+            else {
+                continue;
+            };
+            if pending.is_empty() {
+                continue;
+            }
+            let mut placements = Vec::new();
+            for (lx, y, lz) in pending {
+                let wx = chunk_x * 32 + lx;
+                let wz = chunk_z * 32 + lz;
+                let yf = y as f32;
+                if yf < low || yf > high {
+                    continue;
+                }
+                let block_id = self.column_world.raw_solid(wx, y, wz);
+                if self.registry.replaceable(block_id) < 6000
+                    || self.column_world.raw_fluid(wx, y, wz) != 0
+                    || self.registry.is_liquid(block_id)
+                {
+                    continue;
+                }
+                let mut facings = String::new();
+                for ((dx, dy, dz), opposite, code) in FACES {
+                    let neighbour = self.column_world.raw_solid(wx + dx, y + dy, wz + dz);
+                    if self.registry.side_solid(neighbour, opposite) {
+                        facings.push(code);
+                    }
+                }
+                if facings.is_empty() {
+                    continue;
+                }
+                let code = format!("saltpeter-{facings}");
+                if let Some(id) = self.registry.id(&code) {
+                    placements.push((lx, y, lz, id));
+                }
+            }
+            if placements.is_empty() {
+                continue;
+            }
+            if let Some(column) = self.column_world.column_mut(chunk_x, chunk_z) {
+                for (lx, y, lz, id) in placements {
+                    column.set_deposit_block(lx, y, lz, id);
+                }
+            }
+        }
+    }
+
+    fn evict_final_cache(&mut self, min_x: i32, min_z: i32, max_x: i32, max_z: i32) {
+        // Keep enough columns for the next few chunk moves without letting
+        // the cache grow with exploration. A random count-based cap could
+        // evict columns the very next tile still needs.
+        const MARGIN: i32 = 4;
+        self.final_cache.retain(|&(x, z), _| {
+            x >= min_x - MARGIN && x <= max_x + MARGIN && z >= min_z - MARGIN && z <= max_z + MARGIN
+        });
+    }
+
+    fn save_region_rows(&self, columns: &[(i32, i32)]) -> Vec<((i32, i32), Vec<u8>)> {
+        use crate::official::{SavedGeneratedStructure, SavedRegionGeneration, SavedRegionMap};
+        use vs_worldgen::rockstrata::RockStrataMaps;
+
+        let mut regions = std::collections::HashSet::new();
+        for &(x, z) in columns {
+            regions.insert((
+                x.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
+                z.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
+            ));
+        }
+        let mut rows = Vec::new();
+        for (rx, rz) in regions {
+            // Existing official regions remain authoritative and are never
+            // overwritten by our own generated maps.
+            if self.saved_regions.contains_key(&(rx, rz)) {
+                continue;
+            }
+            if self
+                .official
+                .as_ref()
+                .and_then(|official| official.region_generation(rx, rz))
+                .is_some()
+            {
+                continue;
+            }
+            let Some(maps) = self.region_maps.get(&(rx, rz)) else {
+                continue;
+            };
+            let map = |data: &[i32], size: i32, pad: i32, bottom: i32| SavedRegionMap {
+                data: data.to_vec(),
+                size,
+                top_left_padding: pad,
+                bottom_right_padding: bottom,
+            };
+            let strata: Vec<SavedRegionMap> = self
+                .generator
+                .strata_maps_for(rx, rz)
+                .map(|RockStrataMaps { maps, size, pad }| {
+                    maps.iter()
+                        .map(|data| SavedRegionMap {
+                            data: data.clone(),
+                            size: *size as i32,
+                            top_left_padding: *pad as i32,
+                            bottom_right_padding: *pad as i32,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut ore_maps_raw = HashMap::new();
+            let mut vertical_top = None;
+            let mut vertical_bottom = None;
+            for generator in &self.deposit_generators {
+                let (ore, top, bottom) = generator.region_ore_data((rx, rz));
+                ore_maps_raw.extend(ore);
+                vertical_top = vertical_top.or(top);
+                vertical_bottom = vertical_bottom.or(bottom);
+            }
+            let (ore, top, bottom) = self.generator_region_ore_data(rx, rz);
+            ore_maps_raw.extend(ore);
+            vertical_top = vertical_top.or(top);
+            vertical_bottom = vertical_bottom.or(bottom);
+            let mut patch_maps = HashMap::new();
+            if let Some(patches) = self.patch_maps.get(&(rx, rz)) {
+                for (code, patch) in patches {
+                    patch_maps.insert(
+                        code.clone(),
+                        SavedRegionMap {
+                            data: patch.data.clone(),
+                            size: patch.size as i32,
+                            top_left_padding: patch.pad as i32,
+                            bottom_right_padding: 1,
+                        },
+                    );
+                }
+            }
+            let x1 = rx * REGION_BLOCKS;
+            let x2 = x1 + REGION_BLOCKS;
+            let z1 = rz * REGION_BLOCKS;
+            let z2 = z1 + REGION_BLOCKS;
+            let structures = self
+                .generated_structures
+                .iter()
+                .filter(|structure| {
+                    structure.x1 < x2 && structure.x2 > x1 && structure.z1 < z2 && structure.z2 > z1
+                })
+                .map(|structure| {
+                    let (file, config) = structure
+                        .code
+                        .rsplit_once('/')
+                        .map(|(file, config)| (file.rsplit('/').next().unwrap_or(file), config))
+                        .unwrap_or((structure.code.as_str(), ""));
+                    SavedGeneratedStructure {
+                        code: format!("{file}/{config}"),
+                        group: structure.group.clone(),
+                        x1: structure.x1,
+                        y1: structure.y1,
+                        z1: structure.z1,
+                        x2: structure.x2,
+                        y2: structure.y2,
+                        z2: structure.z2,
+                        suppress_rivulets: structure.suppress_rivulet,
+                        suppress_trees_and_shrubs: structure.suppress_trees,
+                    }
+                })
+                .collect();
+            let data = SavedRegionGeneration {
+                landform: Some(map(&maps.landform, 40, 4, 4)),
+                forest: Some(map(&maps.forest, 17, 0, 1)),
+                climate: Some(map(&maps.climate, 20, 2, 2)),
+                geologic_province: Some(map(&maps.geo, 14, 3, 3)),
+                bush: Some(map(&maps.shrub, 33, 0, 1)),
+                biome: Some(map(&maps.biome, 17, 0, 1)),
+                beach: Some(map(&maps.beach, 33, 0, 1)),
+                upheaval: Some(map(&maps.upheaval, 22, 3, 3)),
+                ocean: Some(map(&maps.ocean, 26, 5, 5)),
+                rock_strata: strata,
+                ore_maps: ore_maps_raw
+                    .into_iter()
+                    .map(|(code, data)| {
+                        (
+                            code,
+                            SavedRegionMap {
+                                data,
+                                size: 33,
+                                top_left_padding: 0,
+                                bottom_right_padding: 1,
+                            },
+                        )
+                    })
+                    .collect(),
+                ore_map_vertical_distort_top: vertical_top.map(|data| SavedRegionMap {
+                    data,
+                    size: 260,
+                    top_left_padding: 2,
+                    bottom_right_padding: 2,
+                }),
+                ore_map_vertical_distort_bottom: vertical_bottom.map(|data| SavedRegionMap {
+                    data,
+                    size: 260,
+                    top_left_padding: 2,
+                    bottom_right_padding: 2,
+                }),
+                generated_structures: structures,
+                block_patch_maps: patch_maps,
+                worldgen_version: Some(3),
+                created_game_version: Some("1.22.7".to_string()),
+            };
+            rows.push(((rx, rz), crate::official::encode_region_generation(&data)));
+        }
+        rows
+    }
+
+    fn generator_region_ore_data(
+        &self,
+        rx: i32,
+        rz: i32,
+    ) -> (
+        HashMap<String, Vec<i32>>,
+        Option<Vec<i32>>,
+        Option<Vec<i32>>,
+    ) {
+        self.generator.region_ore_data((rx, rz))
+    }
+
+    fn replay_saved_structures(
+        &mut self,
+        area_min_x: i32,
+        area_min_z: i32,
+        area_max_x: i32,
+        area_max_z: i32,
+        post_pass: bool,
+    ) {
+        if self.saved_regions.is_empty() {
+            return;
+        }
+        let region_chunks = REGION_BLOCKS / CHUNK_SIZE;
+        let min_rx = area_min_x.div_euclid(region_chunks);
+        let max_rx = area_max_x.div_euclid(region_chunks);
+        let min_rz = area_min_z.div_euclid(region_chunks);
+        let max_rz = area_max_z.div_euclid(region_chunks);
+        let x1 = area_min_x * CHUNK_SIZE;
+        let z1 = area_min_z * CHUNK_SIZE;
+        let x2 = (area_max_x + 1) * CHUNK_SIZE;
+        let z2 = (area_max_z + 1) * CHUNK_SIZE;
+        let mut placements = Vec::new();
+        for rz in min_rz..=max_rz {
+            for rx in min_rx..=max_rx {
+                // Official regions already contain their final blocks and are
+                // replayed exactly. Regions written by this server regenerate
+                // missing chunks normally; replaying their saved structure
+                // list too would duplicate every structure after a restart.
+                if !self.authoritative_regions.contains(&(rx, rz)) {
+                    continue;
+                }
+                let Some(saved) = self.saved_regions.get(&(rx, rz)) else {
+                    continue;
+                };
+                for structure in &saved.generated_structures {
+                    if structure.x2 <= x1
+                        || structure.x1 >= x2
+                        || structure.z2 <= z1
+                        || structure.z1 >= z2
+                    {
+                        continue;
+                    }
+                    placements.push(vs_worldgen::structuregen::SavedStructurePlacement {
+                        code: structure.code.clone(),
+                        group: structure.group.clone(),
+                        x1: structure.x1,
+                        y1: structure.y1,
+                        z1: structure.z1,
+                        x2: structure.x2,
+                        y2: structure.y2,
+                        z2: structure.z2,
+                        suppress_trees: structure.suppress_trees_and_shrubs,
+                        suppress_rivulet: structure.suppress_rivulets,
+                    });
+                }
+            }
+        }
+        for saved in placements {
+            let mut placed =
+                self.structures
+                    .place_recorded(&mut self.column_world, &saved, post_pass);
+            if !placed {
+                let layers = self.structures.block_layers();
+                placed = self.villages.place_recorded(
+                    &mut self.column_world,
+                    &saved,
+                    post_pass,
+                    layers,
+                    &self.meta,
+                );
+            }
+            if !placed {
+                if std::env::var_os("VS_STRUC_DEBUG").is_some() {
+                    eprintln!(
+                        "replay skipped {} at {:?}",
+                        saved.code,
+                        (saved.x1, saved.y1, saved.z1)
+                    );
+                }
+                continue;
+            }
+            let duplicate = self.generated_structures.iter().any(|other| {
+                other.code == saved.code
+                    && other.x1 == saved.x1
+                    && other.y1 == saved.y1
+                    && other.z1 == saved.z1
+            });
+            if !duplicate {
+                self.generated_structures
+                    .push(vs_worldgen::structuregen::GeneratedStructure {
+                        code: saved.code,
+                        group: saved.group,
+                        x1: saved.x1,
+                        y1: saved.y1,
+                        z1: saved.z1,
+                        x2: saved.x2,
+                        y2: saved.y2,
+                        z2: saved.z2,
+                        suppress_trees: saved.suppress_trees,
+                        suppress_rivulet: saved.suppress_rivulet,
+                    });
+            }
+        }
+    }
+
+    fn generate_tile(
+        &mut self,
+        min_x: i32,
+        min_z: i32,
+        max_x: i32,
+        max_z: i32,
+        requested: &[ChunkKey],
+        results: &mut HashMap<ChunkKey, Arc<[u8]>>,
+    ) {
+        let halo = self.halo;
+        let area_min_x = min_x - halo;
+        let area_max_x = max_x + halo;
+        let area_min_z = min_z - halo;
+        let area_max_z = max_z + halo;
+        let started = std::time::Instant::now();
+        tracing::debug!(
+            "worldgen tile {min_x}..{max_x}/{min_z}..{max_z} requested {} column(s)",
+            requested.len()
+        );
+        self.column_world.columns.clear();
+        self.ensure_regions(area_min_x, area_min_z, area_max_x, area_max_z);
+        tracing::debug!(
+            "worldgen tile {min_x}..{max_x}/{min_z}..{max_z}: region maps ready in {:?}",
+            started.elapsed()
+        );
+        self.ensure_dungeon_regions(area_min_x, area_min_z, area_max_x, area_max_z);
+        tracing::debug!(
+            "worldgen tile {min_x}..{max_x}/{min_z}..{max_z}: dungeons ready in {:?}",
+            started.elapsed()
+        );
+
+        let new_columns = self.fill_base_columns(area_min_x, area_min_z, area_max_x, area_max_z);
+        tracing::debug!(
+            "worldgen tile {min_x}..{max_x}/{min_z}..{max_z}: base columns ready in {:?}",
+            started.elapsed()
+        );
+        // TerrainFeatures, in vanilla ExecuteOrder order.
+        let mut phase = std::time::Instant::now();
+        // Post-processing removes floating blocks based on a 41^3 search
+        // area that crosses chunk borders. Its decisions depend on earlier
+        // chunks' removals, so keep it serial for exact parity.
+        {
+            let column_world = &mut self.column_world;
+            let generator = &self.generator;
+            let cleaners = &mut self.cleaners;
+            for &(x, z) in &new_columns {
+                generator.apply_postprocess(column_world, &mut cleaners[0], x, z);
+            }
+        }
+        tracing::debug!("worldgen pass postprocess: {:?}", phase.elapsed());
+        phase = std::time::Instant::now();
+        for &(x, z) in &new_columns {
+            self.generator
+                .apply_hot_springs(&mut self.column_world, x, z);
+        }
+        tracing::debug!("worldgen pass hotsprings: {:?}", phase.elapsed());
+        phase = std::time::Instant::now();
+        self.place_dungeons(&new_columns);
+        tracing::debug!("worldgen pass dungeons: {:?}", phase.elapsed());
+        phase = std::time::Instant::now();
+        // Deposits are generated for the whole tile up front (the expensive
+        // part is parallelised), but each column keeps its pre-deposit blocks
+        // until its own TerrainFeatures turn. Structure checks in an earlier
+        // column then match vanilla: a meta-block in a neighbouring column
+        // does not see that neighbour's ore yet.
+        for &(x, z) in &new_columns {
+            self.column_world.hide_deposits(x, z);
+        }
+        self.apply_deposits_parallel(&new_columns);
+        self.apply_pending_coatings(&new_columns);
+        tracing::debug!("worldgen pass deposits: {:?}", phase.elapsed());
+        phase = std::time::Instant::now();
+        // Saved official regions already contain their final deposits when the
+        // recorded structures were placed, so replay sees the published layer.
+        for &(x, z) in &new_columns {
+            if self.authoritative_regions.contains(&(
+                x.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
+                z.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
+            )) {
+                self.column_world.publish_deposits(x, z);
+            }
+        }
+        self.replay_saved_structures(area_min_x, area_min_z, area_max_x, area_max_z, false);
+        // Vanilla advances columns through TerrainFeatures in its indexed FIFO
+        // scheduler; reproduce that order, then append any tile columns the
+        // simulation did not need.
+        let area_columns: HashSet<(i32, i32)> = new_columns.iter().copied().collect();
+        let mut requested_columns: Vec<(i32, i32)> = requested
+            .iter()
+            .map(|key| (key.0, key.2))
+            // Vanilla does not enqueue columns that are already fully loaded.
+            .filter(|key| area_columns.contains(key))
+            .collect();
+        requested_columns.sort_unstable();
+        requested_columns.dedup();
+        let mut structure_order = vanilla_feature_order(
+            &requested_columns,
+            area_min_x,
+            area_min_z,
+            area_max_x,
+            area_max_z,
+        );
+        structure_order.retain(|key| area_columns.contains(key));
+        let scheduled: HashSet<(i32, i32)> = structure_order.iter().copied().collect();
+        let mut unscheduled: Vec<(i32, i32)> = new_columns
+            .iter()
+            .copied()
+            .filter(|key| !scheduled.contains(key))
+            .collect();
+        unscheduled.sort_unstable_by_key(|&(x, z)| (x, z));
+        structure_order.extend(unscheduled);
+        let is_authoritative = |world: &Self, x: i32, z: i32| {
+            world.authoritative_regions.contains(&(
+                x.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
+                z.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
+            ))
+        };
+        for &(x, z) in &structure_order {
+            // Publishing happens even for authoritative regions so later
+            // passes read the real deposit layer.
+            self.column_world.publish_deposits(x, z);
+            if is_authoritative(self, x, z) {
+                continue;
+            }
+            self.structures.generate_chunk(
+                &mut self.column_world,
+                x,
+                z,
+                false,
+                &mut self.generated_structures,
+            );
+            self.villages.generate_chunk(
+                &mut self.column_world,
+                x,
+                z,
+                false,
+                &mut self.village_rng,
+                (self.spawn.0, self.spawn.2),
+                self.structures.block_layers(),
+                &self.meta,
+                &mut self.generated_structures,
+            );
+        }
+        for &(x, z) in &new_columns {
+            self.column_world.publish_deposits(x, z);
+        }
+        tracing::debug!(
+            "worldgen pass structures-pre/villages-pre: {:?}",
+            phase.elapsed()
+        );
+        phase = std::time::Instant::now();
+        if self.parallel_ponds && new_columns.len() >= 2 {
+            self.apply_ponds_parallel(&new_columns);
+        } else {
+            for &(x, z) in &new_columns {
+                self.generator.apply_ponds(
+                    &mut self.column_world,
+                    &mut self.ponds,
+                    &self.lakebed,
+                    x,
+                    z,
+                );
+            }
+        }
+        tracing::debug!("worldgen pass ponds: {:?}", phase.elapsed());
+        phase = std::time::Instant::now();
+        self.replay_saved_structures(area_min_x, area_min_z, area_max_x, area_max_z, true);
+        for &(x, z) in &structure_order {
+            if is_authoritative(self, x, z) {
+                continue;
+            }
+            self.structures.generate_chunk(
+                &mut self.column_world,
+                x,
+                z,
+                true,
+                &mut self.generated_structures,
+            );
+            self.villages.generate_chunk(
+                &mut self.column_world,
+                x,
+                z,
+                true,
+                &mut self.village_rng,
+                (self.spawn.0, self.spawn.2),
+                self.structures.block_layers(),
+                &self.meta,
+                &mut self.generated_structures,
+            );
+        }
+        tracing::debug!(
+            "worldgen pass structures-post/villages-post: {:?}",
+            phase.elapsed()
+        );
+        phase = std::time::Instant::now();
+        // Vanilla requests a dependency halo for terrain, structures and
+        // ponds, but those dependency columns skip decoration. Only the
+        // explicitly requested columns place story, vegetation and rivulets.
+        let requested_set: HashSet<(i32, i32)> = requested_columns.iter().copied().collect();
+        let decorated_columns: Vec<(i32, i32)> = structure_order
+            .iter()
+            .copied()
+            .filter(|key| requested_set.contains(key) && area_columns.contains(key))
+            .collect();
+        if let Some(story) = &mut self.story {
+            for &(x, z) in &decorated_columns {
+                story.place_chunk(&mut self.column_world, x, z);
+            }
+        }
+        tracing::debug!("worldgen pass story: {:?}", phase.elapsed());
+        phase = std::time::Instant::now();
+        if self.parallel_vegetation && decorated_columns.len() >= 2 {
+            self.apply_vegetation_parallel(&decorated_columns);
+        } else {
+            for &(x, z) in &decorated_columns {
+                self.generator
+                    .apply_vegetation(&mut self.column_world, x, z);
+            }
+        }
+        tracing::debug!("worldgen pass vegetation: {:?}", phase.elapsed());
+        phase = std::time::Instant::now();
+        if self.parallel_rivulets && decorated_columns.len() >= 2 {
+            self.apply_rivulets_parallel(&decorated_columns);
+        } else {
+            for &(x, z) in &decorated_columns {
+                self.generator
+                    .apply_rivulets(&mut self.column_world, &mut self.rivulets, x, z);
+            }
+        }
+        tracing::debug!("worldgen pass rivulets: {:?}", phase.elapsed());
+
+        // Snow is a NeighbourSunLightFlood pass and only changes the chunk
+        // being generated.
+        for key in requested.iter().copied() {
+            if let Some(column) = self.column_world.column_mut(key.0, key.2) {
+                if let Some(region) = self.region_maps.get(&(
+                    key.0.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
+                    key.2.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
+                )) {
+                    let climate = Map2D::new(&region.climate, 20, 2, 16);
+                    let mut rnd = DotNetRandom::new(self.config.seed as i32);
+                    apply_snow_layer(
+                        column,
+                        climate,
+                        key.0,
+                        key.2,
+                        &mut rnd,
+                        self.registry,
+                        self.snow_block_id,
+                        self.snow_max_temp,
+                        self.snow_transition,
+                    );
+                }
+            }
+        }
+
+        tracing::debug!(
+            "worldgen tile {min_x}..{max_x}/{min_z}..{max_z}: passes ready in {:?}",
+            started.elapsed()
+        );
+        if let Some(dir) = &self.dump_dir {
+            for key in requested.iter().copied().filter(|key| key.1 == 0) {
+                if let Some(column) = self.column_world.column(key.0, key.2) {
+                    let _ = std::fs::create_dir_all(dir);
+                    let path = dir.join(format!("final_{}_{}.tsv", key.0, key.2));
+                    let mut out = String::new();
+                    for y in 0..column.map_size_y {
+                        for z in 0..32 {
+                            for x in 0..32 {
+                                let solid = column.get_block(x, y, z);
+                                let fluid = column.get_fluid(x, y, z);
+                                if solid != 0 || fluid != 0 {
+                                    out.push_str(&format!("{x} {y} {z} {solid} {fluid}\n"));
+                                }
+                            }
+                        }
+                    }
+                    let _ = std::fs::write(path, out);
+                }
+            }
+        }
+        let mut installed = HashSet::new();
+        for key in requested.iter().copied() {
+            if installed.insert((key.0, key.2)) {
+                if let Some(column) = self.column_world.column(key.0, key.2) {
+                    self.world.set_generated_column(
+                        key.0,
+                        key.2,
+                        generated_chunk_data(column, key.0, key.2),
+                    );
+                }
+            }
+        }
+        let requested_columns: Vec<(i32, i32)> = requested
+            .iter()
+            .map(|key| (key.0, key.2))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let light_started = std::time::Instant::now();
+        let light = self.compute_sunlight(&requested_columns);
+        tracing::debug!(
+            "worldgen tile light ready in {:?} ({} columns)",
+            light_started.elapsed(),
+            light.len()
+        );
+        let encode_started = std::time::Instant::now();
+        let mut save_rows = Vec::new();
+        let mut by_column: HashMap<(i32, i32), Vec<ChunkKey>> = HashMap::new();
+        for key in requested.iter().copied() {
+            by_column.entry((key.0, key.2)).or_default().push(key);
+        }
+        // Take the requested columns out of the shared world for the parallel
+        // encode step. This also avoids cloning each two-megabyte column and
+        // keeps the finalized columns for the cache.
+        let mut jobs: Vec<(
+            (i32, i32),
+            Vec<ChunkKey>,
+            vs_worldgen::generator::GeneratedColumn,
+        )> = Vec::with_capacity(by_column.len());
+        for ((chunk_x, chunk_z), keys) in by_column {
+            if let Some(column) = self.column_world.columns.remove(&(chunk_x, chunk_z)) {
+                jobs.push(((chunk_x, chunk_z), keys, column));
+            }
+        }
+        let thread_count = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(4)
+            .clamp(1, 32)
+            .min(jobs.len().max(1));
+        let mut queues: Vec<Vec<_>> = (0..thread_count).map(|_| Vec::new()).collect();
+        for (index, job) in jobs.into_iter().enumerate() {
+            queues[index % thread_count].push(job);
+        }
+        let assets = &self.assets;
+        let light_ref = &light;
+        let encoded = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(thread_count);
+            for queue in queues {
+                handles.push(scope.spawn(move || {
+                    let mut unknown = HashSet::new();
+                    let mut meta = HashSet::new();
+                    let mut seen = vec![0u32; assets.max_block_id().max(0) as usize + 1];
+                    let mut stamp = 0u32;
+                    let mut output = Vec::with_capacity(queue.len());
+                    for ((chunk_x, chunk_z), keys, column) in queue {
+                        for id in column.column.decor.values() {
+                            report_block_id(assets, *id, &mut unknown, &mut meta);
+                        }
+                        let column_light = light_ref.get(&(chunk_x, chunk_z)).map(Vec::as_slice);
+                        let mut wires = Vec::with_capacity(keys.len());
+                        for key in keys {
+                            stamp = stamp.wrapping_add(1).max(1);
+                            let wire = Self::encode_chunk(
+                                assets,
+                                key,
+                                &column.column,
+                                column_light,
+                                &mut unknown,
+                                &mut meta,
+                                &mut seen,
+                                stamp,
+                            );
+                            wires.push((key, wire));
+                        }
+                        output.push(((chunk_x, chunk_z), column, wires));
+                    }
+                    (output, unknown, meta)
+                }));
+            }
+            let mut output = Vec::new();
+            let mut unknown = HashSet::new();
+            let mut meta = HashSet::new();
+            for handle in handles {
+                let (part, part_unknown, part_meta) =
+                    handle.join().expect("worldgen chunk encoder");
+                output.extend(part);
+                unknown.extend(part_unknown);
+                meta.extend(part_meta);
+            }
+            (output, unknown, meta)
+        });
+        let (encoded_columns, unknown_blocks, meta_blocks) = encoded;
+        self.reported_unknown_blocks.extend(unknown_blocks);
+        self.reported_meta_blocks.extend(meta_blocks);
+        for ((chunk_x, chunk_z), column, wires) in encoded_columns {
+            self.final_cache.insert((chunk_x, chunk_z), column);
+            for (key, wire) in wires {
+                if let Some(official) = &self.official {
+                    if self.vanilla_save.is_some() {
+                        if let Some(data) = official.generated_chunk_save_bytes(key, &wire) {
+                            save_rows.push((key, data));
+                        }
+                    }
+                }
+                let field: Arc<[u8]> = Arc::from(packets::chunk_field(&wire));
+                self.encoded.insert(key, Arc::clone(&field));
+                if self.encoded.len() > 4096 {
+                    self.encoded.clear();
+                }
+                results.insert(key, field);
+            }
+        }
+        tracing::debug!(
+            "worldgen tile encode+install ready in {:?} ({} save rows)",
+            encode_started.elapsed(),
+            save_rows.len()
+        );
+        let persist_started = std::time::Instant::now();
+        if let Some(save) = &self.vanilla_save {
+            if let Err(err) = save.write_generated_chunks(&save_rows) {
+                tracing::warn!("worldgen could not persist generated chunks: {err:#}");
+            }
+            let region_rows = self.save_region_rows(&new_columns);
+            match save.write_generated_map_regions(&region_rows) {
+                Ok(_) => {
+                    if let Some(official) = &self.official {
+                        for ((region_x, region_z), _) in &region_rows {
+                            official.invalidate_map_region(*region_x, *region_z);
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!("worldgen could not persist map regions: {err:#}");
+                }
+            }
+        }
+        tracing::debug!(
+            "worldgen tile persist ready in {:?}",
+            persist_started.elapsed()
+        );
+        for z in area_min_z..=area_max_z {
+            for x in area_min_x..=area_max_x {
+                if let Some(column) = self.column_world.columns.remove(&(x, z)) {
+                    // The finalized column supersedes the base copy; keeping
+                    // both would double the column cache footprint.
+                    self.base_cache.remove(&(x, z));
+                    self.final_cache.insert((x, z), column);
+                }
+            }
+        }
+        self.evict_final_cache(min_x, min_z, max_x, max_z);
+        let margin = 16 * CHUNK_SIZE;
+        self.generated_structures.retain(|structure| {
+            !(structure.x2 <= area_min_x * CHUNK_SIZE - margin
+                || structure.x1 >= (area_max_x + 1) * CHUNK_SIZE + margin
+                || structure.z2 <= area_min_z * CHUNK_SIZE - margin
+                || structure.z1 >= (area_max_z + 1) * CHUNK_SIZE + margin)
+        });
+        let elapsed = started.elapsed();
+        if elapsed.as_secs_f32() >= 2.0 {
+            tracing::info!("worldgen tile {min_x}..{max_x}/{min_z}..{max_z} ready in {elapsed:?}");
+        }
+        self.column_world.columns.clear();
+    }
+
+    // ------------------------------------------------------------------
+    // Map regions and patch maps
+    // ------------------------------------------------------------------
+
+    fn ensure_regions(&mut self, min_x: i32, min_z: i32, max_x: i32, max_z: i32) {
+        let region_chunks = REGION_BLOCKS / CHUNK_SIZE;
+        let min_rx = min_x.div_euclid(region_chunks);
+        let max_rx = max_x.div_euclid(region_chunks);
+        let min_rz = min_z.div_euclid(region_chunks);
+        let max_rz = max_z.div_euclid(region_chunks);
+        let missing: Vec<(i32, i32)> = (min_rz..=max_rz)
+            .flat_map(|rz| (min_rx..=max_rx).map(move |rx| (rx, rz)))
+            .filter(|key| !self.region_maps.contains_key(key))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        // A region that already exists in the official save is authoritative:
+        // vanilla reuses its biome/climate/strata/ore maps and generated
+        // structures for every chunk generated later inside it. Regenerating
+        // those layers would diverge from the save, especially after a game
+        // version changed its worldgen defaults.
+        let saved: Vec<(
+            (i32, i32),
+            Option<Arc<crate::official::SavedRegionGeneration>>,
+        )> = missing
+            .iter()
+            .map(|&(rx, rz)| {
+                (
+                    (rx, rz),
+                    self.official
+                        .as_ref()
+                        .and_then(|official| official.region_generation(rx, rz)),
+                )
+            })
+            .collect();
+        // Region maps are pure functions of seed/region and dominate the
+        // first join near a region corner, so generate them in parallel.
+        let threads = saved.len().min(8).max(1);
+        let per_thread = saved.len().div_ceil(threads);
+        let generated: Vec<(
+            (i32, i32),
+            RegionMaps,
+            Option<Arc<crate::official::SavedRegionGeneration>>,
+        )> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(threads);
+            for chunk in saved.chunks(per_thread) {
+                let config = &self.config;
+                let landform_forces = &self.landform_forces;
+                let climate_forces = &self.climate_forces;
+                handles.push(scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|((rx, rz), saved)| {
+                            let mut maps =
+                                if landform_forces.is_empty() && climate_forces.is_empty() {
+                                    RegionMaps::generate_for(config, *rx, *rz)
+                                } else {
+                                    RegionMaps::generate_for_with_forces(
+                                        config,
+                                        *rx,
+                                        *rz,
+                                        landform_forces,
+                                        climate_forces,
+                                    )
+                                };
+                            ((*rx, *rz), maps, saved.clone())
+                        })
+                        .collect::<Vec<_>>()
+                }));
+            }
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().expect("worldgen region map worker"))
+                .collect()
+        });
+        for ((rx, rz), maps, saved) in generated {
+            self.region_maps.insert((rx, rz), maps.clone());
+            self.generator.set_region_maps(rx, rz, maps.clone());
+            self.generator
+                .set_region_climate(rx, rz, maps.climate.clone());
+            for generator in &mut self.base_generators {
+                generator.set_region_maps(rx, rz, maps.clone());
+                generator.set_region_climate(rx, rz, maps.climate.clone());
+            }
+            for generator in &mut self.deposit_generators {
+                generator.set_climate_map((rx, rz), maps.climate.clone());
+            }
+            self.column_world.regions.insert((rx, rz), maps);
+            if let Some(saved) = saved {
+                if let Some(strata) = Self::saved_strata_maps(&saved) {
+                    self.generator.set_strata_maps(rx, rz, strata.clone());
+                    for generator in &mut self.base_generators {
+                        generator.set_strata_maps(rx, rz, strata.clone());
+                    }
+                }
+                let (ore_maps, vertical_top, vertical_bottom) = Self::saved_ore_maps(&saved);
+                self.generator.set_saved_region_ore_data(
+                    rx,
+                    rz,
+                    &ore_maps,
+                    vertical_top.clone(),
+                    vertical_bottom.clone(),
+                );
+                for generator in &mut self.deposit_generators {
+                    generator.set_saved_region_data(
+                        (rx, rz),
+                        &ore_maps,
+                        vertical_top.clone(),
+                        vertical_bottom.clone(),
+                    );
+                }
+                // Official regions already have their final structure set;
+                // regenerate none of it. Underground rows are replayed
+                // separately. Regions written by this server keep normal
+                // structure/village generation for chunks that were never
+                // generated, while reusing their saved maps/strata/ore data.
+                if saved.created_game_version.as_deref() != Some("rust-1.22.7") {
+                    self.authoritative_regions.insert((rx, rz));
+                }
+                self.saved_regions.insert((rx, rz), saved);
+            }
+            if !self.patch_maps.contains_key(&(rx, rz)) {
+                self.ensure_patch_maps(rx, rz);
+            }
+        }
+    }
+
+    fn ensure_patch_maps(&mut self, rx: i32, rz: i32) {
+        if self.patch_maps.contains_key(&(rx, rz)) {
+            return;
+        }
+        let mut maps: HashMap<String, PatchMap> = HashMap::new();
+        if let Some(official) = &self.official {
+            for (code, map) in official.block_patch_maps(rx, rz) {
+                maps.insert(
+                    code,
+                    PatchMap {
+                        size: map.size.unwrap_or(17).max(1) as usize,
+                        pad: map.top_left_padding.unwrap_or(0).max(0) as usize,
+                        data: map.data,
+                    },
+                );
+            }
+        }
+        // A fresh region has no persisted patch maps. Vanilla seeds these
+        // from `.NET` string hashes, which are process-randomized; use the
+        // stable non-randomized hash so a given seed/region is reproducible.
+        let mut missing: Vec<String> = self
+            .generator
+            .patch_config()
+            .patches
+            .iter()
+            .filter_map(|patch| patch.map_code.clone())
+            .filter(|code| !maps.contains_key(code))
+            .collect();
+        missing.sort();
+        missing.dedup();
+        for code in missing {
+            let hash = vs_worldgen::oremap::non_randomized_hash_code(&code);
+            let layer = vs_worldgen::patches::MapLayerWobbled::new(
+                self.config.seed + 112_897 + hash as i64,
+                2,
+                0.9,
+                REGION_BLOCKS as f32 / 16.0,
+                4000.0,
+                -2500,
+            );
+            let noise_size = REGION_BLOCKS / 32;
+            maps.insert(
+                code,
+                PatchMap {
+                    size: (noise_size + 1) as usize,
+                    pad: 0,
+                    data: layer.gen_layer(
+                        rx * noise_size,
+                        rz * noise_size,
+                        (noise_size + 1) as usize,
+                        (noise_size + 1) as usize,
+                    ),
+                },
+            );
+        }
+        self.column_world
+            .patch_maps_by_region
+            .insert((rx, rz), maps.clone());
+        self.patch_maps.insert((rx, rz), maps);
+    }
+
+    // ------------------------------------------------------------------
+    // Dungeons
+    // ------------------------------------------------------------------
+
+    fn ensure_dungeon_regions(&mut self, min_x: i32, min_z: i32, max_x: i32, max_z: i32) {
+        let Some(config) = self.dungeon_config.clone() else {
+            return;
+        };
+        let region_chunks = REGION_BLOCKS / CHUNK_SIZE;
+        let min_rx = min_x.div_euclid(region_chunks);
+        let max_rx = max_x.div_euclid(region_chunks);
+        let min_rz = min_z.div_euclid(region_chunks);
+        let max_rz = max_z.div_euclid(region_chunks);
+        for rz in min_rz..=max_rz {
+            for rx in min_rx..=max_rx {
+                if self.dungeon_regions.contains_key(&(rx, rz)) {
+                    continue;
+                }
+                if let Some(state) = self.world.dungeon_region(rx, rz) {
+                    for location in &state.locations {
+                        if !self.dungeon_locations.iter().any(|known| {
+                            known.position == location.position && known.code == location.code
+                        }) {
+                            self.dungeon_locations.push(location.clone());
+                        }
+                    }
+                    self.dungeon_regions.insert((rx, rz), state);
+                    continue;
+                }
+                self.ensure_regions(
+                    rx * region_chunks,
+                    rz * region_chunks,
+                    (rx + 1) * region_chunks - 1,
+                    (rz + 1) * region_chunks - 1,
+                );
+                self.ensure_patch_maps(rx, rz);
+                let maps = self
+                    .region_maps
+                    .get(&(rx, rz))
+                    .cloned()
+                    .unwrap_or_else(|| RegionMaps::generate_for(&self.config, rx, rz));
+                let started = std::time::Instant::now();
+                let selected = config.generate_region(
+                    self.config.seed,
+                    rx,
+                    rz,
+                    self.config.sea_level,
+                    self.spawn,
+                    &self.story_locations,
+                    &maps,
+                    &self.dungeon_locations,
+                    (
+                        self.config.map_size_x,
+                        self.config.map_size_y,
+                        self.config.map_size_z,
+                    ),
+                );
+                let selected_dungeon = selected.is_some();
+                let state = if let Some((task, location)) = selected {
+                    self.dungeon_locations.push(location.clone());
+                    DungeonRegionState {
+                        tasks: vec![task],
+                        locations: vec![location],
+                    }
+                } else {
+                    DungeonRegionState::default()
+                };
+                tracing::debug!(
+                    "worldgen dungeon region {rx}/{rz} selected={selected_dungeon} in {:?}",
+                    started.elapsed()
+                );
+                self.world.set_dungeon_region(rx, rz, state.clone());
+                self.dungeon_regions.insert((rx, rz), state);
+            }
+        }
+    }
+
+    fn place_dungeons(&mut self, columns: &[(i32, i32)]) {
+        let Some(config) = self.dungeon_config.clone() else {
+            return;
+        };
+        let region_chunks = REGION_BLOCKS / CHUNK_SIZE;
+        let mut claims = Vec::new();
+        for &(x, z) in columns {
+            let region = (x.div_euclid(region_chunks), z.div_euclid(region_chunks));
+            let Some(state) = self.dungeon_regions.get_mut(&region) else {
+                continue;
+            };
+            for task in &mut state.tasks {
+                let Some(index) = config.dungeons_by_code.get(&task.code).copied() else {
+                    continue;
+                };
+                let dungeon = &config.dungeons[index];
+                if !task_intersects_chunk(task, x, z) {
+                    continue;
+                }
+                let rock_id = task
+                    .rock_block_code
+                    .as_deref()
+                    .and_then(|code| self.registry.id(code))
+                    .unwrap_or_else(|| self.registry.id("rock-granite").unwrap_or(0));
+                dungeon.place_chunk(
+                    &mut self.column_world,
+                    task,
+                    x,
+                    z,
+                    &self.meta,
+                    self.structures.block_layers(),
+                    rock_id,
+                    self.registry,
+                );
+                claims.extend(dungeon.chunk_claims(task, x, z));
+            }
+        }
+        if !claims.is_empty() {
+            let filtered: Vec<_> = claims
+                .into_iter()
+                .filter(|claim| {
+                    claim
+                        .areas
+                        .first()
+                        .map(|area| self.reported_claims.insert(*area))
+                        .unwrap_or(false)
+                })
+                .collect();
+            if !filtered.is_empty() {
+                self.world.add_dungeon_claims(&filtered);
+            }
+        }
+        // `place_chunk` lazily creates surface/staircase tasks; persist the
+        // updated state so a restart does not duplicate entrances.
+        let mut states: Vec<((i32, i32), DungeonRegionState)> = self
+            .dungeon_regions
+            .iter()
+            .map(|(region, state)| (*region, state.clone()))
+            .collect();
+        states.sort_by_key(|(region, _)| *region);
+        for (region, state) in states {
+            self.world.set_dungeon_region(region.0, region.1, state);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Map chunks
+    // ------------------------------------------------------------------
+
+    fn map_chunk(&mut self, x: i32, z: i32) -> Option<proto::ServerMapChunk> {
+        if let Some(map) = self.map_chunks.get(&(x, z)) {
+            return Some(map.clone());
+        }
+        self.ensure_regions(x, z, x, z);
+        self.ensure_patch_maps(
+            x.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
+            z.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
+        );
+        if !self.base_cache.contains_key(&(x, z))
+            && !self.final_cache.contains_key(&(x, z))
+            && !self.column_world.columns.contains_key(&(x, z))
+        {
+            let generated = self.generate_base_columns_parallel(vec![(x, z)]);
+            for (key, column) in generated {
+                self.base_cache.insert(key, column);
+            }
+        }
+        self.build_map_chunk(x, z)
+    }
+
+    fn build_map_chunk(&mut self, x: i32, z: i32) -> Option<proto::ServerMapChunk> {
+        if let Some(map) = self.map_chunks.get(&(x, z)) {
+            return Some(map.clone());
+        }
+        let column = self
+            .column_world
+            .columns
+            .get(&(x, z))
+            .or_else(|| self.final_cache.get(&(x, z)))
+            .or_else(|| self.base_cache.get(&(x, z)))?;
+        let map = proto::ServerMapChunk {
+            chunk_x: Some(x),
+            chunk_z: Some(z),
+            ymax: Some(column.y_max),
+            rain_height_map: Some(heightmap_bytes(&column.column.rain_height)),
+            terrain_height_map: Some(heightmap_bytes(&column.column.terrain_height)),
+            structures: None,
+            moddata: None,
+        };
+        self.map_chunks.insert((x, z), map.clone());
+        if self.map_chunks.len() > 8192 {
+            self.map_chunks.clear();
+            self.map_chunks.insert((x, z), map.clone());
+        }
+        Some(map)
+    }
+
+    /// Generate a batch of map chunks for one client area update.
+    fn map_chunks(&mut self, keys: &[(i32, i32)]) -> Vec<Option<proto::ServerMapChunk>> {
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let min_x = keys.iter().map(|key| key.0).min().unwrap_or(0);
+        let max_x = keys.iter().map(|key| key.0).max().unwrap_or(0);
+        let min_z = keys.iter().map(|key| key.1).min().unwrap_or(0);
+        let max_z = keys.iter().map(|key| key.1).max().unwrap_or(0);
+        self.ensure_regions(min_x, min_z, max_x, max_z);
+        let region_chunks = REGION_BLOCKS / CHUNK_SIZE;
+        let mut regions = HashSet::new();
+        for key in keys {
+            regions.insert((
+                key.0.div_euclid(region_chunks),
+                key.1.div_euclid(region_chunks),
+            ));
+        }
+        for (rx, rz) in regions {
+            self.ensure_patch_maps(rx, rz);
+        }
+
+        let mut work = Vec::new();
+        for key in keys {
+            if self.map_chunks.contains_key(key)
+                || self.final_cache.contains_key(key)
+                || self.column_world.columns.contains_key(key)
+                || self.base_cache.contains_key(key)
+            {
+                continue;
+            }
+            work.push(*key);
+        }
+        if !work.is_empty() {
+            work.sort_unstable();
+            work.dedup();
+            let generated = self.generate_base_columns_parallel(work);
+            for (key, column) in generated {
+                self.base_cache.insert(key, column);
+            }
+        }
+        keys.iter()
+            .map(|key| self.build_map_chunk(key.0, key.1))
+            .collect()
+    }
+
+    fn map_region(&mut self, x: i32, z: i32) -> Option<proto::MapRegion> {
+        if let Some(region) = self.map_regions.get(&(x, z)) {
+            return Some(region.clone());
+        }
+        let started = std::time::Instant::now();
+        self.ensure_regions(
+            x * (REGION_BLOCKS / CHUNK_SIZE),
+            z * (REGION_BLOCKS / CHUNK_SIZE),
+            (x + 1) * (REGION_BLOCKS / CHUNK_SIZE) - 1,
+            (z + 1) * (REGION_BLOCKS / CHUNK_SIZE) - 1,
+        );
+        // Dungeon pregeneration can be expensive and must not delay the
+        // map-region packet or the initial chunk stream. Chunk generation
+        // creates the region dungeon state; map markers can be sent later.
+        let maps = self.region_maps.get(&(x, z))?.clone();
+        let mut generated_structures = Vec::new();
+        if let Some(state) = self.dungeon_regions.get(&(x, z)) {
+            for task in &state.tasks {
+                for structure in &task.generated_structures {
+                    generated_structures.push(proto::GeneratedStructure {
+                        x1: Some(structure.x1),
+                        y1: Some(structure.y1),
+                        z1: Some(structure.z1),
+                        x2: Some(structure.x2),
+                        y2: Some(structure.y2),
+                        z2: Some(structure.z2),
+                        code: Some(structure.code.clone()),
+                        group: structure.group.clone(),
+                    });
+                }
+            }
+        }
+        let region = proto::MapRegion {
+            region_x: Some(x),
+            region_z: Some(z),
+            landform_map: Some(int_map(&maps.landform, 40, 4, 4)),
+            forest_map: Some(int_map(&maps.forest, 17, 0, 1)),
+            climate_map: Some(int_map(&maps.climate, 20, 2, 2)),
+            geologic_province_map: Some(int_map(&maps.geo, 14, 3, 3)),
+            generated_structures,
+            moddata: Some(Vec::new()),
+            ocean_map: Some(int_map(&maps.ocean, 26, 5, 5)),
+        };
+        self.map_regions.insert((x, z), region.clone());
+        tracing::debug!(
+            "worldgen map region {x}/{z} ready in {:?}",
+            started.elapsed()
+        );
+        Some(region)
+    }
+
+    // ------------------------------------------------------------------
+    // Chunk encoding
+    // ------------------------------------------------------------------
+
+    /// Compute vanilla sunlight for every requested chunk column.
+    ///
+    /// `ChunkIlluminator.Sunlight` writes the incoming sun level top-down and
+    /// `SunlightFlood` spreads it into shadowed air. Running the same two
+    /// passes over a one-chunk margin produces the same per-block light values
+    /// as the official server. A 22-level light can travel at most 22 blocks
+    /// horizontally, so one chunk of margin is enough for the requested tile.
+    /// Compute per-block sunlight for the requested columns. Large tiles are
+    /// split into 3x3-chunk groups so the per-block passes run on several
+    /// cores; the groups overlap by the one-chunk light margin and their
+    /// results are merged.
+    fn compute_sunlight(&self, requested: &[(i32, i32)]) -> HashMap<(i32, i32), Vec<u8>> {
+        if !self.parallel_passes || requested.len() < 16 {
+            return Self::compute_sunlight_region(
+                &self.column_world.columns,
+                &self.final_cache,
+                self.registry,
+                self.config.map_size_y,
+                requested,
+            );
+        }
+        let mut groups: HashMap<(i32, i32), Vec<(i32, i32)>> = HashMap::new();
+        for &key in requested {
+            groups
+                .entry((key.0.div_euclid(3), key.1.div_euclid(3)))
+                .or_default()
+                .push(key);
+        }
+        if groups.len() < 2 {
+            return Self::compute_sunlight_region(
+                &self.column_world.columns,
+                &self.final_cache,
+                self.registry,
+                self.config.map_size_y,
+                requested,
+            );
+        }
+        let groups: Vec<Vec<(i32, i32)>> = groups.into_values().collect();
+        let thread_count = groups.len().min(9).max(1);
+        let mut queues: Vec<Vec<Vec<(i32, i32)>>> = (0..thread_count).map(|_| Vec::new()).collect();
+        for (index, group) in groups.into_iter().enumerate() {
+            queues[index % thread_count].push(group);
+        }
+        let columns = &self.column_world.columns;
+        let final_cache = &self.final_cache;
+        let registry = self.registry;
+        let map_size_y = self.config.map_size_y;
+        let maps = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(thread_count);
+            for queue in queues {
+                handles.push(scope.spawn(move || {
+                    let mut output = Vec::new();
+                    for group in queue {
+                        output.extend(Self::compute_sunlight_region(
+                            columns,
+                            final_cache,
+                            registry,
+                            map_size_y,
+                            &group,
+                        ));
+                    }
+                    output
+                }));
+            }
+            let mut output = Vec::new();
+            for handle in handles {
+                output.extend(handle.join().expect("worldgen sunlight worker"));
+            }
+            output
+        });
+        maps.into_iter().collect()
+    }
+
+    fn compute_sunlight_region(
+        world_columns: &HashMap<(i32, i32), vs_worldgen::generator::GeneratedColumn>,
+        final_cache: &HashMap<(i32, i32), vs_worldgen::generator::GeneratedColumn>,
+        registry: &(dyn BlockRegistry + Sync),
+        map_size_y: i32,
+        requested: &[(i32, i32)],
+    ) -> HashMap<(i32, i32), Vec<u8>> {
+        const SUN_BRIGHTNESS: i32 = 22;
+        let started = std::time::Instant::now();
+        let Some(first) = requested.first().copied() else {
+            return HashMap::new();
+        };
+        let min_x = requested.iter().map(|c| c.0).min().unwrap_or(first.0) - 1;
+        let max_x = requested.iter().map(|c| c.0).max().unwrap_or(first.0) + 1;
+        let min_z = requested.iter().map(|c| c.1).min().unwrap_or(first.1) - 1;
+        let max_z = requested.iter().map(|c| c.1).max().unwrap_or(first.1) + 1;
+        let w = ((max_x - min_x + 1) * CHUNK_SIZE) as usize;
+        let d = ((max_z - min_z + 1) * CHUNK_SIZE) as usize;
+        let h = map_size_y.max(0) as usize;
+        if h == 0 || w == 0 || d == 0 {
+            return HashMap::new();
+        }
+        let plane = w * d;
+
+        let mut columns: Vec<Option<&vs_worldgen::generator::GeneratedColumn>> = vec![None; w * d];
+        for cz in 0..(d / CHUNK_SIZE as usize) {
+            for cx in 0..(w / CHUNK_SIZE as usize) {
+                let key = (min_x + cx as i32, min_z + cz as i32);
+                let column = world_columns.get(&key).or_else(|| final_cache.get(&key));
+                let Some(column) = column else {
+                    continue;
+                };
+                for z in 0..CHUNK_SIZE as usize {
+                    for x in 0..CHUNK_SIZE as usize {
+                        columns
+                            [(cz * CHUNK_SIZE as usize + z) * w + cx * CHUNK_SIZE as usize + x] =
+                            Some(column);
+                    }
+                }
+            }
+        }
+
+        let table = registry.light_absorption_table();
+        let absorb = |id: i32| -> i32 {
+            if let Some(table) = table {
+                table.get(id.max(0) as usize).copied().unwrap_or(0) as i32
+            } else {
+                registry.light_absorption(id)
+            }
+        };
+
+        let grid_done = started.elapsed();
+        let mut light = vec![0u8; plane * h];
+        // `Sunlight`: walk every column downwards. The block that first
+        // absorbs more than the remaining sunlight keeps the incoming value;
+        // everything below stays 0 and is filled by the flood pass. Start at
+        // the highest actual block rather than the rain/terrain height: tree
+        // canopies and placed structures can sit above both maps, and those
+        // cells still need the incoming skylight value.
+        let mut max_start = 0usize;
+        for z in 0..d {
+            for x in 0..w {
+                let column = columns[z * w + x];
+                let base = z * w + x;
+                let lx = x % CHUNK_SIZE as usize;
+                let lz = z % CHUNK_SIZE as usize;
+                let start = match column {
+                    Some(column) => {
+                        let mut top = 0usize;
+                        let mut found = false;
+                        for y in (0..h).rev() {
+                            let index = y * 1024 + lz * 32 + lx;
+                            if column.column.solid[index] != 0 || column.column.fluid[index] != 0 {
+                                top = y;
+                                found = true;
+                                break;
+                            }
+                        }
+                        if found {
+                            (top + 1).min(h)
+                        } else {
+                            0
+                        }
+                    }
+                    None => h,
+                };
+                max_start = max_start.max(start.saturating_sub(1));
+                for y in start..h {
+                    light[base + y * plane] = SUN_BRIGHTNESS as u8;
+                }
+                let mut sun = SUN_BRIGHTNESS;
+                for y in (0..start).rev() {
+                    let (solid, fluid) = match column {
+                        Some(column) => {
+                            let index = y * 1024 + lz * 32 + lx;
+                            (column.column.solid[index], column.column.fluid[index])
+                        }
+                        None => (0, 0),
+                    };
+                    light[base + y * plane] = sun.max(0) as u8;
+                    let absorption = absorb(solid).max(absorb(fluid));
+                    if absorption > sun {
+                        break;
+                    }
+                    sun -= absorption;
+                    if sun <= 0 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let initial_done = started.elapsed();
+        let block_at = |x: usize, y: usize, z: usize| -> (i32, i32) {
+            columns[z * w + x]
+                .map(|column| {
+                    let index = y * 1024 + (z % 32) * 32 + (x % 32);
+                    (column.column.solid[index], column.column.fluid[index])
+                })
+                .unwrap_or((0, 0))
+        };
+
+        // Seed `SunlightFlood` at shadow boundaries. Vanilla only checks the
+        // four horizontal neighbours here; vertical spreading happens in the
+        // flood itself, which also enters overhangs and cave mouths.
+        let mut stack: Vec<(usize, usize, usize)> = Vec::new();
+        for y in 0..=max_start.min(h.saturating_sub(1)) {
+            for z in 0..d {
+                for x in 0..w {
+                    let index = (y * d + z) * w + x;
+                    let level = light[index] as i32;
+                    if level <= 1 {
+                        continue;
+                    }
+                    let (solid, fluid) = block_at(x, y, z);
+                    let spread = level - absorb(solid).max(absorb(fluid)) - 1;
+                    if spread <= 0 {
+                        continue;
+                    }
+                    let darker = (x > 0 && (light[index - 1] as i32) < spread)
+                        || (x + 1 < w && (light[index + 1] as i32) < spread)
+                        || (z > 0 && (light[index - w] as i32) < spread)
+                        || (z + 1 < d && (light[index + w] as i32) < spread);
+                    if darker {
+                        stack.push((x, y, z));
+                    }
+                }
+            }
+        }
+
+        let seeded = stack.len();
+        let seed_done = started.elapsed();
+        while let Some((x, y, z)) = stack.pop() {
+            let index = (y * d + z) * w + x;
+            let (solid, fluid) = block_at(x, y, z);
+            let spread = light[index] as i32 - absorb(solid).max(absorb(fluid)) - 1;
+            if spread <= 0 {
+                continue;
+            }
+            let spread = spread as u8;
+            if x > 0 {
+                let target = index - 1;
+                if light[target] < spread {
+                    light[target] = spread;
+                    stack.push((x - 1, y, z));
+                }
+            }
+            if x + 1 < w {
+                let target = index + 1;
+                if light[target] < spread {
+                    light[target] = spread;
+                    stack.push((x + 1, y, z));
+                }
+            }
+            if z > 0 {
+                let target = index - w;
+                if light[target] < spread {
+                    light[target] = spread;
+                    stack.push((x, y, z - 1));
+                }
+            }
+            if z + 1 < d {
+                let target = index + w;
+                if light[target] < spread {
+                    light[target] = spread;
+                    stack.push((x, y, z + 1));
+                }
+            }
+            if y > 0 {
+                let target = index - plane;
+                if light[target] < spread {
+                    light[target] = spread;
+                    stack.push((x, y - 1, z));
+                }
+            }
+            if y + 1 < h {
+                let target = index + plane;
+                if light[target] < spread {
+                    light[target] = spread;
+                    stack.push((x, y + 1, z));
+                }
+            }
+        }
+
+        // Safety net for canopy pockets. A leaf/log column can block the
+        // vertical sunlight path while the surrounding air is lit, and the
+        // vanilla-style seed above only starts from cells with a horizontal
+        // darker neighbour. Fill any remaining dark transparent cell near
+        // the surface from its lit transparent neighbours, then let the same
+        // six-neighbour flood propagate the value outwards.
+        let mut dark_fix: Vec<(usize, usize, usize)> = Vec::new();
+        let surface_bottom = max_start.saturating_sub(64);
+        for y in surface_bottom..=max_start.min(h.saturating_sub(1)) {
+            for z in 0..d {
+                for x in 0..w {
+                    let index = (y * d + z) * w + x;
+                    if light[index] != 0 {
+                        continue;
+                    }
+                    let (solid, fluid) = block_at(x, y, z);
+                    if absorb(solid).max(absorb(fluid)) >= SUN_BRIGHTNESS {
+                        continue;
+                    }
+                    let mut best = 0i32;
+                    if x > 0 {
+                        best = best.max(light[index - 1] as i32);
+                    }
+                    if x + 1 < w {
+                        best = best.max(light[index + 1] as i32);
+                    }
+                    if z > 0 {
+                        best = best.max(light[index - w] as i32);
+                    }
+                    if z + 1 < d {
+                        best = best.max(light[index + w] as i32);
+                    }
+                    if y > 0 {
+                        best = best.max(light[index - plane] as i32);
+                    }
+                    if y + 1 < h {
+                        best = best.max(light[index + plane] as i32);
+                    }
+                    if best > 1 {
+                        light[index] = (best - 1) as u8;
+                        dark_fix.push((x, y, z));
+                    }
+                }
+            }
+        }
+        while let Some((x, y, z)) = dark_fix.pop() {
+            let index = (y * d + z) * w + x;
+            let spread = light[index] as i32 - 1;
+            if spread <= 0 {
+                continue;
+            }
+            let spread = spread as u8;
+            let mut push = |nx: usize, ny: usize, nz: usize| {
+                let target = (ny * d + nz) * w + nx;
+                if light[target] >= spread {
+                    return;
+                }
+                let (solid, fluid) = block_at(nx, ny, nz);
+                if absorb(solid).max(absorb(fluid)) >= SUN_BRIGHTNESS {
+                    return;
+                }
+                light[target] = spread;
+                dark_fix.push((nx, ny, nz));
+            };
+            if x > 0 {
+                push(x - 1, y, z);
+            }
+            if x + 1 < w {
+                push(x + 1, y, z);
+            }
+            if z > 0 {
+                push(x, y, z - 1);
+            }
+            if z + 1 < d {
+                push(x, y, z + 1);
+            }
+            if y > 0 {
+                push(x, y - 1, z);
+            }
+            if y + 1 < h {
+                push(x, y + 1, z);
+            }
+        }
+
+        tracing::debug!(
+            "worldgen light {min_x}..{max_x}/{min_z}..{max_z}: grid={grid_done:?} initial={initial_done:?} seed={seed_done:?} seeded={seeded} flood={:?}",
+            started.elapsed()
+        );
+        let mut out = HashMap::with_capacity(requested.len());
+        for &(chunk_x, chunk_z) in requested {
+            let gx = ((chunk_x - min_x) * CHUNK_SIZE) as usize;
+            let gz = ((chunk_z - min_z) * CHUNK_SIZE) as usize;
+            if gx + 32 > w || gz + 32 > d {
+                continue;
+            }
+            let mut column_light = vec![0u8; h * 1024];
+            for y in 0..h {
+                for z in 0..32 {
+                    let src = (y * d + gz + z) * w + gx;
+                    let dst = y * 1024 + z * 32;
+                    column_light[dst..dst + 32].copy_from_slice(&light[src..src + 32]);
+                }
+            }
+            out.insert((chunk_x, chunk_z), column_light);
+        }
+        tracing::debug!(
+            "worldgen light {min_x}..{max_x}/{min_z}..{max_z}: extract={:?} total={:?}",
+            started.elapsed(),
+            started.elapsed()
+        );
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_chunk(
+        assets: &vs_assets::AssetRegistry,
+        key: ChunkKey,
+        column: &ChunkColumn,
+        column_light: Option<&[u8]>,
+        unknown_blocks: &mut HashSet<i32>,
+        meta_blocks: &mut HashSet<String>,
+        seen: &mut [u32],
+        stamp: u32,
+    ) -> proto::ServerChunk {
+        let sections = (column.map_size_y.div_euclid(CHUNK_SIZE)).max(0) as i32;
+        let section = key.1.clamp(0, sections.saturating_sub(1));
+        let base_y = section * CHUNK_SIZE;
+        let start = (base_y * CHUNK_SIZE * CHUNK_SIZE) as usize;
+        let end = start + BLOCKS_PER_CHUNK;
+        let solid = &column.solid[start..end.min(column.solid.len())];
+        let fluid = &column.fluid[start..end.min(column.fluid.len())];
+        let mut blocks = Vec::with_capacity(BLOCKS_PER_CHUNK);
+        blocks.extend_from_slice(solid);
+        if blocks.len() < BLOCKS_PER_CHUNK {
+            blocks.resize(BLOCKS_PER_CHUNK, 0);
+        }
+        let mut liquids = Vec::with_capacity(BLOCKS_PER_CHUNK);
+        liquids.extend_from_slice(fluid);
+        if liquids.len() < BLOCKS_PER_CHUNK {
+            liquids.resize(BLOCKS_PER_CHUNK, 0);
+        }
+        let empty = blocks.iter().all(|id| *id == 0) && liquids.iter().all(|id| *id == 0);
+        let mut unique_ids = Vec::with_capacity(64);
+        for &id in blocks.iter().chain(&liquids) {
+            if id == 0 {
+                continue;
+            }
+            let id_index = id.max(0) as usize;
+            match seen.get_mut(id_index) {
+                Some(slot) if *slot == stamp => {}
+                Some(slot) => {
+                    *slot = stamp;
+                    unique_ids.push(id);
+                }
+                None => unique_ids.push(id),
+            }
+        }
+        for id in unique_ids {
+            report_block_id(assets, id, unknown_blocks, meta_blocks);
+        }
+        let blocks_wire = crate::official::encode_layer(&blocks);
+        let liquids_wire = crate::official::encode_layer(&liquids);
+
+        // Vanilla stores sunlight as a palette-compressed per-block layer
+        // (`ChunkDataLayer.CompressSeparate`): one bit plane per palette index
+        // bit, then the palette itself, both zstd-compressed. `compute_sunlight`
+        // supplies the same values as `ChunkIlluminator.Sunlight` plus
+        // `SunlightFlood`, so shaded ground under trees keeps its graded light
+        // instead of turning into black patches.
+        let section_start = (base_y * CHUNK_SIZE * CHUNK_SIZE) as usize;
+        let section_end = section_start + BLOCKS_PER_CHUNK;
+        let (light, light_sat) = match column_light
+            .and_then(|column_light| column_light.get(section_start..section_end))
+        {
+            Some(section) => encode_light_section(section),
+            None => {
+                tracing::debug!(
+                    "worldgen chunk {}/{}/{} has no sunlight map; using surface fallback",
+                    key.0,
+                    key.1,
+                    key.2
+                );
+                fallback_light_section(column, base_y)
+            }
+        };
+
+        let mut decors_pos = Vec::new();
+        let mut decors_ids = Vec::new();
+        for ((x, y, z, face), id) in &column.decor {
+            if *y as i32 >= base_y && (*y as i32) < base_y + CHUNK_SIZE {
+                let index =
+                    ((*y as i32 - base_y) * CHUNK_SIZE + *z as i32) * CHUNK_SIZE + *x as i32;
+                decors_pos.push(index + decor_face_index(*face as i32));
+                decors_ids.push(*id);
+            }
+        }
+        let mut block_entities = Vec::new();
+        for ((x, y, z), data) in &column.block_entities {
+            if *y as i32 >= base_y && (*y as i32) < base_y + CHUNK_SIZE {
+                let index =
+                    ((*y as i32 - base_y) * CHUNK_SIZE + *z as i32) * CHUNK_SIZE + *x as i32;
+                let id = blocks[index as usize];
+                let classname = assets
+                    .block(id)
+                    .and_then(|block| block.entity_class.clone());
+                let Some(classname) = classname else {
+                    continue;
+                };
+                let bytes = vs_worldgen::dungeonmeta::decode_ascii85(data)
+                    .unwrap_or_else(|_| data.as_bytes().to_vec());
+                block_entities.push(proto::BlockEntity {
+                    classname: Some(classname),
+                    pos_x: Some(key.0 * CHUNK_SIZE + *x as i32),
+                    pos_y: Some(*y as i32),
+                    pos_z: Some(key.2 * CHUNK_SIZE + *z as i32),
+                    data: Some(bytes),
+                });
+            }
+        }
+        proto::ServerChunk {
+            blocks: Some(blocks_wire),
+            light: Some(light),
+            light_sat: Some(light_sat),
+            liquids: Some(liquids_wire),
+            light_positions: Vec::new(),
+            x: Some(key.0),
+            y: Some(key.1),
+            z: Some(key.2),
+            entities: Vec::new(),
+            block_entities,
+            moddata: Some(Vec::new()),
+            empty: Some(i32::from(empty)),
+            decors_pos,
+            decors_ids,
+            compver: Some(2),
+        }
+    }
+}
+
+fn load_json5<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("read worldgen config {}", path.display()))?;
+    json5::from_str(&text).with_context(|| format!("parse worldgen config {}", path.display()))
+}
+
+fn generated_chunk_data(
+    column: &ChunkColumn,
+    chunk_x: i32,
+    chunk_z: i32,
+) -> crate::world::GeneratedChunkData {
+    let sections = (column.map_size_y.div_euclid(CHUNK_SIZE)).max(0) as usize;
+    let mut solid = Vec::with_capacity(sections);
+    let mut fluid = Vec::with_capacity(sections);
+    for section in 0..sections {
+        let start = section * BLOCKS_PER_CHUNK;
+        let end = (start + BLOCKS_PER_CHUNK).min(column.solid.len());
+        solid.push(Arc::<[i32]>::from(&column.solid[start..end]));
+        fluid.push(Arc::<[i32]>::from(&column.fluid[start..end]));
+    }
+    let mut block_entities = HashMap::new();
+    for ((x, y, z), data) in &column.block_entities {
+        let bytes = vs_worldgen::dungeonmeta::decode_ascii85(data)
+            .unwrap_or_else(|_| data.as_bytes().to_vec());
+        block_entities.insert(
+            (
+                chunk_x * CHUNK_SIZE + *x as i32,
+                *y as i32,
+                chunk_z * CHUNK_SIZE + *z as i32,
+            ),
+            bytes,
+        );
+    }
+    crate::world::GeneratedChunkData {
+        solid,
+        fluid,
+        rain_height: column.rain_height.clone(),
+        terrain_height: column.terrain_height.clone(),
+        block_entities,
+    }
+}
+
+fn int_map(
+    data: &[i32],
+    size: usize,
+    padding: usize,
+    bottom_right_padding: usize,
+) -> proto::IntMap {
+    proto::IntMap {
+        data: data.to_vec(),
+        size: Some(size as i32),
+        top_left_padding: Some(padding as i32),
+        bottom_right_padding: Some(bottom_right_padding as i32),
+    }
+}
+
+fn heightmap_bytes(values: &[u16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(values.len() * 2);
+    for value in values {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out
+}
+
+fn task_intersects_chunk(task: &DungeonPlaceTask, chunk_x: i32, chunk_z: i32) -> bool {
+    let (x1, _, z1, x2, _, z2) = task.boundaries;
+    !(x2 <= chunk_x * CHUNK_SIZE
+        || x1 >= (chunk_x + 1) * CHUNK_SIZE
+        || z2 <= chunk_z * CHUNK_SIZE
+        || z1 >= (chunk_z + 1) * CHUNK_SIZE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(id: i32, code: &str) -> proto::BlockType {
+        proto::BlockType {
+            block_id: Some(id),
+            code: Some(code.to_string()),
+            block_material: Some(id % 3),
+            fertility: Some(id % 5),
+            rain_permeable: Some(i32::from(id == 0)),
+            side_solid_flags: vec![1, 1, 1, 1, 1, 1],
+            replacable: Some(if id == 0 { 9999 } else { 0 }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn registry_matches_vanilla_wildcards() {
+        let assets = vs_assets::AssetRegistry::from_assets(proto::ServerAssets {
+            blocks: vec![
+                block(0, "air"),
+                block(1, "rock-granite"),
+                block(2, "rock-basalt"),
+                block(3, "soil-medium-normal"),
+            ],
+            ..Default::default()
+        });
+        let registry = ServerBlockRegistry::new(Arc::new(assets));
+        assert_eq!(registry.id("rock-granite"), Some(1));
+        assert_eq!(registry.id("game:rock-granite"), Some(1));
+        assert_eq!(registry.blocks_matching("rock-*"), vec![1, 2]);
+        assert!(registry.blocks_matching("water-*").is_empty());
+        assert_eq!(registry.replaceable(0), 9999);
+    }
+
+    #[test]
+    fn structure_block_entity_materials_are_remapped() {
+        let assets = Arc::new(
+            vs_assets::AssetRegistry::load(std::path::Path::new("../../data/serverassets.frame"))
+                .or_else(|_| {
+                    vs_assets::AssetRegistry::load(std::path::Path::new("data/serverassets.frame"))
+                })
+                .expect("asset registry"),
+        );
+        let registry = ServerBlockRegistry::new(Arc::clone(&assets));
+        let remaps = vs_worldgen::structures::load_schematic_remaps(std::path::Path::new(
+            "../../extracted-client/assets",
+        ));
+        let Ok(text) = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+                "../../extracted-client/assets/survival/worldgen/schematics/surface/agricultural/common/farmer-shed3.json",
+            ),
+        ) else {
+            return;
+        };
+        let mut schematic =
+            vs_worldgen::schematic::BlockSchematic::from_json_with(&text, |_| false).unwrap();
+        schematic.remap_legacy_codes(&remaps, &registry);
+        let lookup = |code: &str| {
+            let path = code.split_once(':').map(|(_, p)| p).unwrap_or(code);
+            registry.id(path)
+        };
+        let expected_cobble = registry.id("cobblestone-granite").unwrap();
+        let expected_layer = registry.id("meta-blocklayer").unwrap();
+        let mut saw_microblock = false;
+        for angle in [0, 90, 180, 270] {
+            let rotated = schematic.rotated(angle, |_| false, lookup);
+            for data in rotated.block_entities.values() {
+                let vs_worldgen::schematic::SchematicBlockEntityData::Tree(tree) = data else {
+                    continue;
+                };
+                let Some((_, crate::treeattr::Attr::IntArray(materials))) =
+                    tree.iter().find(|(key, _)| key == "materials")
+                else {
+                    continue;
+                };
+                saw_microblock = true;
+                for id in materials {
+                    assert!(
+                        assets.block(*id).is_some(),
+                        "angle {angle}: block entity material {id} is not in the asset registry"
+                    );
+                }
+                assert!(
+                    materials.contains(&expected_cobble),
+                    "angle {angle}: microblock material was not remapped to cobblestone-granite: {materials:?}"
+                );
+                assert!(
+                    materials.contains(&expected_layer),
+                    "angle {angle}: microblock material was not remapped to meta-blocklayer: {materials:?}"
+                );
+            }
+        }
+        assert!(
+            saw_microblock,
+            "farmer-shed3 should contain microblock entities"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn scan_all_schematic_microblock_materials() {
+        fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect(&path, out);
+                } else if path.extension().and_then(|value| value.to_str()) == Some("json") {
+                    out.push(path);
+                }
+            }
+        }
+        let assets = Arc::new(
+            vs_assets::AssetRegistry::load(std::path::Path::new("../../data/serverassets.frame"))
+                .or_else(|_| {
+                    vs_assets::AssetRegistry::load(std::path::Path::new("data/serverassets.frame"))
+                })
+                .expect("asset registry"),
+        );
+        let registry = ServerBlockRegistry::new(Arc::clone(&assets));
+        let remaps = vs_worldgen::structures::load_schematic_remaps(std::path::Path::new(
+            "../../extracted-client/assets",
+        ));
+        let lookup = |code: &str| {
+            let path = code.split_once(':').map(|(_, p)| p).unwrap_or(code);
+            registry.id(path)
+        };
+        let mut files = Vec::new();
+        for domain in ["game", "survival"] {
+            collect(
+                &std::path::Path::new("../../extracted-client/assets")
+                    .join(domain)
+                    .join("worldgen/schematics"),
+                &mut files,
+            );
+        }
+        let mut checked = 0usize;
+        for path in files {
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(mut schematic) =
+                vs_worldgen::schematic::BlockSchematic::from_json_with(&text, |_| false)
+            else {
+                continue;
+            };
+            schematic.remap_legacy_codes(&remaps, &registry);
+            let rotated = schematic.rotated(0, |_| false, lookup);
+            for data in rotated.block_entities.values() {
+                let vs_worldgen::schematic::SchematicBlockEntityData::Tree(tree) = data else {
+                    continue;
+                };
+                let Some((_, crate::treeattr::Attr::IntArray(materials))) =
+                    tree.iter().find(|(key, _)| key == "materials")
+                else {
+                    continue;
+                };
+                for id in materials {
+                    assert!(
+                        assets.block(*id).is_some(),
+                        "{}: material {id} is not a registered block",
+                        path.display()
+                    );
+                }
+                checked += 1;
+            }
+        }
+        eprintln!("checked {checked} microblock entities with valid materials");
+    }
+
+    #[test]
+    fn feature_order_matches_vanilla_scheduler() {
+        const EXPECTED: &str = "\
+16128,16128 16127,16127 16127,16128 16127,16129 16128,16127 16128,16129 16129,16127 16129,16128
+16129,16129 16126,16126 16126,16127 16126,16128 16127,16126 16128,16126 16126,16129 16126,16130
+16127,16130 16128,16130 16129,16126 16129,16130 16130,16126 16130,16127 16130,16128 16130,16129
+16130,16130 16125,16125 16125,16126 16125,16127 16126,16125 16127,16125 16125,16128 16125,16129
+16128,16125 16129,16125 16125,16130 16125,16131 16126,16131 16127,16131 16128,16131 16129,16131
+16130,16125 16130,16131 16131,16125 16131,16126 16131,16127 16131,16128 16131,16129 16131,16130
+16131,16131 16125,16132 16126,16132 16127,16132 16128,16132 16129,16132 16130,16132 16131,16132
+16125,16133 16126,16133 16127,16133 16128,16133 16129,16133 16130,16133 16131,16133 16125,16134
+16126,16134 16127,16134 16128,16134 16129,16134 16130,16134 16131,16134 16125,16135 16126,16135
+16127,16135 16128,16135 16129,16135 16130,16135 16131,16135 16125,16136 16126,16136 16127,16136
+16128,16136 16129,16136 16130,16136 16131,16136 16125,16137 16126,16137 16127,16137 16128,16137
+16129,16137 16130,16137 16131,16137 16125,16138 16126,16138 16127,16138 16128,16138 16129,16138
+16130,16138 16131,16138 16125,16139 16126,16139 16127,16139 16128,16139 16129,16139 16130,16139
+16131,16139 16132,16125 16132,16126 16132,16127 16132,16128 16132,16129 16132,16130 16132,16131
+16132,16132 16132,16133 16132,16134 16132,16135 16132,16136 16132,16137 16132,16138 16132,16139
+16133,16125 16133,16126 16133,16127 16133,16128 16133,16129 16133,16130 16133,16131 16133,16132
+16133,16133 16133,16134 16133,16135 16133,16136 16133,16137 16133,16138 16133,16139 16134,16125
+16134,16126 16134,16127 16134,16128 16134,16129 16134,16130 16134,16131 16134,16132 16134,16133
+16134,16134 16134,16135 16134,16136 16134,16137 16134,16138 16134,16139 16135,16125 16135,16126
+16135,16127 16135,16128 16135,16129 16135,16130 16135,16131 16135,16132 16135,16133 16135,16134
+16135,16135 16135,16136 16135,16137 16135,16138 16135,16139 16136,16125 16136,16126 16136,16127
+16136,16128 16136,16129 16136,16130 16136,16131 16136,16132 16136,16133 16136,16134 16136,16135
+16136,16136 16136,16137 16136,16138 16136,16139 16137,16125 16137,16126 16137,16127 16137,16128
+16137,16129 16137,16130 16137,16131 16137,16132 16137,16133 16137,16134 16137,16135 16137,16136
+16137,16137 16137,16138 16137,16139 16138,16125 16138,16126 16138,16127 16138,16128 16138,16129
+16138,16130 16138,16131 16138,16132 16138,16133 16138,16134 16138,16135 16138,16136 16138,16137
+16138,16138 16138,16139 16139,16125 16139,16126 16139,16127 16139,16128 16139,16129 16139,16130
+16139,16131 16139,16132 16139,16133 16139,16134 16139,16135 16139,16136 16139,16137 16139,16138
+16139,16139 ";
+        let expected: Vec<(i32, i32)> = EXPECTED
+            .split_whitespace()
+            .map(|pair| {
+                let (x, z) = pair.split_once(',').unwrap();
+                (x.parse().unwrap(), z.parse().unwrap())
+            })
+            .collect();
+        let requested: Vec<(i32, i32)> = (16128..=16136)
+            .flat_map(|x| (16128..=16136).map(move |z| (x, z)))
+            .collect();
+        let order = vanilla_feature_order(&requested, 16125, 16125, 16139, 16139);
+        assert_eq!(order.len(), expected.len());
+        assert_eq!(order, expected);
+    }
+
+    #[test]
+    fn decor_face_index_packs_face_high_bits() {
+        assert_eq!(decor_face_index(0), 0);
+        assert_eq!(decor_face_index(5), 5 << 24);
+        assert_eq!(decor_face_index(6), 6 << 24);
+    }
+
+    #[test]
+    fn sunlight_bitsize_matches_vanilla_calc_bitsize() {
+        assert_eq!(light_bitsize(0), 0);
+        assert_eq!(light_bitsize(1), 1);
+        assert_eq!(light_bitsize(2), 1);
+        assert_eq!(light_bitsize(3), 2);
+        assert_eq!(light_bitsize(4), 2);
+        assert_eq!(light_bitsize(5), 3);
+        assert_eq!(light_bitsize(16), 4);
+        assert_eq!(light_bitsize(23), 5);
+    }
+
+    #[test]
+    fn light_section_keeps_the_implicit_zero_palette_entry() {
+        let light = vec![22u8; BLOCKS_PER_CHUNK];
+        let (data, palette) = encode_light_section(&light);
+        let palette = zstd::stream::decode_all(std::io::Cursor::new(palette)).unwrap();
+        let palette: Vec<i32> = palette
+            .chunks_exact(4)
+            .map(|chunk| i32::from_le_bytes(chunk.try_into().unwrap()))
+            .collect();
+        assert_eq!(palette, vec![0, 22]);
+        let data = zstd::stream::decode_all(std::io::Cursor::new(data)).unwrap();
+        assert_eq!(data.len(), 4096);
+        assert!(data.iter().all(|byte| *byte == 0xFF));
+    }
+
+    #[test]
+    fn light_section_round_trips_through_vanilla_format() {
+        let mut light = vec![0u8; BLOCKS_PER_CHUNK];
+        for (index, value) in light.iter_mut().enumerate() {
+            *value = (index % 23) as u8;
+        }
+        let (data, palette) = encode_light_section(&light);
+        let data = zstd::stream::decode_all(std::io::Cursor::new(data)).unwrap();
+        let palette = zstd::stream::decode_all(std::io::Cursor::new(palette)).unwrap();
+        let palette: Vec<i32> = palette
+            .chunks_exact(4)
+            .map(|chunk| i32::from_le_bytes(chunk.try_into().unwrap()))
+            .collect();
+        let mut expected = vec![0];
+        expected.extend((1..23).rev());
+        assert_eq!(palette, expected);
+        assert_eq!(data.len(), 5 * 4096);
+        let mut decoded = Vec::with_capacity(BLOCKS_PER_CHUNK);
+        for index in 0..BLOCKS_PER_CHUNK {
+            let word = index / 32;
+            let bit = index % 32;
+            let mut palette_index = 0usize;
+            for plane in 0..5 {
+                let offset = plane * 4096 + word * 4;
+                let value = u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap());
+                palette_index |= (((value >> bit) & 1) as usize) << plane;
+            }
+            decoded.push(palette[palette_index] as u8);
+        }
+        assert_eq!(decoded, light);
+    }
+}
+
+/// Fallback sunlight for a section whose per-block light map is missing.
+/// Matches the old surface model so a chunk can never render pitch black just
+/// because the lighting pass did not include it.
+fn fallback_light_section(column: &ChunkColumn, base_y: i32) -> (Vec<u8>, Vec<u8>) {
+    let mut bits = vec![0u8; BLOCKS_PER_CHUNK / 8];
+    for ly in 0..CHUNK_SIZE {
+        let y = base_y + ly;
+        for z in 0..CHUNK_SIZE {
+            for x in 0..CHUNK_SIZE {
+                let index = ((ly * CHUNK_SIZE + z) * CHUNK_SIZE + x) as usize;
+                let column_index = (z * CHUNK_SIZE + x) as usize;
+                let surface = column.rain_height[column_index]
+                    .max(column.terrain_height[column_index]) as i32;
+                if y >= surface.saturating_sub(8) || y > surface {
+                    bits[index / 8] |= 1 << (index % 8);
+                }
+            }
+        }
+    }
+    let light = zstd::bulk::compress(&bits, -3).unwrap_or_default();
+    let mut palette = Vec::with_capacity(8);
+    palette.extend_from_slice(&0i32.to_le_bytes());
+    palette.extend_from_slice(&22i32.to_le_bytes());
+    let light_sat = zstd::bulk::compress(&palette, -3).unwrap_or_default();
+    (light, light_sat)
+}
+
+/// `ChunkDataLayer.CalcBitsize`: number of palette-index bits for a palette.
+fn light_bitsize(palette_count: usize) -> usize {
+    if palette_count <= 1 {
+        return palette_count;
+    }
+    (usize::BITS - (palette_count - 1).leading_zeros()) as usize
+}
+
+/// `ChunkDataLayer.CompressSeparate` for one 32x32x32 sunlight section.
+pub(crate) fn encode_light_section(light: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut present = [false; 32];
+    for &value in light {
+        present[(value as usize).min(31)] = true;
+    }
+    // Vanilla's `ChunkDataLayer` palette always reserves index 0 for zero.
+    // A section with a single non-zero value (for example clear sky at sun
+    // level 22) must therefore carry [0, value], not [value]. With a one-entry
+    // palette the client's `DecompressSeparate` selects `GetFromBits0`, which
+    // returns 0 for every cell and renders whole sections black.
+    let mut palette = vec![0i32];
+    palette.extend(
+        (1..32)
+            .rev()
+            .filter(|value| present[*value])
+            .map(|value| value as i32),
+    );
+    let bitsize = light_bitsize(palette.len());
+    let mut index_of = [0u8; 32];
+    for (index, value) in palette.iter().enumerate() {
+        index_of[*value as usize] = index as u8;
+    }
+    let mut words = vec![0u32; bitsize * 1024];
+    for (index, &value) in light.iter().enumerate() {
+        let palette_index = index_of[value as usize] as u32;
+        let word = index / 32;
+        let bit = 1u32 << (index % 32);
+        for plane in 0..bitsize {
+            if (palette_index >> plane) & 1 != 0 {
+                words[plane * 1024 + word] |= bit;
+            }
+        }
+    }
+    let mut planes = Vec::with_capacity(words.len() * 4);
+    for word in words {
+        planes.extend_from_slice(&word.to_le_bytes());
+    }
+    let mut palette_bytes = Vec::with_capacity(palette.len() * 4);
+    for value in palette {
+        palette_bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    (
+        zstd::bulk::compress(&planes, -3).unwrap_or_default(),
+        zstd::bulk::compress(&palette_bytes, -3).unwrap_or_default(),
+    )
+}
+
+fn report_block_id(
+    assets: &vs_assets::AssetRegistry,
+    id: i32,
+    unknown_blocks: &mut HashSet<i32>,
+    meta_blocks: &mut HashSet<String>,
+) {
+    if id == 0 {
+        return;
+    }
+    match assets.block(id) {
+        Some(block) => {
+            if let Some(code) = block.code.as_deref() {
+                if code.starts_with("meta-") && meta_blocks.insert(code.to_string()) {
+                    tracing::warn!("worldgen still contains meta block {code}");
+                }
+            }
+        }
+        None => {
+            if unknown_blocks.insert(id) {
+                tracing::warn!("worldgen references unknown block id {id}");
+            }
+        }
+    }
+}
+
+/// `DecorBits.FaceAndSubpositionToIndex`.
+fn decor_face_index(face_and_subposition: i32) -> i32 {
+    let mut sub_position = face_and_subposition / 6;
+    let rotation = (sub_position >> 12) & 7;
+    sub_position &= 0xFFF;
+    let face = face_and_subposition % 6;
+    let (face_index, sub_index) = if sub_position < 256 {
+        (face + (sub_position & 0x1F) * 6, sub_position & 0xE0)
+    } else {
+        (face + 192, 224)
+    };
+    (face_index << 24) + ((sub_index + rotation) << 16)
+}

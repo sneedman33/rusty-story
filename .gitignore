@@ -1,0 +1,64 @@
+# Reference / generated artifacts
+
+The decompiled tree is generated locally and is not part of the source
+deliverable.
+
+reference/decompiled/
+reference/vsapi/
+reference/stratum/
+reference/vsessentials/
+reference/vsessentialsmod/
+reference/vssurvivalmod/
+extracted/
+extracted-client/
+venv/
+.venv/
+.tools/
+__pycache__/
+*.pyc
+target/
+data/*.frame
+data/*.bin
+server.log
+server.pid
+world/
+
+# Official Vintage Story saves (large, user data)
+*.vcdbs
+*.vcdbs-wal
+*.vcdbs-shm
+
+# Official/server distribution archives
+vs_server_*.tar.gz
+vs_client_*.tar.gz
+*.log
+
+# Probe build outputs
+tools/wgen_probe/bin/
+tools/wgen_probe/obj/
+
+# Benchmark output
+benchmark-results/
+
+# SQLite sidecars and save backups that can appear next to a tracked world
+*.vcdbs-journal
+*.vcdbs.bak*
+
+# Rotated logs
+*.log.*
+
+# Vanilla game binaries outside the already-ignored extracted/ trees
+*.dll
+*.exe
+*.pdb
+
+# Tool caches, editors and OS metadata
+node_modules/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*.user
+*.suo

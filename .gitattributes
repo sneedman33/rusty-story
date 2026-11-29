@@ -1,0 +1,10 @@
+* text=auto eol=lf
+
+# Captured protocol/world artifacts are binary and must never be line-ending
+# converted or merged as text.
+*.bin binary
+*.pb binary
+*.frame binary
+*.vcdbs binary
+*.png binary
+*.ico binary

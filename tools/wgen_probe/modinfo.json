@@ -1,0 +1,9 @@
+{
+  "type": "code",
+  "modid": "wgensurfaceprobe",
+  "name": "Wgen Surface Probe",
+  "version": "1.0.0",
+  "description": "Dumps a chunk and places one surface structure",
+  "authors": ["probe"],
+  "side": "Server"
+}

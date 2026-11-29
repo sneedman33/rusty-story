@@ -1,0 +1,10 @@
+[package]
+name = "vs-treeattr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Vintage Story TreeAttribute binary codec"
+
+[dependencies]
+anyhow.workspace = true
+vs-proto = { path = "../vs-proto" }

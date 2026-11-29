@@ -1,0 +1,679 @@
+{
+  "target": {
+    "host": "127.0.0.1",
+    "port": 42499,
+    "name": "ProbeUser",
+    "uid": "probe-uid-0001",
+    "game_version": "1.22.7",
+    "network_version": "1.22.6",
+    "view_distance": 128
+  },
+  "captured_at": "2026-11-07T19:35:39Z",
+  "frame_file": "frames.bin",
+  "frame_file_sha256": "4217d68103f7fb9cd7f8a4e2b947054faa7f2091a9d97d2766ba1e6087ecd733",
+  "frames": [
+    {
+      "index": 0,
+      "direction": "server",
+      "name": "LoginTokenAnswer",
+      "offset": 0,
+      "length": 44,
+      "compressed": false,
+      "decompressed_length": 44,
+      "decompressed_sha256": "b2708c3ef385160b4ab83cbab3e9daf18317e72ddc7f8ac736f91d2e5bc0bf62",
+      "dispatch_id": 77,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 77
+        },
+        {
+          "field": 77,
+          "wire": 2,
+          "length": 38
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "direction": "server",
+      "name": null,
+      "offset": 44,
+      "length": 37,
+      "compressed": false,
+      "decompressed_length": 37,
+      "decompressed_sha256": "a92c4fba8e39125d42037ed2c25ee53b94c74813f3ca0e521f6985bfe2508f0a",
+      "dispatch_id": 51,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 51
+        },
+        {
+          "field": 51,
+          "wire": 2,
+          "length": 31
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "direction": "server",
+      "name": null,
+      "offset": 81,
+      "length": 1474,
+      "compressed": true,
+      "decompressed_length": 1664,
+      "decompressed_sha256": "5614af058e5cc26e89873de7605eee9b1a20ddd03ab43bed3361baa585bea44b",
+      "dispatch_id": 1,
+      "fields": [
+        {
+          "field": 1,
+          "wire": 2,
+          "length": 1661
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "direction": "server",
+      "name": null,
+      "offset": 1555,
+      "length": 6,
+      "compressed": false,
+      "decompressed_length": 6,
+      "decompressed_sha256": "7f50c6c7d281d31142a904e840d73da2b7cd5ad210ac446c9faee095723ba28a",
+      "dispatch_id": 73,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 73
+        },
+        {
+          "field": 73,
+          "wire": 2,
+          "length": 0
+        }
+      ]
+    },
+    {
+      "index": 4,
+      "direction": "client",
+      "name": "RequestJoin",
+      "offset": 1561,
+      "length": 8,
+      "compressed": false,
+      "decompressed_length": 8,
+      "decompressed_sha256": "9f89c2fa31209a290ebf63c30d81349b0b7b62232daa564b800db1ae312cee52",
+      "dispatch_id": 11,
+      "fields": [
+        {
+          "field": 1,
+          "wire": 0,
+          "value": 11
+        },
+        {
+          "field": 5,
+          "wire": 2,
+          "length": 4,
+          "hex": "0a02656e"
+        }
+      ]
+    },
+    {
+      "index": 5,
+      "direction": "server",
+      "name": null,
+      "offset": 1569,
+      "length": 655,
+      "compressed": false,
+      "decompressed_length": 655,
+      "decompressed_sha256": "e9220f2937573cb7ce3acf48ad418ebe1e819b18c26f5ee395cfd65c5cab0f13",
+      "dispatch_id": 56,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 56
+        },
+        {
+          "field": 56,
+          "wire": 2,
+          "length": 648
+        }
+      ]
+    },
+    {
+      "index": 6,
+      "direction": "server",
+      "name": null,
+      "offset": 2224,
+      "length": 15,
+      "compressed": false,
+      "decompressed_length": 15,
+      "decompressed_sha256": "536b6b88cddd80254584d255337b535024a93d555727388e124c6910b99aa2c2",
+      "dispatch_id": 4,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 4
+        },
+        {
+          "field": 2,
+          "wire": 2,
+          "length": 10
+        }
+      ]
+    },
+    {
+      "index": 7,
+      "direction": "server",
+      "name": null,
+      "offset": 2239,
+      "length": 28,
+      "compressed": false,
+      "decompressed_length": 28,
+      "decompressed_sha256": "921114fa2839749d870393d792abd8322cdb56fdaacfe9c713eccff4c3368045",
+      "dispatch_id": 5,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 5
+        },
+        {
+          "field": 3,
+          "wire": 2,
+          "length": 23
+        }
+      ]
+    },
+    {
+      "index": 8,
+      "direction": "server",
+      "name": null,
+      "offset": 2267,
+      "length": 1409,
+      "compressed": true,
+      "decompressed_length": 1533,
+      "decompressed_sha256": "fa6ccc9f9dda174d71bfcdae84c30fe3142a25f5a18439b734229b87971f6207",
+      "dispatch_id": 21,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 21
+        },
+        {
+          "field": 21,
+          "wire": 2,
+          "length": 1526
+        }
+      ]
+    },
+    {
+      "index": 9,
+      "direction": "server",
+      "name": null,
+      "offset": 3676,
+      "length": 1584210,
+      "compressed": true,
+      "decompressed_length": 31580500,
+      "decompressed_sha256": "ab82baf350f624215cbc7b06e044a6119dc84bf68771203153aae4c7c26d3061",
+      "dispatch_id": 19,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 19
+        },
+        {
+          "field": 19,
+          "wire": 2,
+          "length": 31580491
+        }
+      ]
+    },
+    {
+      "index": 10,
+      "direction": "server",
+      "name": null,
+      "offset": 1587886,
+      "length": 1428,
+      "compressed": true,
+      "decompressed_length": 2234,
+      "decompressed_sha256": "84e926f500ece1cfd921696d975588d4866f77440fafd4bdfed100fcf3e9f97a",
+      "dispatch_id": 40,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 40
+        },
+        {
+          "field": 40,
+          "wire": 2,
+          "length": 2227
+        }
+      ]
+    },
+    {
+      "index": 11,
+      "direction": "server",
+      "name": null,
+      "offset": 1589314,
+      "length": 40,
+      "compressed": false,
+      "decompressed_length": 40,
+      "decompressed_sha256": "d89ac34d5b7043f88975a4464ab9e292cb2ec0aee6ed61a5987f97276a10768e",
+      "dispatch_id": 13,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 13
+        },
+        {
+          "field": 11,
+          "wire": 2,
+          "length": 35
+        }
+      ]
+    },
+    {
+      "index": 12,
+      "direction": "server",
+      "name": null,
+      "offset": 1589354,
+      "length": 120,
+      "compressed": false,
+      "decompressed_length": 120,
+      "decompressed_sha256": "580f924d53380fd72cd8094e16c380d4d41bd1e0e0b8c695f58e1657f8c30e46",
+      "dispatch_id": 65,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 65
+        },
+        {
+          "field": 65,
+          "wire": 2,
+          "length": 114
+        }
+      ]
+    },
+    {
+      "index": 13,
+      "direction": "server",
+      "name": null,
+      "offset": 1589474,
+      "length": 368,
+      "compressed": false,
+      "decompressed_length": 368,
+      "decompressed_sha256": "d3f79d12960c0ed78261ccd5dbcf93d26f97098b3c5b1e9b2a2be79591f36148",
+      "dispatch_id": 55,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 55
+        },
+        {
+          "field": 55,
+          "wire": 2,
+          "length": 361
+        }
+      ]
+    },
+    {
+      "index": 14,
+      "direction": "server",
+      "name": null,
+      "offset": 1589842,
+      "length": 25,
+      "compressed": false,
+      "decompressed_length": 25,
+      "decompressed_sha256": "eddc104f9af0587b8b38cf7fdd55c4cf67f7ae8d0704dbc881ab7fb1e24388f5",
+      "dispatch_id": 55,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 55
+        },
+        {
+          "field": 55,
+          "wire": 2,
+          "length": 19
+        }
+      ]
+    },
+    {
+      "index": 15,
+      "direction": "server",
+      "name": null,
+      "offset": 1589867,
+      "length": 2655,
+      "compressed": true,
+      "decompressed_length": 23343,
+      "decompressed_sha256": "1e6c0ef61b4ede46a149fe6c54fbbc2ac2379c2b454a3e011bfefeb1dc57b1f8",
+      "dispatch_id": 55,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 55
+        },
+        {
+          "field": 55,
+          "wire": 2,
+          "length": 23335
+        }
+      ]
+    },
+    {
+      "index": 16,
+      "direction": "server",
+      "name": null,
+      "offset": 1592522,
+      "length": 17,
+      "compressed": false,
+      "decompressed_length": 17,
+      "decompressed_sha256": "fd0caac078b8acc17db482ad2a26f59b882e740543f434ce37cf04ed5018b9b9",
+      "dispatch_id": 55,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 55
+        },
+        {
+          "field": 55,
+          "wire": 2,
+          "length": 11
+        }
+      ]
+    },
+    {
+      "index": 17,
+      "direction": "server",
+      "name": null,
+      "offset": 1592539,
+      "length": 12,
+      "compressed": false,
+      "decompressed_length": 12,
+      "decompressed_sha256": "aa250d28aceb134209ffa0481eaaff93f8325d30d830aed2d176f5d69fed6c5c",
+      "dispatch_id": 55,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 55
+        },
+        {
+          "field": 55,
+          "wire": 2,
+          "length": 6
+        }
+      ]
+    },
+    {
+      "index": 18,
+      "direction": "server",
+      "name": null,
+      "offset": 1592551,
+      "length": 12,
+      "compressed": false,
+      "decompressed_length": 12,
+      "decompressed_sha256": "b5179a1d65409e3c077ac3a11fd140f1a6b339f793d3c6d6292f65cd053c1dd6",
+      "dispatch_id": 55,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 55
+        },
+        {
+          "field": 55,
+          "wire": 2,
+          "length": 6
+        }
+      ]
+    },
+    {
+      "index": 19,
+      "direction": "server",
+      "name": null,
+      "offset": 1592563,
+      "length": 12,
+      "compressed": false,
+      "decompressed_length": 12,
+      "decompressed_sha256": "4171ca3cbe98ca99f3876f7c5006526adab8114d8b23d803aa8337fadd4bf66e",
+      "dispatch_id": 55,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 55
+        },
+        {
+          "field": 55,
+          "wire": 2,
+          "length": 6
+        }
+      ]
+    },
+    {
+      "index": 20,
+      "direction": "server",
+      "name": null,
+      "offset": 1592575,
+      "length": 12,
+      "compressed": false,
+      "decompressed_length": 12,
+      "decompressed_sha256": "8aad1527126efc469d70a71385905ed0aad3768278070a4fd683f66f7fb25187",
+      "dispatch_id": 55,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 55
+        },
+        {
+          "field": 55,
+          "wire": 2,
+          "length": 6
+        }
+      ]
+    },
+    {
+      "index": 21,
+      "direction": "server",
+      "name": null,
+      "offset": 1592587,
+      "length": 26,
+      "compressed": false,
+      "decompressed_length": 26,
+      "decompressed_sha256": "f4bf58eb82096cc0ca1aeb6f3443c16ee2472e53d4572c21f7310f92f9a0aa25",
+      "dispatch_id": 55,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 55
+        },
+        {
+          "field": 55,
+          "wire": 2,
+          "length": 20
+        }
+      ]
+    },
+    {
+      "index": 22,
+      "direction": "server",
+      "name": null,
+      "offset": 1592613,
+      "length": 103,
+      "compressed": false,
+      "decompressed_length": 103,
+      "decompressed_sha256": "701f7bd7e3096dd4479e4c25431df79ed4f5842255feeb1d730ce983b791c1e4",
+      "dispatch_id": 55,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 55
+        },
+        {
+          "field": 55,
+          "wire": 2,
+          "length": 97
+        }
+      ]
+    },
+    {
+      "index": 23,
+      "direction": "server",
+      "name": null,
+      "offset": 1592716,
+      "length": 25,
+      "compressed": false,
+      "decompressed_length": 25,
+      "decompressed_sha256": "36fe9f67ceb9d32b785bbbab9808e878bb0753152345221f78448c79d6f1daa3",
+      "dispatch_id": 55,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 55
+        },
+        {
+          "field": 55,
+          "wire": 2,
+          "length": 19
+        }
+      ]
+    },
+    {
+      "index": 24,
+      "direction": "server",
+      "name": null,
+      "offset": 1592741,
+      "length": 1055,
+      "compressed": false,
+      "decompressed_length": 1055,
+      "decompressed_sha256": "3fd2c378781123a5f1989e33f9cd764f26f22a12e35c08fcd01f2b1891f8a072",
+      "dispatch_id": 55,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 55
+        },
+        {
+          "field": 55,
+          "wire": 2,
+          "length": 1048
+        }
+      ]
+    },
+    {
+      "index": 25,
+      "direction": "server",
+      "name": null,
+      "offset": 1593796,
+      "length": 12,
+      "compressed": false,
+      "decompressed_length": 12,
+      "decompressed_sha256": "604e089a91fe92f1c7ecdeb353a9bba386f34d99c5a85a66482e319f6f894006",
+      "dispatch_id": 55,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 55
+        },
+        {
+          "field": 55,
+          "wire": 2,
+          "length": 6
+        }
+      ]
+    },
+    {
+      "index": 26,
+      "direction": "server",
+      "name": null,
+      "offset": 1593808,
+      "length": 793,
+      "compressed": false,
+      "decompressed_length": 793,
+      "decompressed_sha256": "236550be7f185c95437ef85efcc2b3a73d3ae9f450c6396ad8ae861a31687a65",
+      "dispatch_id": 41,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 41
+        },
+        {
+          "field": 41,
+          "wire": 2,
+          "length": 786
+        }
+      ]
+    },
+    {
+      "index": 27,
+      "direction": "server",
+      "name": null,
+      "offset": 1594601,
+      "length": 8,
+      "compressed": false,
+      "decompressed_length": 8,
+      "decompressed_sha256": "e05ee8d45d65f34623a3b5deae581367ec0fc88681377566afbd40dce4de45d3",
+      "dispatch_id": 53,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 53
+        },
+        {
+          "field": 53,
+          "wire": 2,
+          "length": 2
+        }
+      ]
+    },
+    {
+      "index": 28,
+      "direction": "server",
+      "name": null,
+      "offset": 1594609,
+      "length": 5,
+      "compressed": false,
+      "decompressed_length": 5,
+      "decompressed_sha256": "3aad12a6d63a4e4cef41b7f2b91ae39ad4b6e0b10ac57e688e969231f5e758c3",
+      "dispatch_id": 6,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 6
+        },
+        {
+          "field": 4,
+          "wire": 2,
+          "length": 0
+        }
+      ]
+    }
+  ]
+}

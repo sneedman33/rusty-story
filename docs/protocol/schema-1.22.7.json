@@ -1,0 +1,7560 @@
+{
+  "schema": "vintagestory-1.22.7",
+  "source": {
+    "file": "VintagestoryLib.dll",
+    "sha256": "e08f22b493b92feaf0aaeb79d22437ea0f7efc38aa7f72a04a47f98bc0e40df0"
+  },
+  "enums": [
+    {
+      "clr_name": "Packet_ClientIdEnum",
+      "name": "ClientId",
+      "values": [
+        {
+          "name": "LoginTokenQuery",
+          "value": 33
+        },
+        {
+          "name": "PlayerIdentification",
+          "value": 1
+        },
+        {
+          "name": "PingReply",
+          "value": 2
+        },
+        {
+          "name": "BlockPlaceOrBreak",
+          "value": 3
+        },
+        {
+          "name": "ChatLine",
+          "value": 4
+        },
+        {
+          "name": "ActivateInventorySlot",
+          "value": 7
+        },
+        {
+          "name": "MoveItemstack",
+          "value": 8
+        },
+        {
+          "name": "FlipItemstacks",
+          "value": 9
+        },
+        {
+          "name": "CreateItemstack",
+          "value": 10
+        },
+        {
+          "name": "RequestJoin",
+          "value": 11
+        },
+        {
+          "name": "SpecialKey",
+          "value": 12
+        },
+        {
+          "name": "SelectedHotbarSlot",
+          "value": 13
+        },
+        {
+          "name": "Leave",
+          "value": 14
+        },
+        {
+          "name": "ServerQuery",
+          "value": 15
+        },
+        {
+          "name": "EntityInteraction",
+          "value": 17
+        },
+        {
+          "name": "RequestModeChange",
+          "value": 20
+        },
+        {
+          "name": "MoveKeyChange",
+          "value": 21
+        },
+        {
+          "name": "BlockEntityPacket",
+          "value": 22
+        },
+        {
+          "name": "EntityPacket",
+          "value": 31
+        },
+        {
+          "name": "CustomPacket",
+          "value": 23
+        },
+        {
+          "name": "HandInteraction",
+          "value": 25
+        },
+        {
+          "name": "ClientLoaded",
+          "value": 26
+        },
+        {
+          "name": "SetToolMode",
+          "value": 27
+        },
+        {
+          "name": "BlockDamage",
+          "value": 28
+        },
+        {
+          "name": "ClientPlaying",
+          "value": 29
+        },
+        {
+          "name": "InvOpenClose",
+          "value": 30
+        },
+        {
+          "name": "RuntimeSetting",
+          "value": 32
+        },
+        {
+          "name": "RequestPositionTCP",
+          "value": 34
+        },
+        {
+          "name": "UdpPacket",
+          "value": 35
+        }
+      ]
+    },
+    {
+      "clr_name": "Packet_BlockSetModeEnum",
+      "name": "BlockSetMode",
+      "values": [
+        {
+          "name": "Break",
+          "value": 0
+        },
+        {
+          "name": "Place",
+          "value": 1
+        },
+        {
+          "name": "BreakDecor",
+          "value": 2
+        }
+      ]
+    },
+    {
+      "clr_name": "Packet_MoveKeyEnum",
+      "name": "MoveKey",
+      "values": [
+        {
+          "name": "Forward",
+          "value": 0
+        },
+        {
+          "name": "Backward",
+          "value": 1
+        },
+        {
+          "name": "Left",
+          "value": 2
+        },
+        {
+          "name": "Right",
+          "value": 3
+        },
+        {
+          "name": "Jump",
+          "value": 4
+        },
+        {
+          "name": "Sneak",
+          "value": 5
+        },
+        {
+          "name": "Down",
+          "value": 6
+        },
+        {
+          "name": "Sprint",
+          "value": 7
+        },
+        {
+          "name": "Sitting",
+          "value": 8
+        },
+        {
+          "name": "FloorSitting",
+          "value": 9
+        },
+        {
+          "name": "LeftMouseDown",
+          "value": 10
+        },
+        {
+          "name": "RightMouseDown",
+          "value": 11
+        }
+      ]
+    },
+    {
+      "clr_name": "Packet_LeaveReasonEnum",
+      "name": "LeaveReason",
+      "values": [
+        {
+          "name": "Leave",
+          "value": 0
+        },
+        {
+          "name": "Crash",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "clr_name": "Packet_SpecialKeyEnum",
+      "name": "SpecialKey",
+      "values": [
+        {
+          "name": "Respawn",
+          "value": 0
+        },
+        {
+          "name": "SetSpawn",
+          "value": 1
+        },
+        {
+          "name": "TabPlayerList",
+          "value": 2
+        },
+        {
+          "name": "SelectTeam",
+          "value": 3
+        }
+      ]
+    },
+    {
+      "clr_name": "Packet_MatterStateEnum",
+      "name": "MatterState",
+      "values": [
+        {
+          "name": "Gas",
+          "value": 0
+        },
+        {
+          "name": "Liquid",
+          "value": 1
+        },
+        {
+          "name": "Solid",
+          "value": 2
+        },
+        {
+          "name": "Plasma",
+          "value": 3
+        }
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerIdEnum",
+      "name": "ServerId",
+      "values": [
+        {
+          "name": "TokenAnswer",
+          "value": 77
+        },
+        {
+          "name": "ServerIdentification",
+          "value": 1
+        },
+        {
+          "name": "Ping",
+          "value": 2
+        },
+        {
+          "name": "PlayerPing",
+          "value": 3
+        },
+        {
+          "name": "LevelInitialize",
+          "value": 4
+        },
+        {
+          "name": "LevelDataChunk",
+          "value": 5
+        },
+        {
+          "name": "LevelFinalize",
+          "value": 6
+        },
+        {
+          "name": "SetBlock",
+          "value": 7
+        },
+        {
+          "name": "ChatLine",
+          "value": 8
+        },
+        {
+          "name": "DisconnectPlayer",
+          "value": 9
+        },
+        {
+          "name": "Chunks",
+          "value": 10
+        },
+        {
+          "name": "UnloadServerChunk",
+          "value": 11
+        },
+        {
+          "name": "Inventory",
+          "value": 12
+        },
+        {
+          "name": "Calendar",
+          "value": 13
+        },
+        {
+          "name": "MapChunk",
+          "value": 17
+        },
+        {
+          "name": "Sound",
+          "value": 18
+        },
+        {
+          "name": "ServerAssets",
+          "value": 19
+        },
+        {
+          "name": "WorldMetaData",
+          "value": 21
+        },
+        {
+          "name": "BlockType",
+          "value": 24
+        },
+        {
+          "name": "QueryAnswer",
+          "value": 28
+        },
+        {
+          "name": "ServerRedirect",
+          "value": 29
+        },
+        {
+          "name": "InventoryContents",
+          "value": 30
+        },
+        {
+          "name": "InventoryUpdate",
+          "value": 31
+        },
+        {
+          "name": "InventoryDoubleUpdate",
+          "value": 32
+        },
+        {
+          "name": "Entity",
+          "value": 33
+        },
+        {
+          "name": "EntitySpawn",
+          "value": 34
+        },
+        {
+          "name": "EntityDespawn",
+          "value": 36
+        },
+        {
+          "name": "EntityAttributes",
+          "value": 37
+        },
+        {
+          "name": "EntityAttributeUpdate",
+          "value": 38
+        },
+        {
+          "name": "EntityPacket",
+          "value": 67
+        },
+        {
+          "name": "Entities",
+          "value": 40
+        },
+        {
+          "name": "PlayerData",
+          "value": 41
+        },
+        {
+          "name": "MapRegion",
+          "value": 42
+        },
+        {
+          "name": "BlockEntityMessage",
+          "value": 44
+        },
+        {
+          "name": "PlayerDeath",
+          "value": 45
+        },
+        {
+          "name": "ModeChange",
+          "value": 46
+        },
+        {
+          "name": "SetBlocks",
+          "value": 47
+        },
+        {
+          "name": "BlockEntities",
+          "value": 48
+        },
+        {
+          "name": "PlayerGroups",
+          "value": 49
+        },
+        {
+          "name": "PlayerGroup",
+          "value": 50
+        },
+        {
+          "name": "SpawnPosition",
+          "value": 51
+        },
+        {
+          "name": "HighlightBlocks",
+          "value": 52
+        },
+        {
+          "name": "SelectedHotbarSlot",
+          "value": 53
+        },
+        {
+          "name": "CustomPacket",
+          "value": 55
+        },
+        {
+          "name": "NetworkChannels",
+          "value": 56
+        },
+        {
+          "name": "GotoGroup",
+          "value": 57
+        },
+        {
+          "name": "ExchangeBlock",
+          "value": 58
+        },
+        {
+          "name": "StopMovement",
+          "value": 59
+        },
+        {
+          "name": "EntityBulkAttributes",
+          "value": 60
+        },
+        {
+          "name": "SpawnParticles",
+          "value": 61
+        },
+        {
+          "name": "EntityBulkDebugAttributes",
+          "value": 62
+        },
+        {
+          "name": "SetBlocksNoRelight",
+          "value": 63
+        },
+        {
+          "name": "BlockDamage",
+          "value": 64
+        },
+        {
+          "name": "Ambient",
+          "value": 65
+        },
+        {
+          "name": "NotifySlot",
+          "value": 66
+        },
+        {
+          "name": "IngameError",
+          "value": 68
+        },
+        {
+          "name": "IngameDiscovery",
+          "value": 69
+        },
+        {
+          "name": "SetBlocksMinimal",
+          "value": 70
+        },
+        {
+          "name": "SetDecors",
+          "value": 71
+        },
+        {
+          "name": "RemoveBlockLight",
+          "value": 72
+        },
+        {
+          "name": "ServerReady",
+          "value": 73
+        },
+        {
+          "name": "UnloadMapRegion",
+          "value": 74
+        },
+        {
+          "name": "LandClaims",
+          "value": 75
+        },
+        {
+          "name": "Roles",
+          "value": 76
+        },
+        {
+          "name": "RequestPositionTCP",
+          "value": 78
+        },
+        {
+          "name": "UdpPacket",
+          "value": 79
+        },
+        {
+          "name": "EntitySpawnPosition",
+          "value": 80
+        },
+        {
+          "name": "DidReceiveUdp",
+          "value": 81
+        },
+        {
+          "name": "Queue",
+          "value": 82
+        },
+        {
+          "name": "CalendarUpdate",
+          "value": 83
+        }
+      ]
+    },
+    {
+      "clr_name": "Packet_ItemClassEnum",
+      "name": "ItemClass",
+      "values": [
+        {
+          "name": "Block",
+          "value": 0
+        },
+        {
+          "name": "Item",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "clr_name": "Packet_UdpPacketIdEnum",
+      "name": "UdpPacketId",
+      "values": [
+        {
+          "name": "Connect",
+          "value": 1
+        },
+        {
+          "name": "Position",
+          "value": 2
+        },
+        {
+          "name": "MountPosition",
+          "value": 3
+        },
+        {
+          "name": "ClientBulkPacket",
+          "value": 4
+        },
+        {
+          "name": "ClientSinglePacket",
+          "value": 5
+        },
+        {
+          "name": "CustomPacket",
+          "value": 6
+        },
+        {
+          "name": "KeepAlive",
+          "value": 7
+        }
+      ]
+    }
+  ],
+  "messages": [
+    {
+      "clr_name": "Packet_Client",
+      "name": "Client",
+      "fields": [
+        {
+          "name": "LoginTokenQuery",
+          "field_id": 33,
+          "clr_type": "Packet_LoginTokenQuery",
+          "proto_type": "LoginTokenQuery",
+          "signature_hex": "061280b0"
+        },
+        {
+          "name": "Id",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Identification",
+          "field_id": 2,
+          "clr_type": "Packet_ClientIdentification",
+          "proto_type": "ClientIdentification",
+          "signature_hex": "061278"
+        },
+        {
+          "name": "BlockPlaceOrBreak",
+          "field_id": 3,
+          "clr_type": "Packet_ClientBlockPlaceOrBreak",
+          "proto_type": "ClientBlockPlaceOrBreak",
+          "signature_hex": "06128080"
+        },
+        {
+          "name": "Chatline",
+          "field_id": 4,
+          "clr_type": "Packet_ChatLine",
+          "proto_type": "ChatLine",
+          "signature_hex": "06128178"
+        },
+        {
+          "name": "RequestJoin",
+          "field_id": 5,
+          "clr_type": "Packet_ClientRequestJoin",
+          "proto_type": "ClientRequestJoin",
+          "signature_hex": "06127c"
+        },
+        {
+          "name": "PingReply",
+          "field_id": 6,
+          "clr_type": "Packet_ClientPingReply",
+          "proto_type": "ClientPingReply",
+          "signature_hex": "061280a0"
+        },
+        {
+          "name": "SpecialKey_",
+          "field_id": 7,
+          "clr_type": "Packet_ClientSpecialKey",
+          "proto_type": "ClientSpecialKey",
+          "signature_hex": "061280a4"
+        },
+        {
+          "name": "SelectedHotbarSlot",
+          "field_id": 8,
+          "clr_type": "Packet_SelectedHotbarSlot",
+          "proto_type": "SelectedHotbarSlot",
+          "signature_hex": "061280a8"
+        },
+        {
+          "name": "Leave",
+          "field_id": 9,
+          "clr_type": "Packet_ClientLeave",
+          "proto_type": "ClientLeave",
+          "signature_hex": "0612809c"
+        },
+        {
+          "name": "Query",
+          "field_id": 10,
+          "clr_type": "Packet_ClientServerQuery",
+          "proto_type": "ClientServerQuery",
+          "signature_hex": "061280ac"
+        },
+        {
+          "name": "MoveItemstack",
+          "field_id": 14,
+          "clr_type": "Packet_MoveItemstack",
+          "proto_type": "MoveItemstack",
+          "signature_hex": "06128090"
+        },
+        {
+          "name": "Flipitemstacks",
+          "field_id": 15,
+          "clr_type": "Packet_FlipItemstacks",
+          "proto_type": "FlipItemstacks",
+          "signature_hex": "06128094"
+        },
+        {
+          "name": "EntityInteraction",
+          "field_id": 16,
+          "clr_type": "Packet_EntityInteraction",
+          "proto_type": "EntityInteraction",
+          "signature_hex": "061274"
+        },
+        {
+          "name": "EntityPosition",
+          "field_id": 18,
+          "clr_type": "Packet_EntityPosition",
+          "proto_type": "EntityPosition",
+          "signature_hex": "06128208"
+        },
+        {
+          "name": "ActivateInventorySlot",
+          "field_id": 19,
+          "clr_type": "Packet_ActivateInventorySlot",
+          "proto_type": "ActivateInventorySlot",
+          "signature_hex": "0612808c"
+        },
+        {
+          "name": "CreateItemstack",
+          "field_id": 20,
+          "clr_type": "Packet_CreateItemstack",
+          "proto_type": "CreateItemstack",
+          "signature_hex": "06128098"
+        },
+        {
+          "name": "RequestModeChange",
+          "field_id": 21,
+          "clr_type": "Packet_PlayerMode",
+          "proto_type": "PlayerMode",
+          "signature_hex": "061280c8"
+        },
+        {
+          "name": "MoveKeyChange",
+          "field_id": 22,
+          "clr_type": "Packet_MoveKeyChange",
+          "proto_type": "MoveKeyChange",
+          "signature_hex": "061270"
+        },
+        {
+          "name": "BlockEntityPacket",
+          "field_id": 23,
+          "clr_type": "Packet_BlockEntityPacket",
+          "proto_type": "BlockEntityPacket",
+          "signature_hex": "061268"
+        },
+        {
+          "name": "EntityPacket",
+          "field_id": 31,
+          "clr_type": "Packet_EntityPacket",
+          "proto_type": "EntityPacket",
+          "signature_hex": "06126c"
+        },
+        {
+          "name": "CustomPacket",
+          "field_id": 24,
+          "clr_type": "Packet_CustomPacket",
+          "proto_type": "CustomPacket",
+          "signature_hex": "061264"
+        },
+        {
+          "name": "HandInteraction",
+          "field_id": 25,
+          "clr_type": "Packet_ClientHandInteraction",
+          "proto_type": "ClientHandInteraction",
+          "signature_hex": "06128084"
+        },
+        {
+          "name": "ToolMode",
+          "field_id": 26,
+          "clr_type": "Packet_ToolMode",
+          "proto_type": "ToolMode",
+          "signature_hex": "061260"
+        },
+        {
+          "name": "BlockDamage",
+          "field_id": 27,
+          "clr_type": "Packet_BlockDamage",
+          "proto_type": "BlockDamage",
+          "signature_hex": "0612811c"
+        },
+        {
+          "name": "ClientPlaying",
+          "field_id": 28,
+          "clr_type": "Packet_ClientPlaying",
+          "proto_type": "ClientPlaying",
+          "signature_hex": "061258"
+        },
+        {
+          "name": "InvOpenedClosed",
+          "field_id": 30,
+          "clr_type": "Packet_InvOpenClose",
+          "proto_type": "InvOpenClose",
+          "signature_hex": "06128088"
+        },
+        {
+          "name": "RuntimeSetting",
+          "field_id": 32,
+          "clr_type": "Packet_RuntimeSetting",
+          "proto_type": "RuntimeSetting",
+          "signature_hex": "06125c"
+        },
+        {
+          "name": "UdpPacket",
+          "field_id": 34,
+          "clr_type": "Packet_UdpPacket",
+          "proto_type": "UdpPacket",
+          "signature_hex": "06128238"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ClientLoaded",
+      "name": "ClientLoaded",
+      "fields": [],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ClientPlaying",
+      "name": "ClientPlaying",
+      "fields": [],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_RuntimeSetting",
+      "name": "RuntimeSetting",
+      "fields": [
+        {
+          "name": "ImmersiveFpMode",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ItemCollectMode",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ToolMode",
+      "name": "ToolMode",
+      "fields": [
+        {
+          "name": "Mode",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "X",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Y",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Z",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Face",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SelectionBoxIndex",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "HitX",
+          "field_id": 7,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "HitY",
+          "field_id": 8,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "HitZ",
+          "field_id": 9,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_CustomPacket",
+      "name": "CustomPacket",
+      "fields": [
+        {
+          "name": "ChannelId",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MessageId",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Data",
+          "field_id": 3,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_BlockEntityPacket",
+      "name": "BlockEntityPacket",
+      "fields": [
+        {
+          "name": "X",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Y",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Z",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Packetid",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Data",
+          "field_id": 5,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_EntityPacket",
+      "name": "EntityPacket",
+      "fields": [
+        {
+          "name": "EntityId",
+          "field_id": 1,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "Packetid",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Data",
+          "field_id": 3,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_MoveKeyChange",
+      "name": "MoveKeyChange",
+      "fields": [
+        {
+          "name": "Key",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Down",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_EntityInteraction",
+      "name": "EntityInteraction",
+      "fields": [
+        {
+          "name": "MouseButton",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "EntityId",
+          "field_id": 2,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "OnBlockFace",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "HitX",
+          "field_id": 4,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "HitY",
+          "field_id": 5,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "HitZ",
+          "field_id": 6,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "SelectionBoxIndex",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ClientIdentification",
+      "name": "ClientIdentification",
+      "fields": [
+        {
+          "name": "MdProtocolVersion",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Playername",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "MpToken",
+          "field_id": 3,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "ServerPassword",
+          "field_id": 4,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "PlayerUID",
+          "field_id": 6,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "ViewDistance",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RenderMetaBlocks",
+          "field_id": 8,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "NetworkVersion",
+          "field_id": 9,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "ShortGameVersion",
+          "field_id": 10,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ClientRequestJoin",
+      "name": "ClientRequestJoin",
+      "fields": [
+        {
+          "name": "Language",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ClientBlockPlaceOrBreak",
+      "name": "ClientBlockPlaceOrBreak",
+      "fields": [
+        {
+          "name": "X",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Y",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Z",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Mode",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "BlockType",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "OnBlockFace",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "HitX",
+          "field_id": 8,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "HitY",
+          "field_id": 9,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "HitZ",
+          "field_id": 10,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "SelectionBoxIndex",
+          "field_id": 11,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "DidOffset",
+          "field_id": 12,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SelectionBoxId",
+          "field_id": 13,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ClientHandInteraction",
+      "name": "ClientHandInteraction",
+      "fields": [
+        {
+          "name": "UseType",
+          "field_id": 15,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MouseButton",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "InventoryId",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "SlotId",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "X",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Y",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Z",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "OnBlockFace",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "HitX",
+          "field_id": 8,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "HitY",
+          "field_id": 9,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "HitZ",
+          "field_id": 10,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "OnEntityId",
+          "field_id": 14,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "EnumHandInteract",
+          "field_id": 11,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "UsingCount",
+          "field_id": 12,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SelectionBoxIndex",
+          "field_id": 13,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "CancelReason",
+          "field_id": 16,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "FirstEvent",
+          "field_id": 17,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SelectionBoxId",
+          "field_id": 18,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_InvOpenClose",
+      "name": "InvOpenClose",
+      "fields": [
+        {
+          "name": "InventoryId",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Opened",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ActivateInventorySlot",
+      "name": "ActivateInventorySlot",
+      "fields": [
+        {
+          "name": "MouseButton",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Modifiers",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "TargetInventoryId",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "TargetSlot",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "TargetLastChanged",
+          "field_id": 5,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "TabIndex",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Priority",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Dir",
+          "field_id": 8,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_MoveItemstack",
+      "name": "MoveItemstack",
+      "fields": [
+        {
+          "name": "SourceInventoryId",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "TargetInventoryId",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "SourceSlot",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "TargetSlot",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Quantity",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SourceLastChanged",
+          "field_id": 6,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "TargetLastChanged",
+          "field_id": 7,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "MouseButton",
+          "field_id": 8,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Modifiers",
+          "field_id": 9,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Priority",
+          "field_id": 10,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "TabIndex",
+          "field_id": 11,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_FlipItemstacks",
+      "name": "FlipItemstacks",
+      "fields": [
+        {
+          "name": "SourceInventoryId",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "TargetInventoryId",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "SourceSlot",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "TargetSlot",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SourceLastChanged",
+          "field_id": 5,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "TargetLastChanged",
+          "field_id": 6,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "SourceTabIndex",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "TargetTabIndex",
+          "field_id": 8,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_CreateItemstack",
+      "name": "CreateItemstack",
+      "fields": [
+        {
+          "name": "TargetInventoryId",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "TargetSlot",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "TargetLastChanged",
+          "field_id": 3,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "Itemstack",
+          "field_id": 4,
+          "clr_type": "Packet_ItemStack",
+          "proto_type": "ItemStack",
+          "signature_hex": "061281d0"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ClientLeave",
+      "name": "ClientLeave",
+      "fields": [
+        {
+          "name": "Reason",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ClientPingReply",
+      "name": "ClientPingReply",
+      "fields": [],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ClientSpecialKey",
+      "name": "ClientSpecialKey",
+      "fields": [
+        {
+          "name": "Key_",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_SelectedHotbarSlot",
+      "name": "SelectedHotbarSlot",
+      "fields": [
+        {
+          "name": "SlotNumber",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ClientId",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Itemstack",
+          "field_id": 3,
+          "clr_type": "Packet_ItemStack",
+          "proto_type": "ItemStack",
+          "signature_hex": "061281d0"
+        },
+        {
+          "name": "OffhandStack",
+          "field_id": 4,
+          "clr_type": "Packet_ItemStack",
+          "proto_type": "ItemStack",
+          "signature_hex": "061281d0"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ClientServerQuery",
+      "name": "ClientServerQuery",
+      "fields": [],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_LoginTokenQuery",
+      "name": "LoginTokenQuery",
+      "fields": [],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_LoginTokenAnswer",
+      "name": "LoginTokenAnswer",
+      "fields": [
+        {
+          "name": "Token",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_Behavior",
+      "name": "Behavior",
+      "fields": [
+        {
+          "name": "Code",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Attributes",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "ClientSideOptional",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_SoundAttributes",
+      "name": "SoundAttributes",
+      "fields": [
+        {
+          "name": "Location",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Pitch",
+          "field_id": 2,
+          "clr_type": "Packet_NatFloat",
+          "proto_type": "NatFloat",
+          "signature_hex": "061280f0"
+        },
+        {
+          "name": "Volume",
+          "field_id": 3,
+          "clr_type": "Packet_NatFloat",
+          "proto_type": "NatFloat",
+          "signature_hex": "061280f0"
+        },
+        {
+          "name": "Type",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Range",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_BlockSoundSet",
+      "name": "BlockSoundSet",
+      "fields": [
+        {
+          "name": "Walk",
+          "field_id": 1,
+          "clr_type": "Packet_SoundAttributes",
+          "proto_type": "SoundAttributes",
+          "signature_hex": "061280bc"
+        },
+        {
+          "name": "Break",
+          "field_id": 2,
+          "clr_type": "Packet_SoundAttributes",
+          "proto_type": "SoundAttributes",
+          "signature_hex": "061280bc"
+        },
+        {
+          "name": "Place",
+          "field_id": 3,
+          "clr_type": "Packet_SoundAttributes",
+          "proto_type": "SoundAttributes",
+          "signature_hex": "061280bc"
+        },
+        {
+          "name": "Hit",
+          "field_id": 4,
+          "clr_type": "Packet_SoundAttributes",
+          "proto_type": "SoundAttributes",
+          "signature_hex": "061280bc"
+        },
+        {
+          "name": "Inside",
+          "field_id": 5,
+          "clr_type": "Packet_SoundAttributes",
+          "proto_type": "SoundAttributes",
+          "signature_hex": "061280bc"
+        },
+        {
+          "name": "Ambient",
+          "field_id": 6,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "AmbientBlockCount",
+          "field_id": 9,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "AmbientSoundType",
+          "field_id": 10,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "AmbientMaxDistanceMerge",
+          "field_id": 11,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ByToolTool",
+          "field_id": 7,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "ByToolSound",
+          "field_id": 8,
+          "clr_type": "repeated Packet_BlockSoundSet",
+          "proto_type": "repeated BlockSoundSet",
+          "signature_hex": "061d1280c0"
+        }
+      ],
+      "non_wire_fields": [
+        "ByToolToolCount",
+        "ByToolToolLength",
+        "ByToolSoundCount",
+        "ByToolSoundLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_HeldSoundSet",
+      "name": "HeldSoundSet",
+      "fields": [
+        {
+          "name": "Idle",
+          "field_id": 1,
+          "clr_type": "Packet_SoundAttributes",
+          "proto_type": "SoundAttributes",
+          "signature_hex": "061280bc"
+        },
+        {
+          "name": "Equip",
+          "field_id": 2,
+          "clr_type": "Packet_SoundAttributes",
+          "proto_type": "SoundAttributes",
+          "signature_hex": "061280bc"
+        },
+        {
+          "name": "Unequip",
+          "field_id": 3,
+          "clr_type": "Packet_SoundAttributes",
+          "proto_type": "SoundAttributes",
+          "signature_hex": "061280bc"
+        },
+        {
+          "name": "Attack",
+          "field_id": 4,
+          "clr_type": "Packet_SoundAttributes",
+          "proto_type": "SoundAttributes",
+          "signature_hex": "061280bc"
+        },
+        {
+          "name": "InvPickup",
+          "field_id": 5,
+          "clr_type": "Packet_SoundAttributes",
+          "proto_type": "SoundAttributes",
+          "signature_hex": "061280bc"
+        },
+        {
+          "name": "InvPlace",
+          "field_id": 6,
+          "clr_type": "Packet_SoundAttributes",
+          "proto_type": "SoundAttributes",
+          "signature_hex": "061280bc"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_PlayerMode",
+      "name": "PlayerMode",
+      "fields": [
+        {
+          "name": "PlayerUID",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "GameMode",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MoveSpeed",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "FreeMove",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "NoClip",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ViewDistance",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "PickingRange",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "FreeMovePlaneLock",
+          "field_id": 8,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ImmersiveFpMode",
+          "field_id": 9,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RenderMetaBlocks",
+          "field_id": 10,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_Ambient",
+      "name": "Ambient",
+      "fields": [
+        {
+          "name": "Data",
+          "field_id": 1,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_BlockType",
+      "name": "BlockType",
+      "fields": [
+        {
+          "name": "TextureCodes",
+          "field_id": 1,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        },
+        {
+          "name": "CompositeTextures",
+          "field_id": 2,
+          "clr_type": "repeated Packet_CompositeTexture",
+          "proto_type": "repeated CompositeTexture",
+          "signature_hex": "061d1280f8"
+        },
+        {
+          "name": "InventoryTextureCodes",
+          "field_id": 3,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        },
+        {
+          "name": "InventoryCompositeTextures",
+          "field_id": 4,
+          "clr_type": "repeated Packet_CompositeTexture",
+          "proto_type": "repeated CompositeTexture",
+          "signature_hex": "061d1280f8"
+        },
+        {
+          "name": "BlockId",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Code",
+          "field_id": 6,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "EntityClass",
+          "field_id": 58,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Tags",
+          "field_id": 104,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "Behaviors",
+          "field_id": 7,
+          "clr_type": "repeated Packet_Behavior",
+          "proto_type": "repeated Behavior",
+          "signature_hex": "061d1280b8"
+        },
+        {
+          "name": "EntityBehaviors",
+          "field_id": 84,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "RenderPass",
+          "field_id": 8,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "DrawType",
+          "field_id": 9,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MatterState",
+          "field_id": 10,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "WalkSpeedFloat",
+          "field_id": 11,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "IsSlipperyWalk",
+          "field_id": 12,
+          "clr_type": "bool",
+          "proto_type": "bool",
+          "signature_hex": "0602"
+        },
+        {
+          "name": "Sounds",
+          "field_id": 13,
+          "clr_type": "Packet_BlockSoundSet",
+          "proto_type": "BlockSoundSet",
+          "signature_hex": "061280c0"
+        },
+        {
+          "name": "HeldSounds",
+          "field_id": 83,
+          "clr_type": "Packet_HeldSoundSet",
+          "proto_type": "HeldSoundSet",
+          "signature_hex": "061280c4"
+        },
+        {
+          "name": "LightHsv",
+          "field_id": 14,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "VertexFlags",
+          "field_id": 51,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Climbable",
+          "field_id": 15,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "CreativeInventoryTabs",
+          "field_id": 16,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        },
+        {
+          "name": "CreativeInventoryStacks",
+          "field_id": 17,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "SideOpaqueFlags",
+          "field_id": 24,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "FaceCullMode",
+          "field_id": 23,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SideSolidFlags",
+          "field_id": 46,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "SeasonColorMap",
+          "field_id": 25,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "ClimateColorMap",
+          "field_id": 88,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "CullFaces",
+          "field_id": 26,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Replacable",
+          "field_id": 27,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "LightAbsorption",
+          "field_id": 29,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "HardnessLevel",
+          "field_id": 30,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Resistance",
+          "field_id": 31,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "BlockMaterial",
+          "field_id": 32,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Moddata",
+          "field_id": 33,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "Shape",
+          "field_id": 34,
+          "clr_type": "Packet_CompositeShape",
+          "proto_type": "CompositeShape",
+          "signature_hex": "061280f4"
+        },
+        {
+          "name": "ShapeInventory",
+          "field_id": 35,
+          "clr_type": "Packet_CompositeShape",
+          "proto_type": "CompositeShape",
+          "signature_hex": "061280f4"
+        },
+        {
+          "name": "Ambientocclusion",
+          "field_id": 38,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "CollisionBoxes",
+          "field_id": 39,
+          "clr_type": "repeated Packet_Cube",
+          "proto_type": "repeated Cube",
+          "signature_hex": "061d12822c"
+        },
+        {
+          "name": "SelectionBoxes",
+          "field_id": 40,
+          "clr_type": "repeated Packet_Cube",
+          "proto_type": "repeated Cube",
+          "signature_hex": "061d12822c"
+        },
+        {
+          "name": "ParticleCollisionBoxes",
+          "field_id": 91,
+          "clr_type": "repeated Packet_Cube",
+          "proto_type": "repeated Cube",
+          "signature_hex": "061d12822c"
+        },
+        {
+          "name": "Blockclass",
+          "field_id": 41,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "GuiTransform",
+          "field_id": 42,
+          "clr_type": "Packet_ModelTransform",
+          "proto_type": "ModelTransform",
+          "signature_hex": "06128104"
+        },
+        {
+          "name": "FpHandTransform",
+          "field_id": 43,
+          "clr_type": "Packet_ModelTransform",
+          "proto_type": "ModelTransform",
+          "signature_hex": "06128104"
+        },
+        {
+          "name": "TpHandTransform",
+          "field_id": 44,
+          "clr_type": "Packet_ModelTransform",
+          "proto_type": "ModelTransform",
+          "signature_hex": "06128104"
+        },
+        {
+          "name": "TpOffHandTransform",
+          "field_id": 99,
+          "clr_type": "Packet_ModelTransform",
+          "proto_type": "ModelTransform",
+          "signature_hex": "06128104"
+        },
+        {
+          "name": "GroundTransform",
+          "field_id": 45,
+          "clr_type": "Packet_ModelTransform",
+          "proto_type": "ModelTransform",
+          "signature_hex": "06128104"
+        },
+        {
+          "name": "Fertility",
+          "field_id": 47,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ParticleProperties",
+          "field_id": 48,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "ParticlePropertiesQuantity",
+          "field_id": 49,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RandomDrawOffset",
+          "field_id": 50,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RandomizeAxes",
+          "field_id": 69,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RandomizeRotations",
+          "field_id": 87,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Drops",
+          "field_id": 52,
+          "clr_type": "repeated Packet_BlockDrop",
+          "proto_type": "repeated BlockDrop",
+          "signature_hex": "061d1280ec"
+        },
+        {
+          "name": "LiquidLevel",
+          "field_id": 53,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Attributes",
+          "field_id": 54,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "CombustibleProps",
+          "field_id": 55,
+          "clr_type": "Packet_CombustibleProperties",
+          "proto_type": "CombustibleProperties",
+          "signature_hex": "061280d8"
+        },
+        {
+          "name": "SideAo",
+          "field_id": 57,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "NeighbourSideAo",
+          "field_id": 79,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "GrindingProps",
+          "field_id": 77,
+          "clr_type": "Packet_GrindingProperties",
+          "proto_type": "GrindingProperties",
+          "signature_hex": "061280e4"
+        },
+        {
+          "name": "NutritionProps",
+          "field_id": 59,
+          "clr_type": "Packet_NutritionProperties",
+          "proto_type": "NutritionProperties",
+          "signature_hex": "061280dc"
+        },
+        {
+          "name": "TransitionableProps",
+          "field_id": 85,
+          "clr_type": "repeated Packet_TransitionableProperties",
+          "proto_type": "repeated TransitionableProperties",
+          "signature_hex": "061d1280e0"
+        },
+        {
+          "name": "MaxStackSize",
+          "field_id": 60,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "CropProps",
+          "field_id": 61,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "CropPropBehaviors",
+          "field_id": 90,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        },
+        {
+          "name": "MaterialDensity",
+          "field_id": 62,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "AttackPower",
+          "field_id": 63,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "AttackRange",
+          "field_id": 70,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "LiquidSelectable",
+          "field_id": 64,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MiningTier",
+          "field_id": 65,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RequiredMiningTier",
+          "field_id": 66,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Miningmaterial",
+          "field_id": 67,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "Miningmaterialspeed",
+          "field_id": 76,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "DragMultiplierFloat",
+          "field_id": 68,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "StorageFlags",
+          "field_id": 71,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RenderAlphaTest",
+          "field_id": 72,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "HeldTpHitAnimation",
+          "field_id": 73,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "HeldRightTpIdleAnimation",
+          "field_id": 74,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "HeldLeftTpIdleAnimation",
+          "field_id": 80,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "HeldTpUseAnimation",
+          "field_id": 75,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "RainPermeable",
+          "field_id": 78,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "LiquidCode",
+          "field_id": 81,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Variant",
+          "field_id": 82,
+          "clr_type": "repeated Packet_VariantPart",
+          "proto_type": "repeated VariantPart",
+          "signature_hex": "061d1280d4"
+        },
+        {
+          "name": "Lod0shape",
+          "field_id": 86,
+          "clr_type": "Packet_CompositeShape",
+          "proto_type": "CompositeShape",
+          "signature_hex": "061280f4"
+        },
+        {
+          "name": "Frostable",
+          "field_id": 89,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "CrushingProps",
+          "field_id": 92,
+          "clr_type": "Packet_CrushingProperties",
+          "proto_type": "CrushingProperties",
+          "signature_hex": "061280e8"
+        },
+        {
+          "name": "RandomSizeAdjust",
+          "field_id": 93,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Lod2shape",
+          "field_id": 94,
+          "clr_type": "Packet_CompositeShape",
+          "proto_type": "CompositeShape",
+          "signature_hex": "061280f4"
+        },
+        {
+          "name": "DoNotRenderAtLod2",
+          "field_id": 95,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Width",
+          "field_id": 96,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Height",
+          "field_id": 97,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Length",
+          "field_id": 98,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "IsMissing",
+          "field_id": 100,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Durability",
+          "field_id": 101,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "HeldLeftReadyAnimation",
+          "field_id": 102,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "HeldRightReadyAnimation",
+          "field_id": 103,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "ParticlesTextureCode",
+          "field_id": 105,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "BleedPriority",
+          "field_id": 106,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "CanReceiveBleed",
+          "field_id": 107,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "BleedOverlayTexture",
+          "field_id": 109,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "BleedTopFaceOnly",
+          "field_id": 110,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "BleedGroup",
+          "field_id": 111,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "BlocksTextureBleed",
+          "field_id": 112,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "TextureCodesCount",
+        "TextureCodesLength",
+        "CompositeTexturesCount",
+        "CompositeTexturesLength",
+        "InventoryTextureCodesCount",
+        "InventoryTextureCodesLength",
+        "InventoryCompositeTexturesCount",
+        "InventoryCompositeTexturesLength",
+        "TagsCount",
+        "TagsLength",
+        "BehaviorsCount",
+        "BehaviorsLength",
+        "LightHsvCount",
+        "LightHsvLength",
+        "CreativeInventoryTabsCount",
+        "CreativeInventoryTabsLength",
+        "SideOpaqueFlagsCount",
+        "SideOpaqueFlagsLength",
+        "SideSolidFlagsCount",
+        "SideSolidFlagsLength",
+        "CollisionBoxesCount",
+        "CollisionBoxesLength",
+        "SelectionBoxesCount",
+        "SelectionBoxesLength",
+        "ParticleCollisionBoxesCount",
+        "ParticleCollisionBoxesLength",
+        "DropsCount",
+        "DropsLength",
+        "SideAoCount",
+        "SideAoLength",
+        "TransitionablePropsCount",
+        "TransitionablePropsLength",
+        "CropPropBehaviorsCount",
+        "CropPropBehaviorsLength",
+        "MiningmaterialCount",
+        "MiningmaterialLength",
+        "MiningmaterialspeedCount",
+        "MiningmaterialspeedLength",
+        "VariantCount",
+        "VariantLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_VariantPart",
+      "name": "VariantPart",
+      "fields": [
+        {
+          "name": "Code",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Value",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_CombustibleProperties",
+      "name": "CombustibleProperties",
+      "fields": [
+        {
+          "name": "BurnTemperature",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "BurnDuration",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "HeatResistance",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MeltingPoint",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MeltingDuration",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SmeltedStack",
+          "field_id": 6,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "SmeltedRatio",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RequiresContainer",
+          "field_id": 8,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MeltingType",
+          "field_id": 9,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MaxTemperature",
+          "field_id": 10,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_NutritionProperties",
+      "name": "NutritionProperties",
+      "fields": [
+        {
+          "name": "FoodCategory",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Satiety",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Health",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "EatenStack",
+          "field_id": 4,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "Intoxication",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Psychedelic",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SaturationLossDelay",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_TransitionableProperties",
+      "name": "TransitionableProperties",
+      "fields": [
+        {
+          "name": "FreshHours",
+          "field_id": 1,
+          "clr_type": "Packet_NatFloat",
+          "proto_type": "NatFloat",
+          "signature_hex": "061280f0"
+        },
+        {
+          "name": "TransitionHours",
+          "field_id": 2,
+          "clr_type": "Packet_NatFloat",
+          "proto_type": "NatFloat",
+          "signature_hex": "061280f0"
+        },
+        {
+          "name": "TransitionedStack",
+          "field_id": 3,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "TransitionRatio",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Type",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_GrindingProperties",
+      "name": "GrindingProperties",
+      "fields": [
+        {
+          "name": "GroundStack",
+          "field_id": 1,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_CrushingProperties",
+      "name": "CrushingProperties",
+      "fields": [
+        {
+          "name": "CrushedStack",
+          "field_id": 1,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "HardnessTier",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Quantity",
+          "field_id": 3,
+          "clr_type": "Packet_NatFloat",
+          "proto_type": "NatFloat",
+          "signature_hex": "061280f0"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_BlockDrop",
+      "name": "BlockDrop",
+      "fields": [
+        {
+          "name": "QuantityAvg",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "QuantityVar",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "QuantityDist",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "DroppedStack",
+          "field_id": 4,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "Tool",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_NatFloat",
+      "name": "NatFloat",
+      "fields": [
+        {
+          "name": "Avg",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Var",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Dist",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_CompositeShape",
+      "name": "CompositeShape",
+      "fields": [
+        {
+          "name": "Base",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Rotatex",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Rotatey",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Rotatez",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Alternates",
+          "field_id": 5,
+          "clr_type": "repeated Packet_CompositeShape",
+          "proto_type": "repeated CompositeShape",
+          "signature_hex": "061d1280f4"
+        },
+        {
+          "name": "Overlays",
+          "field_id": 11,
+          "clr_type": "repeated Packet_CompositeShape",
+          "proto_type": "repeated CompositeShape",
+          "signature_hex": "061d1280f4"
+        },
+        {
+          "name": "VoxelizeShape",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SelectiveElements",
+          "field_id": 7,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        },
+        {
+          "name": "IgnoreElements",
+          "field_id": 17,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        },
+        {
+          "name": "QuantityElements",
+          "field_id": 8,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "QuantityElementsSet",
+          "field_id": 9,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Format",
+          "field_id": 10,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Offsetx",
+          "field_id": 12,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Offsety",
+          "field_id": 13,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Offsetz",
+          "field_id": 14,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "InsertBakedTextures",
+          "field_id": 15,
+          "clr_type": "bool",
+          "proto_type": "bool",
+          "signature_hex": "0602"
+        },
+        {
+          "name": "ScaleAdjust",
+          "field_id": 16,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "AlternatesCount",
+        "AlternatesLength",
+        "OverlaysCount",
+        "OverlaysLength",
+        "SelectiveElementsCount",
+        "SelectiveElementsLength",
+        "IgnoreElementsCount",
+        "IgnoreElementsLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_CompositeTexture",
+      "name": "CompositeTexture",
+      "fields": [
+        {
+          "name": "Base",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Overlays",
+          "field_id": 2,
+          "clr_type": "repeated Packet_BlendedOverlayTexture",
+          "proto_type": "repeated BlendedOverlayTexture",
+          "signature_hex": "061d1280fc"
+        },
+        {
+          "name": "Alternates",
+          "field_id": 3,
+          "clr_type": "repeated Packet_CompositeTexture",
+          "proto_type": "repeated CompositeTexture",
+          "signature_hex": "061d1280f8"
+        },
+        {
+          "name": "Rotation",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Alpha",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Tiles",
+          "field_id": 6,
+          "clr_type": "repeated Packet_CompositeTexture",
+          "proto_type": "repeated CompositeTexture",
+          "signature_hex": "061d1280f8"
+        },
+        {
+          "name": "TilesWidth",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "OverlaysCount",
+        "OverlaysLength",
+        "AlternatesCount",
+        "AlternatesLength",
+        "TilesCount",
+        "TilesLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_BlendedOverlayTexture",
+      "name": "BlendedOverlayTexture",
+      "fields": [
+        {
+          "name": "Base",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Mode",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ItemType",
+      "name": "ItemType",
+      "fields": [
+        {
+          "name": "ItemId",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MaxStackSize",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Code",
+          "field_id": 3,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Tags",
+          "field_id": 48,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "Behaviors",
+          "field_id": 39,
+          "clr_type": "repeated Packet_Behavior",
+          "proto_type": "repeated Behavior",
+          "signature_hex": "061d1280b8"
+        },
+        {
+          "name": "CompositeTextures",
+          "field_id": 4,
+          "clr_type": "repeated Packet_CompositeTexture",
+          "proto_type": "repeated CompositeTexture",
+          "signature_hex": "061d1280f8"
+        },
+        {
+          "name": "Durability",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Miningmaterial",
+          "field_id": 6,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "Miningmaterialspeed",
+          "field_id": 31,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "Damagedby",
+          "field_id": 7,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "CreativeInventoryStacks",
+          "field_id": 8,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "CreativeInventoryTabs",
+          "field_id": 9,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        },
+        {
+          "name": "GuiTransform",
+          "field_id": 10,
+          "clr_type": "Packet_ModelTransform",
+          "proto_type": "ModelTransform",
+          "signature_hex": "06128104"
+        },
+        {
+          "name": "FpHandTransform",
+          "field_id": 11,
+          "clr_type": "Packet_ModelTransform",
+          "proto_type": "ModelTransform",
+          "signature_hex": "06128104"
+        },
+        {
+          "name": "TpHandTransform",
+          "field_id": 12,
+          "clr_type": "Packet_ModelTransform",
+          "proto_type": "ModelTransform",
+          "signature_hex": "06128104"
+        },
+        {
+          "name": "TpOffHandTransform",
+          "field_id": 43,
+          "clr_type": "Packet_ModelTransform",
+          "proto_type": "ModelTransform",
+          "signature_hex": "06128104"
+        },
+        {
+          "name": "GroundTransform",
+          "field_id": 22,
+          "clr_type": "Packet_ModelTransform",
+          "proto_type": "ModelTransform",
+          "signature_hex": "06128104"
+        },
+        {
+          "name": "Attributes",
+          "field_id": 13,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "CombustibleProps",
+          "field_id": 14,
+          "clr_type": "Packet_CombustibleProperties",
+          "proto_type": "CombustibleProperties",
+          "signature_hex": "061280d8"
+        },
+        {
+          "name": "NutritionProps",
+          "field_id": 15,
+          "clr_type": "Packet_NutritionProperties",
+          "proto_type": "NutritionProperties",
+          "signature_hex": "061280dc"
+        },
+        {
+          "name": "GrindingProps",
+          "field_id": 32,
+          "clr_type": "Packet_GrindingProperties",
+          "proto_type": "GrindingProperties",
+          "signature_hex": "061280e4"
+        },
+        {
+          "name": "CrushingProps",
+          "field_id": 38,
+          "clr_type": "Packet_CrushingProperties",
+          "proto_type": "CrushingProperties",
+          "signature_hex": "061280e8"
+        },
+        {
+          "name": "TransitionableProps",
+          "field_id": 36,
+          "clr_type": "repeated Packet_TransitionableProperties",
+          "proto_type": "repeated TransitionableProperties",
+          "signature_hex": "061d1280e0"
+        },
+        {
+          "name": "Shape",
+          "field_id": 16,
+          "clr_type": "Packet_CompositeShape",
+          "proto_type": "CompositeShape",
+          "signature_hex": "061280f4"
+        },
+        {
+          "name": "TextureCodes",
+          "field_id": 17,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        },
+        {
+          "name": "ItemClass",
+          "field_id": 18,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Tool",
+          "field_id": 19,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MaterialDensity",
+          "field_id": 20,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "AttackPower",
+          "field_id": 21,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "AttackRange",
+          "field_id": 25,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "LiquidSelectable",
+          "field_id": 23,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MiningTier",
+          "field_id": 24,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "StorageFlags",
+          "field_id": 26,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RenderAlphaTest",
+          "field_id": 27,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "HeldTpHitAnimation",
+          "field_id": 28,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "HeldRightTpIdleAnimation",
+          "field_id": 29,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "HeldLeftTpIdleAnimation",
+          "field_id": 34,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "HeldTpUseAnimation",
+          "field_id": 30,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "MatterState",
+          "field_id": 33,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Variant",
+          "field_id": 35,
+          "clr_type": "repeated Packet_VariantPart",
+          "proto_type": "repeated VariantPart",
+          "signature_hex": "061d1280d4"
+        },
+        {
+          "name": "HeldSounds",
+          "field_id": 37,
+          "clr_type": "Packet_HeldSoundSet",
+          "proto_type": "HeldSoundSet",
+          "signature_hex": "061280c4"
+        },
+        {
+          "name": "Width",
+          "field_id": 40,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Height",
+          "field_id": 41,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Length",
+          "field_id": 42,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "LightHsv",
+          "field_id": 44,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "IsMissing",
+          "field_id": 45,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "HeldLeftReadyAnimation",
+          "field_id": 46,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "HeldRightReadyAnimation",
+          "field_id": 47,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "ParticlesTextureCode",
+          "field_id": 49,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "TagsCount",
+        "TagsLength",
+        "BehaviorsCount",
+        "BehaviorsLength",
+        "CompositeTexturesCount",
+        "CompositeTexturesLength",
+        "MiningmaterialCount",
+        "MiningmaterialLength",
+        "MiningmaterialspeedCount",
+        "MiningmaterialspeedLength",
+        "DamagedbyCount",
+        "DamagedbyLength",
+        "CreativeInventoryTabsCount",
+        "CreativeInventoryTabsLength",
+        "TransitionablePropsCount",
+        "TransitionablePropsLength",
+        "TextureCodesCount",
+        "TextureCodesLength",
+        "VariantCount",
+        "VariantLength",
+        "LightHsvCount",
+        "LightHsvLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ModelTransform",
+      "name": "ModelTransform",
+      "fields": [
+        {
+          "name": "TranslateX",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "TranslateY",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "TranslateZ",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RotateX",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RotateY",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RotateZ",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Rotate",
+          "field_id": 8,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "OriginX",
+          "field_id": 9,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "OriginY",
+          "field_id": 10,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "OriginZ",
+          "field_id": 11,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ScaleX",
+          "field_id": 12,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ScaleY",
+          "field_id": 13,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ScaleZ",
+          "field_id": 14,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_QueuePacket",
+      "name": "QueuePacket",
+      "fields": [
+        {
+          "name": "Position",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_Server",
+      "name": "Server",
+      "fields": [
+        {
+          "name": "Id",
+          "field_id": 90,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Token",
+          "field_id": 77,
+          "clr_type": "Packet_LoginTokenAnswer",
+          "proto_type": "LoginTokenAnswer",
+          "signature_hex": "061280b4"
+        },
+        {
+          "name": "Identification",
+          "field_id": 1,
+          "clr_type": "Packet_ServerIdentification",
+          "proto_type": "ServerIdentification",
+          "signature_hex": "06128128"
+        },
+        {
+          "name": "LevelInitialize",
+          "field_id": 2,
+          "clr_type": "Packet_ServerLevelInitialize",
+          "proto_type": "ServerLevelInitialize",
+          "signature_hex": "0612813c"
+        },
+        {
+          "name": "LevelDataChunk",
+          "field_id": 3,
+          "clr_type": "Packet_ServerLevelProgress",
+          "proto_type": "ServerLevelProgress",
+          "signature_hex": "06128160"
+        },
+        {
+          "name": "LevelFinalize",
+          "field_id": 4,
+          "clr_type": "Packet_ServerLevelFinalize",
+          "proto_type": "ServerLevelFinalize",
+          "signature_hex": "06128164"
+        },
+        {
+          "name": "SetBlock",
+          "field_id": 5,
+          "clr_type": "Packet_ServerSetBlock",
+          "proto_type": "ServerSetBlock",
+          "signature_hex": "06128168"
+        },
+        {
+          "name": "Chatline",
+          "field_id": 7,
+          "clr_type": "Packet_ChatLine",
+          "proto_type": "ChatLine",
+          "signature_hex": "06128178"
+        },
+        {
+          "name": "DisconnectPlayer",
+          "field_id": 8,
+          "clr_type": "Packet_ServerDisconnectPlayer",
+          "proto_type": "ServerDisconnectPlayer",
+          "signature_hex": "0612817c"
+        },
+        {
+          "name": "Chunks",
+          "field_id": 9,
+          "clr_type": "Packet_ServerChunks",
+          "proto_type": "ServerChunks",
+          "signature_hex": "0612819c"
+        },
+        {
+          "name": "UnloadChunk",
+          "field_id": 10,
+          "clr_type": "Packet_UnloadServerChunk",
+          "proto_type": "UnloadServerChunk",
+          "signature_hex": "061281a4"
+        },
+        {
+          "name": "Calendar",
+          "field_id": 11,
+          "clr_type": "Packet_ServerCalendar",
+          "proto_type": "ServerCalendar",
+          "signature_hex": "061281bc"
+        },
+        {
+          "name": "MapChunk",
+          "field_id": 15,
+          "clr_type": "Packet_ServerMapChunk",
+          "proto_type": "ServerMapChunk",
+          "signature_hex": "061281a8"
+        },
+        {
+          "name": "Ping",
+          "field_id": 16,
+          "clr_type": "Packet_ServerPing",
+          "proto_type": "ServerPing",
+          "signature_hex": "061281c4"
+        },
+        {
+          "name": "PlayerPing",
+          "field_id": 17,
+          "clr_type": "Packet_ServerPlayerPing",
+          "proto_type": "ServerPlayerPing",
+          "signature_hex": "061281c8"
+        },
+        {
+          "name": "Sound",
+          "field_id": 18,
+          "clr_type": "Packet_ServerSound",
+          "proto_type": "ServerSound",
+          "signature_hex": "06128180"
+        },
+        {
+          "name": "Assets",
+          "field_id": 19,
+          "clr_type": "Packet_ServerAssets",
+          "proto_type": "ServerAssets",
+          "signature_hex": "06128140"
+        },
+        {
+          "name": "WorldMetaData",
+          "field_id": 21,
+          "clr_type": "Packet_WorldMetaData",
+          "proto_type": "WorldMetaData",
+          "signature_hex": "0612814c"
+        },
+        {
+          "name": "QueryAnswer",
+          "field_id": 28,
+          "clr_type": "Packet_ServerQueryAnswer",
+          "proto_type": "ServerQueryAnswer",
+          "signature_hex": "06128184"
+        },
+        {
+          "name": "Redirect",
+          "field_id": 29,
+          "clr_type": "Packet_ServerRedirect",
+          "proto_type": "ServerRedirect",
+          "signature_hex": "06128188"
+        },
+        {
+          "name": "InventoryContents",
+          "field_id": 30,
+          "clr_type": "Packet_InventoryContents",
+          "proto_type": "InventoryContents",
+          "signature_hex": "061281cc"
+        },
+        {
+          "name": "InventoryUpdate",
+          "field_id": 31,
+          "clr_type": "Packet_InventoryUpdate",
+          "proto_type": "InventoryUpdate",
+          "signature_hex": "061281d8"
+        },
+        {
+          "name": "InventoryDoubleUpdate",
+          "field_id": 32,
+          "clr_type": "Packet_InventoryDoubleUpdate",
+          "proto_type": "InventoryDoubleUpdate",
+          "signature_hex": "061281dc"
+        },
+        {
+          "name": "Entity",
+          "field_id": 34,
+          "clr_type": "Packet_Entity",
+          "proto_type": "Entity",
+          "signature_hex": "061281f8"
+        },
+        {
+          "name": "EntitySpawn",
+          "field_id": 35,
+          "clr_type": "Packet_EntitySpawn",
+          "proto_type": "EntitySpawn",
+          "signature_hex": "061281fc"
+        },
+        {
+          "name": "EntityDespawn",
+          "field_id": 36,
+          "clr_type": "Packet_EntityDespawn",
+          "proto_type": "EntityDespawn",
+          "signature_hex": "06128200"
+        },
+        {
+          "name": "EntityAttributes",
+          "field_id": 38,
+          "clr_type": "Packet_EntityAttributes",
+          "proto_type": "EntityAttributes",
+          "signature_hex": "06128218"
+        },
+        {
+          "name": "EntityAttributeUpdate",
+          "field_id": 39,
+          "clr_type": "Packet_EntityAttributeUpdate",
+          "proto_type": "EntityAttributeUpdate",
+          "signature_hex": "0612821c"
+        },
+        {
+          "name": "EntityPacket",
+          "field_id": 67,
+          "clr_type": "Packet_EntityPacket",
+          "proto_type": "EntityPacket",
+          "signature_hex": "06126c"
+        },
+        {
+          "name": "Entities",
+          "field_id": 40,
+          "clr_type": "Packet_Entities",
+          "proto_type": "Entities",
+          "signature_hex": "061281e0"
+        },
+        {
+          "name": "PlayerData",
+          "field_id": 41,
+          "clr_type": "Packet_PlayerData",
+          "proto_type": "PlayerData",
+          "signature_hex": "06128228"
+        },
+        {
+          "name": "MapRegion",
+          "field_id": 42,
+          "clr_type": "Packet_MapRegion",
+          "proto_type": "MapRegion",
+          "signature_hex": "061281ac"
+        },
+        {
+          "name": "BlockEntityMessage",
+          "field_id": 44,
+          "clr_type": "Packet_BlockEntityMessage",
+          "proto_type": "BlockEntityMessage",
+          "signature_hex": "06128194"
+        },
+        {
+          "name": "PlayerDeath",
+          "field_id": 45,
+          "clr_type": "Packet_PlayerDeath",
+          "proto_type": "PlayerDeath",
+          "signature_hex": "06128224"
+        },
+        {
+          "name": "ModeChange",
+          "field_id": 46,
+          "clr_type": "Packet_PlayerMode",
+          "proto_type": "PlayerMode",
+          "signature_hex": "061280c8"
+        },
+        {
+          "name": "SetBlocks",
+          "field_id": 47,
+          "clr_type": "Packet_ServerSetBlocks",
+          "proto_type": "ServerSetBlocks",
+          "signature_hex": "061281e8"
+        },
+        {
+          "name": "BlockEntities",
+          "field_id": 48,
+          "clr_type": "Packet_BlockEntities",
+          "proto_type": "BlockEntities",
+          "signature_hex": "061281e4"
+        },
+        {
+          "name": "PlayerGroups",
+          "field_id": 49,
+          "clr_type": "Packet_PlayerGroups",
+          "proto_type": "PlayerGroups",
+          "signature_hex": "06128170"
+        },
+        {
+          "name": "PlayerGroup",
+          "field_id": 50,
+          "clr_type": "Packet_PlayerGroup",
+          "proto_type": "PlayerGroup",
+          "signature_hex": "06128174"
+        },
+        {
+          "name": "EntityPosition",
+          "field_id": 51,
+          "clr_type": "Packet_EntityPosition",
+          "proto_type": "EntityPosition",
+          "signature_hex": "06128208"
+        },
+        {
+          "name": "HighlightBlocks",
+          "field_id": 52,
+          "clr_type": "Packet_HighlightBlocks",
+          "proto_type": "HighlightBlocks",
+          "signature_hex": "061281f0"
+        },
+        {
+          "name": "SelectedHotbarSlot",
+          "field_id": 53,
+          "clr_type": "Packet_SelectedHotbarSlot",
+          "proto_type": "SelectedHotbarSlot",
+          "signature_hex": "061280a8"
+        },
+        {
+          "name": "CustomPacket",
+          "field_id": 55,
+          "clr_type": "Packet_CustomPacket",
+          "proto_type": "CustomPacket",
+          "signature_hex": "061264"
+        },
+        {
+          "name": "NetworkChannels",
+          "field_id": 56,
+          "clr_type": "Packet_NetworkChannels",
+          "proto_type": "NetworkChannels",
+          "signature_hex": "06128190"
+        },
+        {
+          "name": "GotoGroup",
+          "field_id": 57,
+          "clr_type": "Packet_GotoGroup",
+          "proto_type": "GotoGroup",
+          "signature_hex": "06128124"
+        },
+        {
+          "name": "ExchangeBlock",
+          "field_id": 58,
+          "clr_type": "Packet_ServerExchangeBlock",
+          "proto_type": "ServerExchangeBlock",
+          "signature_hex": "0612816c"
+        },
+        {
+          "name": "BulkEntityAttributes",
+          "field_id": 59,
+          "clr_type": "Packet_BulkEntityAttributes",
+          "proto_type": "BulkEntityAttributes",
+          "signature_hex": "06128210"
+        },
+        {
+          "name": "SpawnParticles",
+          "field_id": 60,
+          "clr_type": "Packet_SpawnParticles",
+          "proto_type": "SpawnParticles",
+          "signature_hex": "0612818c"
+        },
+        {
+          "name": "BulkEntityDebugAttributes",
+          "field_id": 61,
+          "clr_type": "Packet_BulkEntityDebugAttributes",
+          "proto_type": "BulkEntityDebugAttributes",
+          "signature_hex": "06128214"
+        },
+        {
+          "name": "SetBlocksNoRelight",
+          "field_id": 62,
+          "clr_type": "Packet_ServerSetBlocks",
+          "proto_type": "ServerSetBlocks",
+          "signature_hex": "061281e8"
+        },
+        {
+          "name": "BlockDamage",
+          "field_id": 64,
+          "clr_type": "Packet_BlockDamage",
+          "proto_type": "BlockDamage",
+          "signature_hex": "0612811c"
+        },
+        {
+          "name": "Ambient",
+          "field_id": 65,
+          "clr_type": "Packet_Ambient",
+          "proto_type": "Ambient",
+          "signature_hex": "061280cc"
+        },
+        {
+          "name": "NotifySlot",
+          "field_id": 66,
+          "clr_type": "Packet_NotifySlot",
+          "proto_type": "NotifySlot",
+          "signature_hex": "061281d4"
+        },
+        {
+          "name": "IngameError",
+          "field_id": 68,
+          "clr_type": "Packet_IngameError",
+          "proto_type": "IngameError",
+          "signature_hex": "06128114"
+        },
+        {
+          "name": "IngameDiscovery",
+          "field_id": 69,
+          "clr_type": "Packet_IngameDiscovery",
+          "proto_type": "IngameDiscovery",
+          "signature_hex": "06128118"
+        },
+        {
+          "name": "SetBlocksMinimal",
+          "field_id": 70,
+          "clr_type": "Packet_ServerSetBlocks",
+          "proto_type": "ServerSetBlocks",
+          "signature_hex": "061281e8"
+        },
+        {
+          "name": "SetDecors",
+          "field_id": 71,
+          "clr_type": "Packet_ServerSetDecors",
+          "proto_type": "ServerSetDecors",
+          "signature_hex": "061281ec"
+        },
+        {
+          "name": "RemoveBlockLight",
+          "field_id": 72,
+          "clr_type": "Packet_RemoveBlockLight",
+          "proto_type": "RemoveBlockLight",
+          "signature_hex": "06128110"
+        },
+        {
+          "name": "ServerReady",
+          "field_id": 73,
+          "clr_type": "Packet_ServerReady",
+          "proto_type": "ServerReady",
+          "signature_hex": "06128130"
+        },
+        {
+          "name": "UnloadMapRegion",
+          "field_id": 74,
+          "clr_type": "Packet_UnloadMapRegion",
+          "proto_type": "UnloadMapRegion",
+          "signature_hex": "061281b0"
+        },
+        {
+          "name": "LandClaims",
+          "field_id": 75,
+          "clr_type": "Packet_LandClaims",
+          "proto_type": "LandClaims",
+          "signature_hex": "06128150"
+        },
+        {
+          "name": "Roles",
+          "field_id": 76,
+          "clr_type": "Packet_Roles",
+          "proto_type": "Roles",
+          "signature_hex": "06128158"
+        },
+        {
+          "name": "UdpPacket",
+          "field_id": 78,
+          "clr_type": "Packet_UdpPacket",
+          "proto_type": "UdpPacket",
+          "signature_hex": "06128238"
+        },
+        {
+          "name": "QueuePacket",
+          "field_id": 79,
+          "clr_type": "Packet_QueuePacket",
+          "proto_type": "QueuePacket",
+          "signature_hex": "06128108"
+        },
+        {
+          "name": "Calendarupdate",
+          "field_id": 83,
+          "clr_type": "Packet_ServerCalendarUpdate",
+          "proto_type": "ServerCalendarUpdate",
+          "signature_hex": "061281c0"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_RemoveBlockLight",
+      "name": "RemoveBlockLight",
+      "fields": [
+        {
+          "name": "PosX",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "PosY",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "PosZ",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "LightH",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "LightS",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "LightV",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_IngameError",
+      "name": "IngameError",
+      "fields": [
+        {
+          "name": "Code",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Message",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "LangParams",
+          "field_id": 3,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        }
+      ],
+      "non_wire_fields": [
+        "LangParamsCount",
+        "LangParamsLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_IngameDiscovery",
+      "name": "IngameDiscovery",
+      "fields": [
+        {
+          "name": "Code",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Message",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "LangParams",
+          "field_id": 3,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        }
+      ],
+      "non_wire_fields": [
+        "LangParamsCount",
+        "LangParamsLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_BlockDamage",
+      "name": "BlockDamage",
+      "fields": [
+        {
+          "name": "PosX",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "PosY",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "PosZ",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Facing",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Damage",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_StopMovement",
+      "name": "StopMovement",
+      "fields": [],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_GotoGroup",
+      "name": "GotoGroup",
+      "fields": [
+        {
+          "name": "GroupId",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerIdentification",
+      "name": "ServerIdentification",
+      "fields": [
+        {
+          "name": "NetworkVersion",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "GameVersion",
+          "field_id": 17,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "ServerName",
+          "field_id": 3,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "MapSizeX",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MapSizeY",
+          "field_id": 8,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MapSizeZ",
+          "field_id": 9,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RegionMapSizeX",
+          "field_id": 21,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RegionMapSizeY",
+          "field_id": 22,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RegionMapSizeZ",
+          "field_id": 23,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "DisableShadows",
+          "field_id": 11,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "PlayerAreaSize",
+          "field_id": 12,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Seed",
+          "field_id": 13,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "PlayStyle",
+          "field_id": 16,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "RequireRemapping",
+          "field_id": 18,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Mods",
+          "field_id": 19,
+          "clr_type": "repeated Packet_ModId",
+          "proto_type": "repeated ModId",
+          "signature_hex": "061d12812c"
+        },
+        {
+          "name": "WorldConfiguration",
+          "field_id": 20,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "SavegameIdentifier",
+          "field_id": 24,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "PlayListCode",
+          "field_id": 25,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "ServerModIdBlackList",
+          "field_id": 26,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        },
+        {
+          "name": "ServerModIdWhiteList",
+          "field_id": 27,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        }
+      ],
+      "non_wire_fields": [
+        "ModsCount",
+        "ModsLength",
+        "ServerModIdBlackListCount",
+        "ServerModIdBlackListLength",
+        "ServerModIdWhiteListCount",
+        "ServerModIdWhiteListLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ModId",
+      "name": "ModId",
+      "fields": [
+        {
+          "name": "Modid",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Name",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Version",
+          "field_id": 3,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Networkversion",
+          "field_id": 4,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "RequiredOnClient",
+          "field_id": 5,
+          "clr_type": "bool",
+          "proto_type": "bool",
+          "signature_hex": "0602"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerReady",
+      "name": "ServerReady",
+      "fields": [],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_StringList",
+      "name": "StringList",
+      "fields": [
+        {
+          "name": "Items",
+          "field_id": 1,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        }
+      ],
+      "non_wire_fields": [
+        "ItemsCount",
+        "ItemsLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_IntString",
+      "name": "IntString",
+      "fields": [
+        {
+          "name": "Key_",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Value_",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerLevelInitialize",
+      "name": "ServerLevelInitialize",
+      "fields": [
+        {
+          "name": "ServerChunkSize",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ServerMapChunkSize",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ServerMapRegionSize",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MaxViewDistance",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerAssets",
+      "name": "ServerAssets",
+      "fields": [
+        {
+          "name": "Blocks",
+          "field_id": 1,
+          "clr_type": "repeated Packet_BlockType",
+          "proto_type": "repeated BlockType",
+          "signature_hex": "061d1280d0"
+        },
+        {
+          "name": "Items",
+          "field_id": 2,
+          "clr_type": "repeated Packet_ItemType",
+          "proto_type": "repeated ItemType",
+          "signature_hex": "061d128100"
+        },
+        {
+          "name": "Entities",
+          "field_id": 3,
+          "clr_type": "repeated Packet_EntityType",
+          "proto_type": "repeated EntityType",
+          "signature_hex": "061d128234"
+        },
+        {
+          "name": "Recipes",
+          "field_id": 4,
+          "clr_type": "repeated Packet_Recipes",
+          "proto_type": "repeated Recipes",
+          "signature_hex": "061d128144"
+        },
+        {
+          "name": "TagRegistries",
+          "field_id": 5,
+          "clr_type": "repeated Packet_TagRegistry",
+          "proto_type": "repeated TagRegistry",
+          "signature_hex": "061d128148"
+        }
+      ],
+      "non_wire_fields": [
+        "BlocksCount",
+        "BlocksLength",
+        "ItemsCount",
+        "ItemsLength",
+        "EntitiesCount",
+        "EntitiesLength",
+        "RecipesCount",
+        "RecipesLength",
+        "TagRegistriesCount",
+        "TagRegistriesLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_Recipes",
+      "name": "Recipes",
+      "fields": [
+        {
+          "name": "Code",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Quantity",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Data",
+          "field_id": 3,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_TagRegistry",
+      "name": "TagRegistry",
+      "fields": [
+        {
+          "name": "RegistryName",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "TagNames",
+          "field_id": 2,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        }
+      ],
+      "non_wire_fields": [
+        "TagNamesCount",
+        "TagNamesLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_WorldMetaData",
+      "name": "WorldMetaData",
+      "fields": [
+        {
+          "name": "SunBrightness",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "BlockLightlevels",
+          "field_id": 2,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "SunLightlevels",
+          "field_id": 3,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "WorldConfiguration",
+          "field_id": 4,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "SeaLevel",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "BlockLightlevelsCount",
+        "BlockLightlevelsLength",
+        "SunLightlevelsCount",
+        "SunLightlevelsLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_LandClaims",
+      "name": "LandClaims",
+      "fields": [
+        {
+          "name": "Allclaims",
+          "field_id": 1,
+          "clr_type": "repeated Packet_LandClaim",
+          "proto_type": "repeated LandClaim",
+          "signature_hex": "061d128154"
+        },
+        {
+          "name": "Addclaims",
+          "field_id": 2,
+          "clr_type": "repeated Packet_LandClaim",
+          "proto_type": "repeated LandClaim",
+          "signature_hex": "061d128154"
+        }
+      ],
+      "non_wire_fields": [
+        "AllclaimsCount",
+        "AllclaimsLength",
+        "AddclaimsCount",
+        "AddclaimsLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_LandClaim",
+      "name": "LandClaim",
+      "fields": [
+        {
+          "name": "Data",
+          "field_id": 1,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_Roles",
+      "name": "Roles",
+      "fields": [
+        {
+          "name": "Roles",
+          "field_id": 1,
+          "clr_type": "repeated Packet_Role",
+          "proto_type": "repeated Role",
+          "signature_hex": "061d12815c"
+        }
+      ],
+      "non_wire_fields": [
+        "RolesCount",
+        "RolesLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_Role",
+      "name": "Role",
+      "fields": [
+        {
+          "name": "Code",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "PrivilegeLevel",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerLevelProgress",
+      "name": "ServerLevelProgress",
+      "fields": [
+        {
+          "name": "PercentComplete",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Status",
+          "field_id": 3,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "PercentCompleteSubitem",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerLevelFinalize",
+      "name": "ServerLevelFinalize",
+      "fields": [],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerSetBlock",
+      "name": "ServerSetBlock",
+      "fields": [
+        {
+          "name": "X",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Y",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Z",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "BlockType",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerExchangeBlock",
+      "name": "ServerExchangeBlock",
+      "fields": [
+        {
+          "name": "X",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Y",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Z",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "BlockType",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_PlayerGroups",
+      "name": "PlayerGroups",
+      "fields": [
+        {
+          "name": "Groups",
+          "field_id": 1,
+          "clr_type": "repeated Packet_PlayerGroup",
+          "proto_type": "repeated PlayerGroup",
+          "signature_hex": "061d128174"
+        }
+      ],
+      "non_wire_fields": [
+        "GroupsCount",
+        "GroupsLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_PlayerGroup",
+      "name": "PlayerGroup",
+      "fields": [
+        {
+          "name": "Uid",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Owneruid",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Name",
+          "field_id": 3,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Chathistory",
+          "field_id": 4,
+          "clr_type": "repeated Packet_ChatLine",
+          "proto_type": "repeated ChatLine",
+          "signature_hex": "061d128178"
+        },
+        {
+          "name": "Createdbyprivatemessage",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Membership",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "ChathistoryCount",
+        "ChathistoryLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ChatLine",
+      "name": "ChatLine",
+      "fields": [
+        {
+          "name": "Message",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Groupid",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ChatType",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Data",
+          "field_id": 4,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerDisconnectPlayer",
+      "name": "ServerDisconnectPlayer",
+      "fields": [
+        {
+          "name": "DisconnectReason",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerSound",
+      "name": "ServerSound",
+      "fields": [
+        {
+          "name": "Name",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "X",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Y",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Z",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Pitch",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Range",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Volume",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SoundType",
+          "field_id": 8,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerQueryAnswer",
+      "name": "ServerQueryAnswer",
+      "fields": [
+        {
+          "name": "Name",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "MOTD",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "PlayerCount",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MaxPlayers",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "GameMode",
+          "field_id": 5,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Password",
+          "field_id": 6,
+          "clr_type": "bool",
+          "proto_type": "bool",
+          "signature_hex": "0602"
+        },
+        {
+          "name": "ServerVersion",
+          "field_id": 7,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerRedirect",
+      "name": "ServerRedirect",
+      "fields": [
+        {
+          "name": "Name",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Host",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_SpawnParticles",
+      "name": "SpawnParticles",
+      "fields": [
+        {
+          "name": "ParticlePropertyProviderClassName",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Data",
+          "field_id": 2,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_NetworkChannels",
+      "name": "NetworkChannels",
+      "fields": [
+        {
+          "name": "ChannelIds",
+          "field_id": 1,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "ChannelNames",
+          "field_id": 2,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        },
+        {
+          "name": "ChannelUdpIds",
+          "field_id": 3,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "ChannelUdpNames",
+          "field_id": 4,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        }
+      ],
+      "non_wire_fields": [
+        "ChannelIdsCount",
+        "ChannelIdsLength",
+        "ChannelNamesCount",
+        "ChannelNamesLength",
+        "ChannelUdpIdsCount",
+        "ChannelUdpIdsLength",
+        "ChannelUdpNamesCount",
+        "ChannelUdpNamesLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_BlockEntityMessage",
+      "name": "BlockEntityMessage",
+      "fields": [
+        {
+          "name": "X",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Y",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Z",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "PacketId",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Data",
+          "field_id": 5,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerEntityDrawBlock",
+      "name": "ServerEntityDrawBlock",
+      "fields": [
+        {
+          "name": "BlockType",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerChunks",
+      "name": "ServerChunks",
+      "fields": [
+        {
+          "name": "Chunks",
+          "field_id": 1,
+          "clr_type": "repeated Packet_ServerChunk",
+          "proto_type": "repeated ServerChunk",
+          "signature_hex": "061d1281a0"
+        }
+      ],
+      "non_wire_fields": [
+        "ChunksCount",
+        "ChunksLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerChunk",
+      "name": "ServerChunk",
+      "fields": [
+        {
+          "name": "Blocks",
+          "field_id": 1,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "Light",
+          "field_id": 2,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "LightSat",
+          "field_id": 3,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "Liquids",
+          "field_id": 15,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "LightPositions",
+          "field_id": 9,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "X",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Y",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Z",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Entities",
+          "field_id": 7,
+          "clr_type": "repeated Packet_Entity",
+          "proto_type": "repeated Entity",
+          "signature_hex": "061d1281f8"
+        },
+        {
+          "name": "BlockEntities",
+          "field_id": 8,
+          "clr_type": "repeated Packet_BlockEntity",
+          "proto_type": "repeated BlockEntity",
+          "signature_hex": "061d1281f4"
+        },
+        {
+          "name": "Moddata",
+          "field_id": 10,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "Empty",
+          "field_id": 11,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "DecorsPos",
+          "field_id": 12,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "DecorsIds",
+          "field_id": 13,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "Compver",
+          "field_id": 14,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "LightPositionsCount",
+        "LightPositionsLength",
+        "EntitiesCount",
+        "EntitiesLength",
+        "BlockEntitiesCount",
+        "BlockEntitiesLength",
+        "DecorsPosCount",
+        "DecorsPosLength",
+        "DecorsIdsCount",
+        "DecorsIdsLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_UnloadServerChunk",
+      "name": "UnloadServerChunk",
+      "fields": [
+        {
+          "name": "X",
+          "field_id": 1,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "Y",
+          "field_id": 2,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "Z",
+          "field_id": 3,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        }
+      ],
+      "non_wire_fields": [
+        "XCount",
+        "XLength",
+        "YCount",
+        "YLength",
+        "ZCount",
+        "ZLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerMapChunk",
+      "name": "ServerMapChunk",
+      "fields": [
+        {
+          "name": "ChunkX",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ChunkZ",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Ymax",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RainHeightMap",
+          "field_id": 5,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "TerrainHeightMap",
+          "field_id": 7,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "Structures",
+          "field_id": 6,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "Moddata",
+          "field_id": 8,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_MapRegion",
+      "name": "MapRegion",
+      "fields": [
+        {
+          "name": "RegionX",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RegionZ",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "LandformMap",
+          "field_id": 3,
+          "clr_type": "Packet_IntMap",
+          "proto_type": "IntMap",
+          "signature_hex": "061281b8"
+        },
+        {
+          "name": "ForestMap",
+          "field_id": 4,
+          "clr_type": "Packet_IntMap",
+          "proto_type": "IntMap",
+          "signature_hex": "061281b8"
+        },
+        {
+          "name": "ClimateMap",
+          "field_id": 5,
+          "clr_type": "Packet_IntMap",
+          "proto_type": "IntMap",
+          "signature_hex": "061281b8"
+        },
+        {
+          "name": "GeologicProvinceMap",
+          "field_id": 6,
+          "clr_type": "Packet_IntMap",
+          "proto_type": "IntMap",
+          "signature_hex": "061281b8"
+        },
+        {
+          "name": "GeneratedStructures",
+          "field_id": 7,
+          "clr_type": "repeated Packet_GeneratedStructure",
+          "proto_type": "repeated GeneratedStructure",
+          "signature_hex": "061d1281b4"
+        },
+        {
+          "name": "Moddata",
+          "field_id": 8,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "OceanMap",
+          "field_id": 9,
+          "clr_type": "Packet_IntMap",
+          "proto_type": "IntMap",
+          "signature_hex": "061281b8"
+        }
+      ],
+      "non_wire_fields": [
+        "GeneratedStructuresCount",
+        "GeneratedStructuresLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_UnloadMapRegion",
+      "name": "UnloadMapRegion",
+      "fields": [
+        {
+          "name": "RegionX",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RegionZ",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_GeneratedStructure",
+      "name": "GeneratedStructure",
+      "fields": [
+        {
+          "name": "X1",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Y1",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Z1",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "X2",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Y2",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Z2",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Code",
+          "field_id": 7,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Group",
+          "field_id": 8,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_IntMap",
+      "name": "IntMap",
+      "fields": [
+        {
+          "name": "Data",
+          "field_id": 1,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "Size",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "TopLeftPadding",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "BottomRightPadding",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "DataCount",
+        "DataLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerCalendar",
+      "name": "ServerCalendar",
+      "fields": [
+        {
+          "name": "TotalSeconds",
+          "field_id": 1,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "TimeSpeedModifierNames",
+          "field_id": 2,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        },
+        {
+          "name": "TimeSpeedModifierSpeeds",
+          "field_id": 3,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "MoonOrbitDays",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "HoursPerDay",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Running",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "CalendarSpeedMul",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "DaysPerMonth",
+          "field_id": 8,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "TotalSecondsStart",
+          "field_id": 9,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        }
+      ],
+      "non_wire_fields": [
+        "TimeSpeedModifierNamesCount",
+        "TimeSpeedModifierNamesLength",
+        "TimeSpeedModifierSpeedsCount",
+        "TimeSpeedModifierSpeedsLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerCalendarUpdate",
+      "name": "ServerCalendarUpdate",
+      "fields": [
+        {
+          "name": "TotalSeconds",
+          "field_id": 1,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "TotalSecondsStart",
+          "field_id": 2,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerPing",
+      "name": "ServerPing",
+      "fields": [],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerPlayerPing",
+      "name": "ServerPlayerPing",
+      "fields": [
+        {
+          "name": "ClientIds",
+          "field_id": 1,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "Pings",
+          "field_id": 2,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        }
+      ],
+      "non_wire_fields": [
+        "ClientIdsCount",
+        "ClientIdsLength",
+        "PingsCount",
+        "PingsLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_InventoryContents",
+      "name": "InventoryContents",
+      "fields": [
+        {
+          "name": "ClientId",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "InventoryClass",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "InventoryId",
+          "field_id": 3,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Itemstacks",
+          "field_id": 4,
+          "clr_type": "repeated Packet_ItemStack",
+          "proto_type": "repeated ItemStack",
+          "signature_hex": "061d1281d0"
+        }
+      ],
+      "non_wire_fields": [
+        "ItemstacksCount",
+        "ItemstacksLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ItemStack",
+      "name": "ItemStack",
+      "fields": [
+        {
+          "name": "ItemClass",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ItemId",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "StackSize",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Attributes",
+          "field_id": 4,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_NotifySlot",
+      "name": "NotifySlot",
+      "fields": [
+        {
+          "name": "InventoryId",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "SlotId",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_InventoryUpdate",
+      "name": "InventoryUpdate",
+      "fields": [
+        {
+          "name": "ClientId",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "InventoryId",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "SlotId",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ItemStack",
+          "field_id": 4,
+          "clr_type": "Packet_ItemStack",
+          "proto_type": "ItemStack",
+          "signature_hex": "061281d0"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_InventoryDoubleUpdate",
+      "name": "InventoryDoubleUpdate",
+      "fields": [
+        {
+          "name": "ClientId",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "InventoryId1",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "InventoryId2",
+          "field_id": 3,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "SlotId1",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SlotId2",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ItemStack1",
+          "field_id": 6,
+          "clr_type": "Packet_ItemStack",
+          "proto_type": "ItemStack",
+          "signature_hex": "061281d0"
+        },
+        {
+          "name": "ItemStack2",
+          "field_id": 7,
+          "clr_type": "Packet_ItemStack",
+          "proto_type": "ItemStack",
+          "signature_hex": "061281d0"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_Entities",
+      "name": "Entities",
+      "fields": [
+        {
+          "name": "Entities",
+          "field_id": 1,
+          "clr_type": "repeated Packet_Entity",
+          "proto_type": "repeated Entity",
+          "signature_hex": "061d1281f8"
+        }
+      ],
+      "non_wire_fields": [
+        "EntitiesCount",
+        "EntitiesLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_BlockEntities",
+      "name": "BlockEntities",
+      "fields": [
+        {
+          "name": "BlockEntitites",
+          "field_id": 1,
+          "clr_type": "repeated Packet_BlockEntity",
+          "proto_type": "repeated BlockEntity",
+          "signature_hex": "061d1281f4"
+        }
+      ],
+      "non_wire_fields": [
+        "BlockEntititesCount",
+        "BlockEntititesLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerSetBlocks",
+      "name": "ServerSetBlocks",
+      "fields": [
+        {
+          "name": "SetBlocks",
+          "field_id": 1,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ServerSetDecors",
+      "name": "ServerSetDecors",
+      "fields": [
+        {
+          "name": "SetDecors",
+          "field_id": 1,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_HighlightBlocks",
+      "name": "HighlightBlocks",
+      "fields": [
+        {
+          "name": "Mode",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Shape",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Blocks",
+          "field_id": 3,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "Colors",
+          "field_id": 4,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "Slotid",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Scale",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "ColorsCount",
+        "ColorsLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_BlockEntity",
+      "name": "BlockEntity",
+      "fields": [
+        {
+          "name": "Classname",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "PosX",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "PosY",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "PosZ",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Data",
+          "field_id": 5,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_Entity",
+      "name": "Entity",
+      "fields": [
+        {
+          "name": "EntityType",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "EntityId",
+          "field_id": 2,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "SimulationRange",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Data",
+          "field_id": 4,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_EntitySpawn",
+      "name": "EntitySpawn",
+      "fields": [
+        {
+          "name": "Entity",
+          "field_id": 1,
+          "clr_type": "repeated Packet_Entity",
+          "proto_type": "repeated Entity",
+          "signature_hex": "061d1281f8"
+        }
+      ],
+      "non_wire_fields": [
+        "EntityCount",
+        "EntityLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_EntityDespawn",
+      "name": "EntityDespawn",
+      "fields": [
+        {
+          "name": "EntityId",
+          "field_id": 1,
+          "clr_type": "repeated int64",
+          "proto_type": "repeated int64",
+          "signature_hex": "061d0a"
+        },
+        {
+          "name": "DespawnReason",
+          "field_id": 2,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "DeathDamageSource",
+          "field_id": 3,
+          "clr_type": "repeated int32",
+          "proto_type": "repeated int32",
+          "signature_hex": "061d08"
+        },
+        {
+          "name": "ByEntityId",
+          "field_id": 4,
+          "clr_type": "repeated int64",
+          "proto_type": "repeated int64",
+          "signature_hex": "061d0a"
+        }
+      ],
+      "non_wire_fields": [
+        "EntityIdCount",
+        "EntityIdLength",
+        "DespawnReasonCount",
+        "DespawnReasonLength",
+        "DeathDamageSourceCount",
+        "DeathDamageSourceLength",
+        "ByEntityIdCount",
+        "ByEntityIdLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_EntityBoundingBox",
+      "name": "EntityBoundingBox",
+      "fields": [
+        {
+          "name": "SizeX",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SizeY",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SizeZ",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_EntityPosition",
+      "name": "EntityPosition",
+      "fields": [
+        {
+          "name": "EntityId",
+          "field_id": 1,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "X",
+          "field_id": 2,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "Y",
+          "field_id": 3,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "Z",
+          "field_id": 4,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "Yaw",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Pitch",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Roll",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "HeadYaw",
+          "field_id": 8,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "HeadPitch",
+          "field_id": 9,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "BodyYaw",
+          "field_id": 10,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Controls",
+          "field_id": 11,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Tick",
+          "field_id": 12,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "PositionVersion",
+          "field_id": 13,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MotionX",
+          "field_id": 14,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "MotionY",
+          "field_id": 15,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "MotionZ",
+          "field_id": 16,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "Teleport",
+          "field_id": 17,
+          "clr_type": "bool",
+          "proto_type": "bool",
+          "signature_hex": "0602"
+        },
+        {
+          "name": "Tags",
+          "field_id": 18,
+          "clr_type": "Packet_TagSetFast",
+          "proto_type": "TagSetFast",
+          "signature_hex": "06128230"
+        },
+        {
+          "name": "MountControls",
+          "field_id": 20,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_BulkEntityPosition",
+      "name": "BulkEntityPosition",
+      "fields": [
+        {
+          "name": "EntityPositions",
+          "field_id": 1,
+          "clr_type": "repeated Packet_EntityPosition",
+          "proto_type": "repeated EntityPosition",
+          "signature_hex": "061d128208"
+        }
+      ],
+      "non_wire_fields": [
+        "EntityPositionsCount",
+        "EntityPositionsLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_BulkEntityAttributes",
+      "name": "BulkEntityAttributes",
+      "fields": [
+        {
+          "name": "FullUpdates",
+          "field_id": 1,
+          "clr_type": "repeated Packet_EntityAttributes",
+          "proto_type": "repeated EntityAttributes",
+          "signature_hex": "061d128218"
+        },
+        {
+          "name": "PartialUpdates",
+          "field_id": 2,
+          "clr_type": "repeated Packet_EntityAttributeUpdate",
+          "proto_type": "repeated EntityAttributeUpdate",
+          "signature_hex": "061d12821c"
+        }
+      ],
+      "non_wire_fields": [
+        "FullUpdatesCount",
+        "FullUpdatesLength",
+        "PartialUpdatesCount",
+        "PartialUpdatesLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_BulkEntityDebugAttributes",
+      "name": "BulkEntityDebugAttributes",
+      "fields": [
+        {
+          "name": "FullUpdates",
+          "field_id": 1,
+          "clr_type": "repeated Packet_EntityAttributes",
+          "proto_type": "repeated EntityAttributes",
+          "signature_hex": "061d128218"
+        }
+      ],
+      "non_wire_fields": [
+        "FullUpdatesCount",
+        "FullUpdatesLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_EntityAttributes",
+      "name": "EntityAttributes",
+      "fields": [
+        {
+          "name": "EntityId",
+          "field_id": 1,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "Data",
+          "field_id": 2,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_EntityAttributeUpdate",
+      "name": "EntityAttributeUpdate",
+      "fields": [
+        {
+          "name": "EntityId",
+          "field_id": 1,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "Attributes",
+          "field_id": 2,
+          "clr_type": "repeated Packet_PartialAttribute",
+          "proto_type": "repeated PartialAttribute",
+          "signature_hex": "061d128220"
+        }
+      ],
+      "non_wire_fields": [
+        "AttributesCount",
+        "AttributesLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_PartialAttribute",
+      "name": "PartialAttribute",
+      "fields": [
+        {
+          "name": "Path",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Data",
+          "field_id": 2,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_PlayerDeath",
+      "name": "PlayerDeath",
+      "fields": [
+        {
+          "name": "ClientId",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "LivesLeft",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_PlayerData",
+      "name": "PlayerData",
+      "fields": [
+        {
+          "name": "ClientId",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "EntityId",
+          "field_id": 2,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "GameMode",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "MoveSpeed",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "FreeMove",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "NoClip",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "InventoryContents",
+          "field_id": 7,
+          "clr_type": "repeated Packet_InventoryContents",
+          "proto_type": "repeated InventoryContents",
+          "signature_hex": "061d1281cc"
+        },
+        {
+          "name": "PlayerUID",
+          "field_id": 8,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "PickingRange",
+          "field_id": 9,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "FreeMovePlaneLock",
+          "field_id": 10,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "AreaSelectionMode",
+          "field_id": 11,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Privileges",
+          "field_id": 12,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        },
+        {
+          "name": "PlayerName",
+          "field_id": 13,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Entitlements",
+          "field_id": 14,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "HotbarSlotId",
+          "field_id": 15,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Deaths",
+          "field_id": 16,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Spawnx",
+          "field_id": 17,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Spawny",
+          "field_id": 18,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Spawnz",
+          "field_id": 19,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RoleCode",
+          "field_id": 20,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "InventoryContentsCount",
+        "InventoryContentsLength",
+        "PrivilegesCount",
+        "PrivilegesLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_Cube",
+      "name": "Cube",
+      "fields": [
+        {
+          "name": "Minx",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Miny",
+          "field_id": 2,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Minz",
+          "field_id": 3,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Maxx",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Maxy",
+          "field_id": 5,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Maxz",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_TagSetFast",
+      "name": "TagSetFast",
+      "fields": [
+        {
+          "name": "Part1",
+          "field_id": 1,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "Part2",
+          "field_id": 2,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "Part3",
+          "field_id": 3,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        },
+        {
+          "name": "Part4",
+          "field_id": 4,
+          "clr_type": "int64",
+          "proto_type": "int64",
+          "signature_hex": "060a"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_EntityType",
+      "name": "EntityType",
+      "fields": [
+        {
+          "name": "Code",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Class",
+          "field_id": 2,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Tags",
+          "field_id": 37,
+          "clr_type": "Packet_TagSetFast",
+          "proto_type": "TagSetFast",
+          "signature_hex": "06128230"
+        },
+        {
+          "name": "Renderer",
+          "field_id": 3,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "Habitat",
+          "field_id": 4,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Drops",
+          "field_id": 25,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "Shape",
+          "field_id": 11,
+          "clr_type": "Packet_CompositeShape",
+          "proto_type": "CompositeShape",
+          "signature_hex": "061280f4"
+        },
+        {
+          "name": "Behaviors",
+          "field_id": 5,
+          "clr_type": "repeated Packet_Behavior",
+          "proto_type": "repeated Behavior",
+          "signature_hex": "061d1280b8"
+        },
+        {
+          "name": "CollisionBoxLength",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "CollisionBoxHeight",
+          "field_id": 7,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "DeadCollisionBoxLength",
+          "field_id": 26,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "DeadCollisionBoxHeight",
+          "field_id": 27,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SelectionBoxLength",
+          "field_id": 32,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SelectionBoxHeight",
+          "field_id": 33,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "DeadSelectionBoxLength",
+          "field_id": 34,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "DeadSelectionBoxHeight",
+          "field_id": 35,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Attributes",
+          "field_id": 8,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        },
+        {
+          "name": "SoundKeys",
+          "field_id": 9,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        },
+        {
+          "name": "SoundAttributes",
+          "field_id": 10,
+          "clr_type": "repeated Packet_SoundAttributes",
+          "proto_type": "repeated SoundAttributes",
+          "signature_hex": "061d1280bc"
+        },
+        {
+          "name": "IdleSoundChance",
+          "field_id": 14,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "TextureCodes",
+          "field_id": 12,
+          "clr_type": "repeated string",
+          "proto_type": "repeated string",
+          "signature_hex": "061d0e"
+        },
+        {
+          "name": "CompositeTextures",
+          "field_id": 13,
+          "clr_type": "repeated Packet_CompositeTexture",
+          "proto_type": "repeated CompositeTexture",
+          "signature_hex": "061d1280f8"
+        },
+        {
+          "name": "Size",
+          "field_id": 15,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "EyeHeight",
+          "field_id": 16,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "SwimmingEyeHeight",
+          "field_id": 36,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Weight",
+          "field_id": 29,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "CanClimb",
+          "field_id": 17,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "AnimationMetaData",
+          "field_id": 18,
+          "clr_type": "bytes",
+          "proto_type": "bytes",
+          "signature_hex": "061d05"
+        },
+        {
+          "name": "KnockbackResistance",
+          "field_id": 19,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "GlowLevel",
+          "field_id": 20,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "CanClimbAnywhere",
+          "field_id": 21,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "ClimbTouchDistance",
+          "field_id": 22,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "RotateModelOnClimb",
+          "field_id": 23,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "FallDamage",
+          "field_id": 24,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "FallDamageMultiplier",
+          "field_id": 39,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Variant",
+          "field_id": 28,
+          "clr_type": "repeated Packet_VariantPart",
+          "proto_type": "repeated VariantPart",
+          "signature_hex": "061d1280d4"
+        },
+        {
+          "name": "SizeGrowthFactor",
+          "field_id": 30,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "PitchStep",
+          "field_id": 31,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "Color",
+          "field_id": 38,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "BehaviorsCount",
+        "BehaviorsLength",
+        "SoundKeysCount",
+        "SoundKeysLength",
+        "SoundAttributesCount",
+        "SoundAttributesLength",
+        "TextureCodesCount",
+        "TextureCodesLength",
+        "CompositeTexturesCount",
+        "CompositeTexturesLength",
+        "VariantCount",
+        "VariantLength",
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_UdpPacket",
+      "name": "UdpPacket",
+      "fields": [
+        {
+          "name": "Id",
+          "field_id": 1,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        },
+        {
+          "name": "EntityPosition",
+          "field_id": 2,
+          "clr_type": "Packet_EntityPosition",
+          "proto_type": "EntityPosition",
+          "signature_hex": "06128208"
+        },
+        {
+          "name": "BulkPositions",
+          "field_id": 3,
+          "clr_type": "Packet_BulkEntityPosition",
+          "proto_type": "BulkEntityPosition",
+          "signature_hex": "0612820c"
+        },
+        {
+          "name": "ChannelPacket",
+          "field_id": 4,
+          "clr_type": "Packet_CustomPacket",
+          "proto_type": "CustomPacket",
+          "signature_hex": "061264"
+        },
+        {
+          "name": "ConnectionPacket",
+          "field_id": 5,
+          "clr_type": "Packet_ConnectionPacket",
+          "proto_type": "ConnectionPacket",
+          "signature_hex": "0612823c"
+        },
+        {
+          "name": "Length",
+          "field_id": 6,
+          "clr_type": "int32",
+          "proto_type": "int32",
+          "signature_hex": "0608"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    },
+    {
+      "clr_name": "Packet_ConnectionPacket",
+      "name": "ConnectionPacket",
+      "fields": [
+        {
+          "name": "LoginToken",
+          "field_id": 1,
+          "clr_type": "string",
+          "proto_type": "string",
+          "signature_hex": "060e"
+        }
+      ],
+      "non_wire_fields": [
+        "size"
+      ]
+    }
+  ]
+}

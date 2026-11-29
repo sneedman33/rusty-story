@@ -1,0 +1,126 @@
+{
+  "target": {
+    "host": "127.0.0.1",
+    "port": 42499,
+    "name": "ProbeUser",
+    "uid": "probe-uid-0001",
+    "game_version": "1.22.7",
+    "network_version": "1.22.6",
+    "view_distance": 128
+  },
+  "captured_at": "2026-11-07T19:36:26Z",
+  "frame_file": "frames.bin",
+  "frame_file_sha256": "640d5afb7b6e1d246197e0490ad92b93f9b1187eb72a2c89c52e7a49b21f733c",
+  "frames": [
+    {
+      "index": 0,
+      "direction": "server",
+      "name": "LoginTokenAnswer",
+      "offset": 0,
+      "length": 44,
+      "compressed": false,
+      "decompressed_length": 44,
+      "decompressed_sha256": "6b27711fbf83d6fe314c228613d384bf3aeb8cf03268cbcd99c6b25a39b8403c",
+      "dispatch_id": 77,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 77
+        },
+        {
+          "field": 77,
+          "wire": 2,
+          "length": 38
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "direction": "server",
+      "name": null,
+      "offset": 44,
+      "length": 37,
+      "compressed": false,
+      "decompressed_length": 37,
+      "decompressed_sha256": "cb7aa54256016ab78b946cd489ea964101a72c3a7c773ea69f7fb74ba8547adf",
+      "dispatch_id": 51,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 51
+        },
+        {
+          "field": 51,
+          "wire": 2,
+          "length": 31
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "direction": "server",
+      "name": null,
+      "offset": 81,
+      "length": 31,
+      "compressed": false,
+      "decompressed_length": 31,
+      "decompressed_sha256": "78cee1e0c59739d518da79d4e09cf2299e36f014840a1359a10b5f13d1a3059a",
+      "dispatch_id": 5,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 5
+        },
+        {
+          "field": 3,
+          "wire": 2,
+          "length": 26
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "direction": "server",
+      "name": null,
+      "offset": 112,
+      "length": 1474,
+      "compressed": true,
+      "decompressed_length": 1664,
+      "decompressed_sha256": "5614af058e5cc26e89873de7605eee9b1a20ddd03ab43bed3361baa585bea44b",
+      "dispatch_id": 1,
+      "fields": [
+        {
+          "field": 1,
+          "wire": 2,
+          "length": 1661
+        }
+      ]
+    },
+    {
+      "index": 4,
+      "direction": "server",
+      "name": null,
+      "offset": 1586,
+      "length": 6,
+      "compressed": false,
+      "decompressed_length": 6,
+      "decompressed_sha256": "7f50c6c7d281d31142a904e840d73da2b7cd5ad210ac446c9faee095723ba28a",
+      "dispatch_id": 73,
+      "fields": [
+        {
+          "field": 90,
+          "wire": 0,
+          "value": 73
+        },
+        {
+          "field": 73,
+          "wire": 2,
+          "length": 0
+        }
+      ]
+    }
+  ]
+}

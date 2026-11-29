@@ -1,0 +1,3167 @@
+{
+ "chanceMultiplier": 1.0,
+ "variants": [
+  {
+   "code": "lignite",
+   "triesPerChunk": 8,
+   "generator": "disc-followsurface",
+   "withOreMap": true,
+   "handbookPageCode": "ore-lignite",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "limestone",
+      "chert",
+      "conglomerate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-lignite-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseores-lignite-{rock}-free"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 10,
+     "var": 5
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.7,
+     "var": 0.22
+    },
+    "thickness": {
+     "dist": "stronginvexp",
+     "avg": 2,
+     "var": 1.8
+    }
+   },
+   "_file": "coal.json"
+  },
+  {
+   "code": "bituminouscoal",
+   "triesPerChunk": 7,
+   "generator": "disc-followsealevel",
+   "handbookPageCode": "ore-bituminouscoal",
+   "withOreMap": true,
+   "withBlockCallback": true,
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "limestone",
+      "chert",
+      "conglomerate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-bituminouscoal-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseores-bituminouscoal-{rock}-free"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 10,
+     "var": 5
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.5,
+     "var": 0.4
+    },
+    "thickness": {
+     "dist": "stronginvexp",
+     "avg": 2,
+     "var": 1.3
+    }
+   },
+   "_file": "coal.json"
+  },
+  {
+   "code": "anthracite",
+   "triesPerChunk": 6,
+   "generator": "disc-followsealevel",
+   "handbookPageCode": "ore-anthracite",
+   "withOreMap": true,
+   "oreMapScale": 1.5,
+   "oreMapContrast": 1.5,
+   "oreMapSub": 40,
+   "withBlockCallback": true,
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "limestone",
+      "chert",
+      "conglomerate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-anthracite-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseores-anthracite-{rock}-free"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 8,
+     "var": 5
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.4,
+     "var": 0.4
+    },
+    "thickness": {
+     "dist": "stronginvexp",
+     "avg": 1.5,
+     "var": 0.6
+    }
+   },
+   "_file": "coal.json"
+  },
+  {
+   "code": "diamond",
+   "triesPerChunk": 18,
+   "withOreMap": true,
+   "handbookPageCode": "item-gem-diamond-rough",
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "kimberlite",
+      "suevite"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-diamond-{rock}",
+     "name": "potential",
+     "allowedVariantsByInBlock": {
+      "rock-kimberlite": [
+       "low",
+       "medium",
+       "high"
+      ],
+      "rock-suevite": [
+       "low"
+      ]
+     }
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 2,
+     "var": 1
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.5,
+     "var": 0.4
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "gem/diamond.json"
+  },
+  {
+   "code": "emerald",
+   "triesPerChunk": 64,
+   "withOreMap": true,
+   "handbookPageCode": "item-gem-emerald-rough",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "basalt",
+      "peridotite",
+      "shale",
+      "limestone",
+      "phyllite",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-emerald-{rock}",
+     "name": "potential",
+     "allowedVariants": [
+      "low",
+      "medium",
+      "high"
+     ]
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 1,
+     "var": 0.5
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.13,
+     "var": 0.13
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "gem/emerald.json"
+  },
+  {
+   "code": "peridot",
+   "triesPerChunk": 64,
+   "withOreMap": true,
+   "handbookPageCode": "item-gem-peridot-rough",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-peridotite"
+    },
+    "placeblock": {
+     "code": "ore-*-olivine_peridot-peridotite",
+     "name": "potential",
+     "allowedVariants": [
+      "low",
+      "medium",
+      "high"
+     ]
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 1,
+     "var": 0.5
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.13,
+     "var": 0.13
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "gem/peridot.json"
+  },
+  {
+   "code": "bismuthinite",
+   "triesPerChunk": 16,
+   "withOreMap": true,
+   "handbookPageCode": "item-nugget-bismuthinite",
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "granite",
+      "basalt",
+      "peridotite",
+      "phyllite",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-bismuthinite-{rock}",
+     "name": "grade",
+     "allowedVariantsByInBlock": {
+      "rock-andesite": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-granite": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-basalt": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ],
+      "rock-peridotite": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-phyllite": [
+       "poor",
+       "medium"
+      ],
+      "rock-slate": [
+       "poor",
+       "medium"
+      ]
+     }
+    },
+    "radius": {
+     "dist": "triangle",
+     "avg": 4,
+     "var": 3
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.45,
+     "var": 0.4
+    },
+    "gradeDistribution": "RandomPlusDepthBonus",
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "metalore/bismuthinite.json"
+  },
+  {
+   "code": "surfacecassiterite",
+   "generator": "disc-followsurface",
+   "triesPerChunk": 0.007,
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "granite",
+      "basalt",
+      "peridotite",
+      "phyllite",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-poor-cassiterite-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseores-cassiterite-{rock}-free"
+    },
+    "surfaceBlockChance": 0.33,
+    "radius": {
+     "dist": "uniform",
+     "avg": 3,
+     "var": 0.5
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.95,
+     "var": 0.03
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "metalore/cassiterite.json"
+  },
+  {
+   "code": "cassiterite",
+   "triesPerChunk": 7,
+   "withOreMap": true,
+   "handbookPageCode": "item-nugget-cassiterite",
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "granite",
+      "basalt",
+      "peridotite",
+      "phyllite",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-cassiterite-{rock}",
+     "name": "grade",
+     "allowedVariantsByInBlock": {
+      "rock-andesite": [
+       "poor",
+       "medium"
+      ],
+      "rock-granite": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ],
+      "rock-basalt": [
+       "poor",
+       "medium"
+      ],
+      "rock-peridotite": [
+       "poor",
+       "medium"
+      ],
+      "rock-phyllite": [
+       "poor",
+       "medium"
+      ],
+      "rock-slate": [
+       "poor",
+       "medium"
+      ]
+     }
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 5,
+     "var": 3
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.575,
+     "var": 0.175
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "metalore/cassiterite.json"
+  },
+  {
+   "code": "cassiterite",
+   "triesPerChunk": 0.1,
+   "withOreMap": true,
+   "generator": "disc-followsurface",
+   "handbookPageCode": "item-nugget-cassiterite",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "granite",
+      "basalt",
+      "peridotite",
+      "phyllite",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-cassiterite-{rock}",
+     "name": "grade",
+     "allowedVariantsByInBlock": {
+      "rock-andesite": [
+       "poor",
+       "medium"
+      ],
+      "rock-granite": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ],
+      "rock-basalt": [
+       "poor",
+       "medium"
+      ],
+      "rock-peridotite": [
+       "poor",
+       "medium"
+      ],
+      "rock-phyllite": [
+       "poor",
+       "medium"
+      ],
+      "rock-slate": [
+       "poor",
+       "medium"
+      ]
+     }
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 12,
+     "var": 3
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.3,
+     "var": 0.3
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "metalore/cassiterite.json"
+  },
+  {
+   "code": "chromite",
+   "triesPerChunk": 3,
+   "withOreMap": true,
+   "oreMapScale": 1.5,
+   "oreMapContrast": 1.5,
+   "oreMapSub": 40,
+   "handbookPageCode": "item-nugget-chromite",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "granite",
+      "basalt",
+      "peridotite",
+      "kimberlite"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-chromite-{rock}",
+     "method": "randombyparent",
+     "allowedVariantsByInBlock": {
+      "rock-andesite": [
+       "poor",
+       "medium"
+      ],
+      "rock-granite": [
+       "poor",
+       "medium"
+      ],
+      "rock-basalt": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-peridotite": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-kimberlite": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ]
+     }
+    },
+    "radius": {
+     "dist": "invexp",
+     "avg": 5,
+     "var": 10
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.2,
+     "var": 0.2
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "metalore/chromite.json"
+  },
+  {
+   "code": "galena",
+   "triesPerChunk": 40,
+   "withOreMap": true,
+   "handbookPageCode": "item-nugget-galena",
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "limestone",
+      "chert",
+      "conglomerate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-galena-{rock}",
+     "name": "grade",
+     "allowedVariantsByInBlock": {
+      "rock-claystone": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-sandstone": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-shale": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ],
+      "rock-chalk": [
+       "poor",
+       "medium"
+      ],
+      "rock-limestone": [
+       "poor",
+       "medium"
+      ],
+      "rock-chert": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ],
+      "rock-conglomerate": [
+       "poor",
+       "medium"
+      ]
+     }
+    },
+    "surfaceBlock": {
+     "code": "looseores-galena-{rock}-free"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 4,
+     "var": 4
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.5,
+     "var": 0.5
+    },
+    "gradeDistribution": "RandomPlusDepthBonus",
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "childDeposits": [
+    {
+     "code": "silver",
+     "triesPerChunk": 4,
+     "withOreMap": true,
+     "handbookPageCode": "item-nugget-nativesilver",
+     "generator": "childdeposit-pointcloud",
+     "attributes": {
+      "randomTries": {
+       "avg": 10
+      },
+      "placeblock": {
+       "code": "ore-*-galena_nativesilver-{rock}",
+       "name": "grade",
+       "allowedVariants": [
+        "poor",
+        "medium"
+       ]
+      },
+      "radius": {
+       "dist": "gaussian",
+       "avg": 2,
+       "var": 2
+      },
+      "thickness": {
+       "dist": "invexp",
+       "avg": 1.2,
+       "var": 3
+      }
+     }
+    }
+   ],
+   "_file": "metalore/galena.json"
+  },
+  {
+   "code": "ilmenite",
+   "triesPerChunk": 2,
+   "withOreMap": true,
+   "oreMapScale": 1.5,
+   "oreMapContrast": 1.5,
+   "oreMapSub": 40,
+   "handbookPageCode": "item-nugget-ilmenite",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "granite",
+      "basalt",
+      "peridotite",
+      "phyllite",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-ilmenite-{rock}",
+     "name": "grade",
+     "allowedVariantsByInBlock": {
+      "rock-andesite": [
+       "poor",
+       "medium"
+      ],
+      "rock-granite": [
+       "poor",
+       "medium"
+      ],
+      "rock-basalt": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-peridotite": [
+       "poor",
+       "medium"
+      ],
+      "rock-kimberlite": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ],
+      "rock-phyllite": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-slate": [
+       "poor",
+       "medium",
+       "rich"
+      ]
+     }
+    },
+    "radius": {
+     "dist": "invexp",
+     "avg": 6,
+     "var": 10
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.45,
+     "var": 0.4
+    },
+    "gradeDistribution": "RandomPlusDepthBonus",
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "metalore/ilmenite.json"
+  },
+  {
+   "code": "limonite",
+   "triesPerChunk": 0.8,
+   "withOreMap": true,
+   "handbookPageCode": "item-nugget-limonite",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "basalt",
+      "shale",
+      "chert"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-limonite-{rock}",
+     "name": "grade",
+     "allowedVariantsByInBlock": {
+      "rock-basalt": [
+       "poor",
+       "medium"
+      ],
+      "rock-shale": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ],
+      "rock-chert": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ]
+     }
+    },
+    "radius": {
+     "dist": "uniform",
+     "avg": 26,
+     "var": 10
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.45,
+     "var": 0.4
+    },
+    "gradeDistribution": "RandomPlusDepthBonus",
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "metalore/iron.json"
+  },
+  {
+   "code": "hematite",
+   "triesPerChunk": 0.5,
+   "withOreMap": true,
+   "handbookPageCode": "item-nugget-hematite",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "granite",
+      "peridotite",
+      "limestone",
+      "phyllite"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-hematite-{rock}",
+     "name": "grade",
+     "allowedVariantsByInBlock": {
+      "rock-granite": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ],
+      "rock-peridotite": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ],
+      "rock-limestone": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-phyllite": [
+       "poor",
+       "medium"
+      ]
+     }
+    },
+    "radius": {
+     "dist": "uniform",
+     "avg": 26,
+     "var": 10
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.45,
+     "var": 0.4
+    },
+    "gradeDistribution": "RandomPlusDepthBonus",
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "metalore/iron.json"
+  },
+  {
+   "code": "magnetite",
+   "triesPerChunk": 0.3,
+   "withOreMap": true,
+   "handbookPageCode": "item-nugget-magnetite",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "claystone",
+      "chalk",
+      "conglomerate",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-magnetite-{rock}",
+     "name": "grade",
+     "allowedVariantsByInBlock": {
+      "rock-andesite": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-claystone": [
+       "poor",
+       "medium"
+      ],
+      "rock-chalk": [
+       "poor",
+       "medium"
+      ],
+      "rock-conglomerate": [
+       "poor",
+       "medium"
+      ],
+      "rock-slate": [
+       "poor",
+       "medium"
+      ]
+     }
+    },
+    "radius": {
+     "dist": "uniform",
+     "avg": 26,
+     "var": 10
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.45,
+     "var": 0.4
+    },
+    "gradeDistribution": "RandomPlusDepthBonus",
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "metalore/iron.json"
+  },
+  {
+   "code": "malachite",
+   "triesPerChunk": 10,
+   "withOreMap": true,
+   "handbookPageCode": "item-nugget-malachite",
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "limestone",
+      "redmarble",
+      "greenmarble",
+      "whitemarble"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-malachite-{rock}",
+     "name": "grade",
+     "allowedVariantsByInBlock": {
+      "rock-limestone": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ],
+      "rock-redmarble": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-greenmarble": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-whitemarble": [
+       "poor",
+       "medium",
+       "rich"
+      ]
+     }
+    },
+    "surfaceBlock": {
+     "code": "looseores-malachite-{rock}-free"
+    },
+    "surfaceBlockChance": 0.2,
+    "radius": {
+     "dist": "uniform",
+     "avg": 7,
+     "var": 3
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.46,
+     "var": 0.48
+    },
+    "gradeDistribution": "RandomPlusDepthBonus",
+    "thickness": {
+     "dist": "stronginvexp",
+     "avg": 1,
+     "var": 2
+    }
+   },
+   "_file": "metalore/malachite.json"
+  },
+  {
+   "code": "surfacecopper",
+   "triesPerChunk": 0.12,
+   "scaleWithWorldheight": false,
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "granite",
+      "basalt",
+      "peridotite",
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "chert",
+      "conglomerate",
+      "phyllite",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-nativecopper-{rock}",
+     "name": "grade",
+     "allowedVariantsByInBlock": {
+      "rock-andesite": [
+       "poor",
+       "medium"
+      ],
+      "rock-granite": [
+       "poor",
+       "medium"
+      ],
+      "rock-basalt": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-peridotite": [
+       "poor",
+       "medium"
+      ],
+      "rock-claystone": [
+       "poor",
+       "medium"
+      ],
+      "rock-sandstone": [
+       "poor",
+       "medium"
+      ],
+      "rock-shale": [
+       "poor",
+       "medium"
+      ],
+      "rock-chalk": [
+       "poor",
+       "medium"
+      ],
+      "rock-chert": [
+       "poor",
+       "medium"
+      ],
+      "rock-conglomerate": [
+       "poor",
+       "medium"
+      ],
+      "rock-phyllite": [
+       "poor",
+       "medium"
+      ],
+      "rock-slate": [
+       "poor",
+       "medium"
+      ]
+     }
+    },
+    "surfaceBlock": {
+     "code": "looseores-nativecopper-{rock}-free"
+    },
+    "surfaceBlockChance": 0.33,
+    "radius": {
+     "dist": "uniform",
+     "avg": 4.25,
+     "var": 1
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.965,
+     "var": 0.03
+    },
+    "thickness": {
+     "dist": "stronginvexp",
+     "avg": 1,
+     "var": 1
+    }
+   },
+   "_file": "metalore/nativecopper.json"
+  },
+  {
+   "code": "nativecopper",
+   "triesPerChunk": 25,
+   "withOreMap": true,
+   "handbookPageCode": "item-nugget-nativecopper",
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "granite",
+      "basalt",
+      "peridotite",
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "chert",
+      "conglomerate",
+      "phyllite",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-nativecopper-{rock}",
+     "name": "grade",
+     "allowedVariantsByInBlock": {
+      "rock-andesite": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-granite": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-basalt": [
+       "poor",
+       "medium",
+       "bountiful"
+      ],
+      "rock-peridotite": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-claystone": [
+       "poor",
+       "medium"
+      ],
+      "rock-sandstone": [
+       "poor",
+       "medium"
+      ],
+      "rock-shale": [
+       "poor",
+       "medium"
+      ],
+      "rock-chalk": [
+       "poor",
+       "medium"
+      ],
+      "rock-chert": [
+       "poor",
+       "medium"
+      ],
+      "rock-conglomerate": [
+       "poor",
+       "medium"
+      ],
+      "rock-phyllite": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-slate": [
+       "poor",
+       "medium",
+       "rich"
+      ]
+     }
+    },
+    "radius": {
+     "dist": "uniform",
+     "avg": 7,
+     "var": 3
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.3,
+     "var": 0.3
+    },
+    "thickness": {
+     "dist": "stronginvexp",
+     "avg": 1,
+     "var": 2
+    }
+   },
+   "_file": "metalore/nativecopper.json"
+  },
+  {
+   "code": "pentlandite",
+   "triesPerChunk": 5,
+   "oreMapScale": 1.5,
+   "oreMapContrast": 1.5,
+   "oreMapSub": 40,
+   "withOreMap": true,
+   "handbookPageCode": "item-nugget-pentlandite",
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "granite",
+      "basalt",
+      "peridotite"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-pentlandite-{rock}",
+     "name": "grade",
+     "allowedVariantsByInBlock": {
+      "rock-andesite": [
+       "poor",
+       "medium"
+      ],
+      "rock-granite": [
+       "poor",
+       "medium"
+      ],
+      "rock-basalt": [
+       "poor",
+       "medium"
+      ],
+      "rock-peridotite": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ]
+     }
+    },
+    "radius": {
+     "dist": "uniform",
+     "avg": 9,
+     "var": 3
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.2,
+     "var": 0.2
+    },
+    "thickness": {
+     "dist": "stronginvexp",
+     "avg": 1,
+     "var": 2
+    }
+   },
+   "_file": "metalore/pentlandite.json"
+  },
+  {
+   "code": "rhodochrosite",
+   "triesPerChunk": 5,
+   "withOreMap": true,
+   "handbookPageCode": "item-nugget-rhodochrosite",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "limestone",
+      "chert",
+      "conglomerate",
+      "phyllite",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-rhodochrosite-{rock}",
+     "name": "grade",
+     "allowedVariantsByInBlock": {
+      "rock-claystone": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-sandstone": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-shale": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-chalk": [
+       "poor",
+       "medium"
+      ],
+      "rock-limestone": [
+       "poor",
+       "medium"
+      ],
+      "rock-chert": [
+       "poor",
+       "medium"
+      ],
+      "rock-conglomerate": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-phyllite": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ],
+      "rock-slate": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ]
+     }
+    },
+    "radius": {
+     "dist": "invexp",
+     "avg": 3,
+     "var": 10
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.2,
+     "var": 0.2
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "metalore/rhodochrosite.json"
+  },
+  {
+   "code": "sphalerite",
+   "triesPerChunk": 12.5,
+   "withOreMap": true,
+   "handbookPageCode": "item-nugget-sphalerite",
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "granite",
+      "basalt",
+      "peridotite",
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "limestone",
+      "chert",
+      "conglomerate",
+      "phyllite",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-*-sphalerite-{rock}",
+     "name": "grade",
+     "allowedVariantsByInBlock": {
+      "rock-andesite": [
+       "poor",
+       "medium"
+      ],
+      "rock-granite": [
+       "poor",
+       "medium"
+      ],
+      "rock-basalt": [
+       "poor",
+       "medium"
+      ],
+      "rock-peridotite": [
+       "poor",
+       "medium"
+      ],
+      "rock-claystone": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-sandstone": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-shale": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-chalk": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-limestone": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-chert": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-conglomerate": [
+       "poor",
+       "medium",
+       "rich"
+      ],
+      "rock-phyllite": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ],
+      "rock-slate": [
+       "poor",
+       "medium",
+       "rich",
+       "bountiful"
+      ]
+     }
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 4,
+     "var": 3
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.45,
+     "var": 0.5
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    },
+    "gradeDistribution": "RandomPlusDepthBonus"
+   },
+   "_file": "metalore/sphalerite.json"
+  },
+  {
+   "code": "alum",
+   "withOreMap": true,
+   "triesPerChunk": 0.2,
+   "handbookPageCode": "rock-alum",
+   "generator": "disc-followsurfacebelow",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "limestone",
+      "chert",
+      "conglomerate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-alum-{rock}"
+    },
+    "depth": {
+     "dist": "uniform",
+     "avg": 3,
+     "var": 1
+    },
+    "thickness": {
+     "avg": 3.3,
+     "var": 1
+    },
+    "radius": {
+     "dist": "uniform",
+     "avg": 10,
+     "var": 8
+    },
+    "maxYRoughness": 1,
+    "surfaceBlock": {
+     "code": "looseores-alum-{rock}-free"
+    },
+    "surfaceBlockChance": 0.05
+   },
+   "climate": {
+    "minRain": 0,
+    "maxRain": 0.3,
+    "minTemp": 15,
+    "maxTemp": 40
+   },
+   "_file": "mineralore/alum.json"
+  },
+  {
+   "code": "borax",
+   "triesPerChunk": 6,
+   "withOreMap": true,
+   "handbookPageCode": "item-ore-borax",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "limestone",
+      "chert",
+      "conglomerate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-borax-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseores-borax-{rock}-free"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 8,
+     "var": 2
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.7,
+     "var": 0.3
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "mineralore/borax.json"
+  },
+  {
+   "code": "cinnabar",
+   "triesPerChunk": 1,
+   "withOreMap": true,
+   "handbookPageCode": "item-ore-cinnabar",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "granite",
+      "basalt",
+      "peridotite",
+      "phyllite",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-cinnabar-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseores-cinnabar-{rock}-free"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 8,
+     "var": 2
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.2,
+     "var": 0.2
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "mineralore/cinnabar.json"
+  },
+  {
+   "code": "fluorite",
+   "triesPerChunk": 2,
+   "withOreMap": true,
+   "handbookPageCode": "item-ore-fluorite",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "limestone",
+      "chert",
+      "conglomerate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-fluorite-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseores-fluorite-{rock}-free"
+    },
+    "surfaceBlockChance": 0.05,
+    "radius": {
+     "dist": "gaussian",
+     "avg": 8,
+     "var": 2
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.4,
+     "var": 0.2
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "mineralore/fluorite.json"
+  },
+  {
+   "code": "graphite",
+   "triesPerChunk": 6,
+   "withOreMap": true,
+   "handbookPageCode": "item-ore-graphite",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "phyllite",
+      "slate",
+      "whitemarble",
+      "redmarble",
+      "greenmarble"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-graphite-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseores-graphite-{rock}-free"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 8,
+     "var": 2
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.45,
+     "var": 0.4
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "mineralore/graphite.json"
+  },
+  {
+   "code": "halite",
+   "triesPerChunk": 0.3,
+   "withOreMap": true,
+   "handbookPageCode": "rock-halite",
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "limestone",
+      "chert",
+      "conglomerate"
+     ]
+    },
+    "placeblock": {
+     "code": "rock-halite"
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.65,
+     "var": 0.2
+    },
+    "thickness": {
+     "avg": 150,
+     "var": 1
+    },
+    "radius": {
+     "dist": "uniform",
+     "avg": 10,
+     "var": 8
+    },
+    "ignoreParentTestPerBlock": true
+   },
+   "childDeposits": [
+    {
+     "code": "sylvite",
+     "triesPerChunk": 0.3,
+     "handbookPageCode": "item-sylvite-halite",
+     "generator": "childdeposit-pointcloud",
+     "attributes": {
+      "randomTries": {
+       "avg": 40,
+       "var": 5
+      },
+      "placeblock": {
+       "code": "ore-sylvite-halite"
+      },
+      "radius": {
+       "dist": "gaussian",
+       "avg": 2,
+       "var": 0
+      },
+      "thickness": {
+       "dist": "invexp",
+       "avg": 2,
+       "var": 1
+      }
+     }
+    }
+   ],
+   "_file": "mineralore/halite.json"
+  },
+  {
+   "code": "halite",
+   "triesPerChunk": 0.07,
+   "handbookPageCode": "rock-halite",
+   "generator": "disc-followsurfacebelow",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "limestone",
+      "chert",
+      "conglomerate"
+     ]
+    },
+    "placeblock": {
+     "code": "rock-halite"
+    },
+    "depth": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    },
+    "thickness": {
+     "avg": 3.3,
+     "var": 1
+    },
+    "radius": {
+     "dist": "uniform",
+     "avg": 28,
+     "var": 3
+    },
+    "maxYRoughness": 1
+   },
+   "climate": {
+    "minRain": 0,
+    "maxRain": 0.3,
+    "minTemp": 15,
+    "maxTemp": 40,
+    "maxYRoughness": 1,
+    "maxY": 1.1
+   },
+   "childDeposits": [
+    {
+     "code": "sylvite",
+     "triesPerChunk": 1,
+     "handbookPageCode": "item-sylvite-halite",
+     "generator": "childdeposit-pointcloud",
+     "attributes": {
+      "randomTries": {
+       "avg": 20
+      },
+      "placeblock": {
+       "code": "ore-sylvite-halite"
+      },
+      "radius": {
+       "dist": "gaussian",
+       "avg": 3,
+       "var": 2
+      },
+      "thickness": {
+       "dist": "invexp",
+       "avg": 2,
+       "var": 1
+      }
+     }
+    }
+   ],
+   "_file": "mineralore/halite.json"
+  },
+  {
+   "code": "kernite",
+   "triesPerChunk": 2,
+   "withOreMap": true,
+   "handbookPageCode": "item-ore-kernite",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "limestone",
+      "chert",
+      "conglomerate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-kernite-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseores-kernite-{rock}-free"
+    },
+    "surfaceBlockChance": 0.05,
+    "radius": {
+     "dist": "gaussian",
+     "avg": 8,
+     "var": 2
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.4,
+     "var": 0.2
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "mineralore/kernite.json"
+  },
+  {
+   "code": "lapis",
+   "triesPerChunk": 5,
+   "withOreMap": true,
+   "handbookPageCode": "item-ore-lapislazuli",
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "limestone",
+      "whitemarble",
+      "redmarble",
+      "greenmarble"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-lapislazuli-{rock}"
+    },
+    "radius": {
+     "dist": "invexp",
+     "avg": 2,
+     "var": 10
+    },
+    "surfaceBlock": {
+     "code": "looseores-lapislazuli-{rock}-free"
+    },
+    "surfaceBlockChance": 0.05,
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.45,
+     "var": 0.4
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "mineralore/lapis.json"
+  },
+  {
+   "code": "olivine",
+   "triesPerChunk": 0.5,
+   "generator": "disc-anywhere",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "peridotite"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-olivine-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseores-olivine-{rock}-free"
+    },
+    "genSurfaceBlockChance": 0.35,
+    "surfaceBlockChance": 0.05,
+    "radius": {
+     "dist": "gaussian",
+     "avg": 32,
+     "var": 32
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.5,
+     "var": 0.5
+    },
+    "thickness": {
+     "dist": "invexp",
+     "avg": 1.2,
+     "var": 3
+    }
+   },
+   "childDeposits": [
+    {
+     "code": "peridot",
+     "triesPerChunk": 10,
+     "withOreMap": true,
+     "handbookPageCode": "item-gem-olivine_peridot-rough",
+     "generator": "childdeposit-pointcloud",
+     "attributes": {
+      "randomTries": {
+       "avg": 20
+      },
+      "placeblock": {
+       "code": "ore-*-olivine_peridot-{rock}",
+       "name": "grade",
+       "allowedVariants": [
+        "low",
+        "medium",
+        "high"
+       ]
+      },
+      "radius": {
+       "dist": "gaussian",
+       "avg": 2,
+       "var": 2
+      },
+      "thickness": {
+       "dist": "invexp",
+       "avg": 1.2,
+       "var": 3
+      }
+     }
+    }
+   ],
+   "_file": "mineralore/olivine.json"
+  },
+  {
+   "code": "phosphorite",
+   "triesPerChunk": 2,
+   "withOreMap": true,
+   "handbookPageCode": "item-ore-phosphorite",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "limestone",
+      "chert",
+      "conglomerate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-phosphorite-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseores-phosphorite-{rock}-free"
+    },
+    "surfaceBlockChance": 0.05,
+    "radius": {
+     "dist": "gaussian",
+     "avg": 8,
+     "var": 2
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.4,
+     "var": 0.2
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "mineralore/phosphorite.json"
+  },
+  {
+   "code": "quartz",
+   "triesPerChunk": 0.5,
+   "generator": "disc-anywhere",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "chalk",
+      "chert",
+      "conglomerate",
+      "limestone",
+      "claystone",
+      "granite",
+      "sandstone",
+      "shale",
+      "basalt",
+      "peridotite",
+      "phyllite",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-quartz-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseores-quartz-{rock}-free"
+    },
+    "genSurfaceBlockChance": 0.35,
+    "surfaceBlockChance": 0.05,
+    "radius": {
+     "dist": "gaussian",
+     "avg": 32,
+     "var": 32
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.5,
+     "var": 0.5
+    },
+    "thickness": {
+     "dist": "invexp",
+     "avg": 1.2,
+     "var": 3
+    }
+   },
+   "childDeposits": [
+    {
+     "code": "gold",
+     "triesPerChunk": 6,
+     "withOreMap": true,
+     "handbookPageCode": "item-nugget-nativegold",
+     "generator": "childdeposit-pointcloud",
+     "attributes": {
+      "randomTries": {
+       "avg": 20
+      },
+      "placeblock": {
+       "code": "ore-*-quartz_nativegold-{rock}",
+       "name": "grade",
+       "allowedVariants": [
+        "poor",
+        "medium",
+        "rich",
+        "bountiful"
+       ]
+      },
+      "surfaceBlock": {
+       "code": "looseores-quartz_nativegold-{rock}-free"
+      },
+      "surfaceBlockChance": 0.1,
+      "radius": {
+       "dist": "gaussian",
+       "avg": 2,
+       "var": 2
+      },
+      "thickness": {
+       "dist": "invexp",
+       "avg": 2,
+       "var": 1
+      }
+     }
+    },
+    {
+     "code": "silver",
+     "triesPerChunk": 20,
+     "withOreMap": true,
+     "handbookPageCode": "item-nugget-nativesilver",
+     "generator": "childdeposit-pointcloud",
+     "attributes": {
+      "randomTries": {
+       "avg": 20
+      },
+      "placeblock": {
+       "code": "ore-*-quartz_nativesilver-{rock}",
+       "name": "grade",
+       "allowedVariants": [
+        "poor",
+        "medium",
+        "rich",
+        "bountiful"
+       ]
+      },
+      "surfaceBlock": {
+       "code": "looseores-quartz_nativesilver-{rock}-free"
+      },
+      "surfaceBlockChance": 0.1,
+      "radius": {
+       "dist": "gaussian",
+       "avg": 2,
+       "var": 2
+      },
+      "thickness": {
+       "dist": "invexp",
+       "avg": 2,
+       "var": 1
+      }
+     }
+    }
+   ],
+   "_file": "mineralore/quartz.json"
+  },
+  {
+   "code": "saltpeter",
+   "triesPerChunk": 7,
+   "generator": "disc-followsealevel",
+   "withBlockCallback": true,
+   "attributes": {
+    "inblock": {
+     "code": "air"
+    },
+    "placeblock": {
+     "code": "saltpeter-d"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 10,
+     "var": 10
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0,
+     "var": 0.8
+    },
+    "thickness": {
+     "avg": 7,
+     "var": 3
+    }
+   },
+   "_file": "mineralore/saltpeter.json"
+  },
+  {
+   "code": "sulfur",
+   "triesPerChunk": 15,
+   "withOreMap": true,
+   "handbookPageCode": "item-ore-sulfur",
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "claystone",
+      "sandstone",
+      "shale",
+      "chalk",
+      "limestone",
+      "chert",
+      "conglomerate"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-sulfur-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseores-sulfur-{rock}-free"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 8,
+     "var": 2
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.6,
+     "var": 0.3
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "mineralore/sulfur.json"
+  },
+  {
+   "code": "crackedrock",
+   "triesPerChunk": 1,
+   "generator": "disc-anywhere",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "chalk",
+      "chert",
+      "conglomerate",
+      "limestone",
+      "claystone",
+      "granite",
+      "sandstone",
+      "shale",
+      "basalt",
+      "peridotite",
+      "phyllite",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "crackedrock-{rock}"
+    },
+    "genSurfaceBlockChance": 0,
+    "surfaceBlockChance": 0,
+    "radius": {
+     "dist": "gaussian",
+     "avg": 32,
+     "var": 32
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.5,
+     "var": 0.5
+    },
+    "thickness": {
+     "dist": "invexp",
+     "avg": 1.3,
+     "var": 3
+    }
+   },
+   "_file": "rock/cracked.json"
+  },
+  {
+   "code": "crackedrock",
+   "triesPerChunk": 0.5,
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "andesite",
+      "chalk",
+      "chert",
+      "conglomerate",
+      "limestone",
+      "claystone",
+      "granite",
+      "sandstone",
+      "shale",
+      "basalt",
+      "peridotite",
+      "phyllite",
+      "slate"
+     ]
+    },
+    "placeblock": {
+     "code": "crackedrock-{rock}"
+    },
+    "genSurfaceBlockChance": 0,
+    "surfaceBlockChance": 0,
+    "radius": {
+     "dist": "gaussian",
+     "avg": 32,
+     "var": 32
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.5,
+     "var": 0.5
+    },
+    "thickness": {
+     "dist": "invexp",
+     "avg": 1.3,
+     "var": 3
+    }
+   },
+   "_file": "rock/cracked.json"
+  },
+  {
+   "code": "flint",
+   "triesPerChunk": 1.5,
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "sandstone",
+      "shale",
+      "claystone",
+      "chalk",
+      "limestone"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-flint-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseflints-{rock}-free"
+    },
+    "surfaceBlockChance": 0.1,
+    "radius": {
+     "dist": "uniform",
+     "avg": 3.5,
+     "var": 2
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.97,
+     "var": 0.03
+    },
+    "thickness": {
+     "dist": "stronginvexp",
+     "avg": 1,
+     "var": 1
+    }
+   },
+   "_file": "rock/flint.json"
+  },
+  {
+   "code": "flint",
+   "triesPerChunk": 0.05,
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "chalk",
+      "limestone"
+     ]
+    },
+    "placeblock": {
+     "code": "ore-flint-{rock}"
+    },
+    "surfaceBlock": {
+     "code": "looseflints-{rock}-free"
+    },
+    "surfaceBlockChance": 0.1,
+    "radius": {
+     "dist": "uniform",
+     "avg": 7,
+     "var": 3
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.97,
+     "var": 0.03
+    },
+    "thickness": {
+     "dist": "stronginvexp",
+     "avg": 1,
+     "var": 1
+    }
+   },
+   "_file": "rock/flint.json"
+  },
+  {
+   "code": "whitemarble",
+   "triesPerChunk": 0.1,
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-phyllite"
+    },
+    "placeblock": {
+     "code": "rock-whitemarble"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 24,
+     "var": 12
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.4,
+     "var": 0.8
+    },
+    "thickness": {
+     "dist": "invexp",
+     "avg": 2.5,
+     "var": 6
+    }
+   },
+   "_file": "rock/marble.json"
+  },
+  {
+   "code": "whitemarble",
+   "triesPerChunk": 0.06,
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-slate"
+    },
+    "placeblock": {
+     "code": "rock-whitemarble"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 24,
+     "var": 12
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.4,
+     "var": 0.8
+    },
+    "thickness": {
+     "dist": "invexp",
+     "avg": 2.5,
+     "var": 6
+    }
+   },
+   "_file": "rock/marble.json"
+  },
+  {
+   "code": "redmarble",
+   "triesPerChunk": 0.03,
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-*",
+     "name": "rock",
+     "allowedVariants": [
+      "slate",
+      "phyllite"
+     ]
+    },
+    "placeblock": {
+     "code": "rock-redmarble"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 24,
+     "var": 12
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.4,
+     "var": 0.8
+    },
+    "thickness": {
+     "dist": "invexp",
+     "avg": 2.5,
+     "var": 6
+    }
+   },
+   "_file": "rock/marble.json"
+  },
+  {
+   "code": "greenmarble",
+   "generator": "disc-followsurface",
+   "triesPerChunk": 0.02,
+   "attributes": {
+    "inblock": {
+     "code": "rock-slate"
+    },
+    "placeblock": {
+     "code": "rock-greenmarble"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 24,
+     "var": 12
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.4,
+     "var": 0.8
+    },
+    "thickness": {
+     "dist": "invexp",
+     "avg": 2.5,
+     "var": 6
+    }
+   },
+   "_file": "rock/marble.json"
+  },
+  {
+   "code": "greenmarble",
+   "triesPerChunk": 0.01,
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-phyllite"
+    },
+    "placeblock": {
+     "code": "rock-greenmarble"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 24,
+     "var": 12
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.4,
+     "var": 0.8
+    },
+    "thickness": {
+     "dist": "invexp",
+     "avg": 2.5,
+     "var": 6
+    }
+   },
+   "_file": "rock/marble.json"
+  },
+  {
+   "code": "rock-obsidian",
+   "triesPerChunk": 12,
+   "generator": "disc-followsealevel",
+   "attributes": {
+    "inblock": {
+     "code": "rock-basalt"
+    },
+    "placeblock": {
+     "code": "rock-obsidian"
+    },
+    "surfaceBlock": {
+     "code": "loosestones-obsidian-free"
+    },
+    "surfaceBlockChance": 0.15,
+    "radius": {
+     "dist": "gaussian",
+     "avg": 5,
+     "var": 2
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.8,
+     "var": 0.25
+    },
+    "thickness": {
+     "dist": "uniform",
+     "avg": 1,
+     "var": 0
+    }
+   },
+   "_file": "rock/obsidian.json"
+  },
+  {
+   "code": "travertine",
+   "triesPerChunk": 0.04,
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-limestone"
+    },
+    "placeblock": {
+     "code": "rock-travertine"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 24,
+     "var": 12
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.4,
+     "var": 0.8
+    },
+    "thickness": {
+     "dist": "invexp",
+     "avg": 2.5,
+     "var": 6
+    }
+   },
+   "_file": "rock/travertine.json"
+  },
+  {
+   "code": "travertine",
+   "triesPerChunk": 0.01,
+   "generator": "disc-followsurface",
+   "attributes": {
+    "inblock": {
+     "code": "rock-limestone",
+     "name": "rock",
+     "allowedVariants": [
+      "slate",
+      "phyllite",
+      "limestone"
+     ]
+    },
+    "placeblock": {
+     "code": "rock-travertine"
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 12,
+     "var": 6
+    },
+    "yPosRel": {
+     "dist": "uniform",
+     "avg": 0.4,
+     "var": 0.8
+    },
+    "thickness": {
+     "dist": "invexp",
+     "avg": 2,
+     "var": 1
+    }
+   },
+   "_file": "rock/travertine.json"
+  },
+  {
+   "code": "clay",
+   "triesPerChunk": 0.019,
+   "generator": "disc-followsurfacebelow",
+   "attributes": {
+    "inblock": {
+     "code": "soil-*",
+     "name": "fertcover",
+     "allowedVariants": [
+      "low-none",
+      "medium-none",
+      "low-verysparse",
+      "medium-verysparse",
+      "low-sparse",
+      "medium-sparse",
+      "low-normal",
+      "medium-normal"
+     ]
+    },
+    "placeblock": {
+     "code": "rawclay-red-*",
+     "name": "clayfertcover",
+     "allowedVariantsByInBlock": {
+      "soil-low-none": [
+       "none"
+      ],
+      "soil-medium-none": [
+       "none"
+      ],
+      "soil-low-verysparse": [
+       "verysparse"
+      ],
+      "soil-medium-verysparse": [
+       "verysparse"
+      ],
+      "soil-low-sparse": [
+       "verysparse"
+      ],
+      "soil-medium-sparse": [
+       "verysparse"
+      ],
+      "soil-low-normal": [
+       "verysparse"
+      ],
+      "soil-medium-normal": [
+       "verysparse"
+      ]
+     }
+    },
+    "withLastLayerBlockCallback": true,
+    "radius": {
+     "dist": "uniform",
+     "avg": 13,
+     "var": 6
+    },
+    "depth": {
+     "dist": "uniform",
+     "avg": 0,
+     "var": 0
+    },
+    "thickness": {
+     "avg": 3.3,
+     "var": 1
+    },
+    "maxYRoughness": 1
+   },
+   "climate": {
+    "minRain": 0.27,
+    "minTemp": -10
+   },
+   "_file": "soil/clay.json"
+  },
+  {
+   "code": "clay",
+   "triesPerChunk": 0.004,
+   "generator": "disc-followsurfacebelow",
+   "attributes": {
+    "inblock": {
+     "code": "soil-*",
+     "name": "fertcover",
+     "allowedVariants": [
+      "low-none",
+      "medium-none",
+      "low-verysparse",
+      "medium-verysparse",
+      "low-sparse",
+      "medium-sparse",
+      "low-normal",
+      "medium-normal"
+     ]
+    },
+    "placeblock": {
+     "code": "rawclay-blue-*",
+     "name": "clayfertcover",
+     "allowedVariantsByInBlock": {
+      "soil-low-none": [
+       "none"
+      ],
+      "soil-medium-none": [
+       "none"
+      ],
+      "soil-low-verysparse": [
+       "verysparse"
+      ],
+      "soil-medium-verysparse": [
+       "verysparse"
+      ],
+      "soil-low-sparse": [
+       "verysparse"
+      ],
+      "soil-medium-sparse": [
+       "verysparse"
+      ],
+      "soil-low-normal": [
+       "verysparse"
+      ],
+      "soil-medium-normal": [
+       "verysparse"
+      ]
+     }
+    },
+    "withLastLayerBlockCallback": true,
+    "radius": {
+     "dist": "uniform",
+     "avg": 13,
+     "var": 6
+    },
+    "depth": {
+     "dist": "uniform",
+     "avg": 0,
+     "var": 0
+    },
+    "thickness": {
+     "avg": 3.3,
+     "var": 1
+    },
+    "maxYRoughness": 1
+   },
+   "climate": {
+    "minRain": 0.27,
+    "minTemp": -10,
+    "minY": 0.9,
+    "maxY": 1.0
+   },
+   "_file": "soil/clay.json"
+  },
+  {
+   "code": "fireclay",
+   "triesPerChunk": 0.004,
+   "generator": "disc-followsurfacebelow",
+   "attributes": {
+    "inblock": {
+     "code": "*-bauxite",
+     "name": "type",
+     "allowedVariants": [
+      "sand",
+      "gravel"
+     ]
+    },
+    "placeblock": {
+     "code": "rawclay-fire-verysparse"
+    },
+    "withLastLayerBlockCallback": true,
+    "radius": {
+     "dist": "uniform",
+     "avg": 4,
+     "var": 2
+    },
+    "depth": {
+     "dist": "uniform",
+     "avg": 0,
+     "var": 0
+    },
+    "thickness": {
+     "avg": 2,
+     "var": 1
+    },
+    "maxYRoughness": 1
+   },
+   "climate": {
+    "minRain": 0.27,
+    "minTemp": -10
+   },
+   "_file": "soil/clay.json"
+  },
+  {
+   "code": "fireclay",
+   "triesPerChunk": 0.0002,
+   "generator": "disc-followsurfacebelow",
+   "attributes": {
+    "inblock": {
+     "code": "*-bauxite",
+     "name": "type",
+     "allowedVariants": [
+      "sand",
+      "gravel"
+     ]
+    },
+    "placeblock": {
+     "code": "rawclay-fire-verysparse"
+    },
+    "withLastLayerBlockCallback": true,
+    "radius": {
+     "dist": "uniform",
+     "avg": 12,
+     "var": 5
+    },
+    "depth": {
+     "dist": "uniform",
+     "avg": 0,
+     "var": 0
+    },
+    "thickness": {
+     "avg": 3.3,
+     "var": 1
+    },
+    "maxYRoughness": 1
+   },
+   "climate": {
+    "minRain": 0.1,
+    "minTemp": -10
+   },
+   "_file": "soil/clay.json"
+  },
+  {
+   "code": "redclay",
+   "triesPerChunk": 0.01,
+   "generator": "disc-followsurfacebelow",
+   "attributes": {
+    "inblock": {
+     "code": "gravel-*"
+    },
+    "placeblock": {
+     "code": "rawclay-red-verysparse"
+    },
+    "withLastLayerBlockCallback": true,
+    "radius": {
+     "dist": "uniform",
+     "avg": 4,
+     "var": 2
+    },
+    "depth": {
+     "dist": "uniform",
+     "avg": 0,
+     "var": 0
+    },
+    "thickness": {
+     "avg": 1,
+     "var": 0
+    },
+    "maxYRoughness": 1
+   },
+   "climate": {
+    "minRain": 0.27,
+    "minTemp": -25,
+    "maxTemp": -10.1
+   },
+   "_file": "soil/clay.json"
+  },
+  {
+   "code": "redclay",
+   "triesPerChunk": 0.01,
+   "generator": "disc-followsurfacebelow",
+   "attributes": {
+    "inblock": {
+     "code": "soil-*"
+    },
+    "placeblock": {
+     "code": "rawclay-red-verysparse"
+    },
+    "withLastLayerBlockCallback": true,
+    "radius": {
+     "dist": "uniform",
+     "avg": 4,
+     "var": 2
+    },
+    "depth": {
+     "dist": "uniform",
+     "avg": 0,
+     "var": 0
+    },
+    "thickness": {
+     "avg": 1,
+     "var": 0
+    },
+    "maxYRoughness": 1
+   },
+   "climate": {
+    "minTemp": -25,
+    "maxTemp": -10.1
+   },
+   "_file": "soil/clay.json"
+  },
+  {
+   "code": "gravel",
+   "triesPerChunk": 0.03,
+   "generator": "disc-alluvialdeposit",
+   "attributes": {
+    "radius": {
+     "dist": "gaussian",
+     "avg": 15,
+     "var": 5
+    },
+    "depth": {
+     "dist": "uniform",
+     "avg": 0,
+     "var": 0
+    },
+    "thickness": {
+     "avg": 1.5,
+     "var": 0.5
+    },
+    "maxYRoughness": 1,
+    "ignoreParentTestPerBlock": true
+   },
+   "climate": {
+    "minRain": 0.45,
+    "maxRain": 1,
+    "minTemp": 3,
+    "maxTemp": 25
+   },
+   "_file": "soil/gravel.json"
+  },
+  {
+   "code": "peat",
+   "triesPerChunk": 0.05,
+   "generator": "disc-followsurfacebelow",
+   "attributes": {
+    "inblock": {
+     "code": "soil-*",
+     "name": "fertcover",
+     "allowedVariants": [
+      "low-none",
+      "medium-none",
+      "low-verysparse",
+      "medium-verysparse",
+      "low-sparse",
+      "medium-sparse",
+      "low-normal",
+      "medium-normal"
+     ]
+    },
+    "placeblock": {
+     "code": "peat-*",
+     "name": "peatfertcover",
+     "allowedVariantsByInBlock": {
+      "soil-low-none": [
+       "none"
+      ],
+      "soil-medium-none": [
+       "none"
+      ],
+      "soil-low-verysparse": [
+       "verysparse"
+      ],
+      "soil-medium-verysparse": [
+       "verysparse"
+      ],
+      "soil-low-sparse": [
+       "verysparse"
+      ],
+      "soil-medium-sparse": [
+       "verysparse"
+      ],
+      "soil-low-normal": [
+       "verysparse"
+      ],
+      "soil-medium-normal": [
+       "verysparse"
+      ]
+     }
+    },
+    "withLastLayerBlockCallback": true,
+    "radius": {
+     "dist": "uniform",
+     "avg": 13,
+     "var": 6
+    },
+    "depth": {
+     "dist": "uniform",
+     "avg": 0,
+     "var": 0
+    },
+    "thickness": {
+     "avg": 3.3,
+     "var": 1
+    },
+    "maxYRoughness": 1
+   },
+   "climate": {
+    "minRain": 0.5,
+    "minTemp": 1,
+    "maxTemp": 18
+   },
+   "_file": "soil/peat.json"
+  },
+  {
+   "code": "soil",
+   "triesPerChunk": 0.025,
+   "generator": "disc-followsurfacebelow",
+   "attributes": {
+    "inblock": {
+     "code": "soil-*",
+     "name": "fertcover",
+     "allowedVariants": [
+      "low-none",
+      "medium-none",
+      "low-verysparse",
+      "medium-verysparse",
+      "low-sparse",
+      "medium-sparse",
+      "low-normal",
+      "medium-normal"
+     ]
+    },
+    "placeblock": {
+     "code": "soil-compost-*",
+     "name": "coverage",
+     "allowedVariantsByInBlock": {
+      "soil-low-none": [
+       "none"
+      ],
+      "soil-medium-none": [
+       "none"
+      ],
+      "soil-low-verysparse": [
+       "verysparse"
+      ],
+      "soil-medium-verysparse": [
+       "verysparse"
+      ],
+      "soil-low-sparse": [
+       "sparse"
+      ],
+      "soil-medium-sparse": [
+       "sparse"
+      ],
+      "soil-low-normal": [
+       "normal"
+      ],
+      "soil-medium-normal": [
+       "normal"
+      ]
+     }
+    },
+    "radius": {
+     "dist": "gaussian",
+     "avg": 5,
+     "var": 3
+    },
+    "depth": {
+     "dist": "uniform",
+     "avg": 0,
+     "var": 0
+    },
+    "thickness": {
+     "avg": 1,
+     "var": 0
+    },
+    "maxYRoughness": 1,
+    "ignoreParentTestPerBlock": true
+   },
+   "climate": {
+    "minRain": 0.5,
+    "maxRain": 0.9,
+    "minTemp": 5,
+    "maxTemp": 37,
+    "maxY": 1.53
+   },
+   "_file": "soil/soil.json"
+  }
+ ]
+}

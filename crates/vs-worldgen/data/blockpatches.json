@@ -1,0 +1,4624 @@
+{
+ "chanceMultiplier": {
+  "dist": "uniform",
+  "avg": 2.5,
+  "var": 2
+ },
+ "patches": [
+  {
+   "blockCodes": [
+    "reefblock-red"
+   ],
+   "chance": 0.02,
+   "minTemp": 25,
+   "maxTemp": 40,
+   "minRain": 0,
+   "maxRain": 1,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 10
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 10
+   },
+   "minWaterDepth": 4,
+   "maxWaterDepth": 20,
+   "attributes": {
+    "CoralMinSize": 800,
+    "CoralRandomSize": 400,
+    "CoralVerticalGrowChance": 0.7,
+    "CoralPlantsChance": 0.03,
+    "CoralPlants": {
+     "aquatic-seagrass-*-section": {
+      "Height": {
+       "avg": 2,
+       "var": 2
+      },
+      "Chance": 0.5
+     },
+     "aquatic-kelp-section": {
+      "Height": {
+       "avg": 3,
+       "var": 1
+      },
+      "Chance": 0.5
+     }
+    },
+    "CoralBase": [
+     "reefblock-*"
+    ],
+    "Coralstructure": [
+     "reefstructure-*"
+    ],
+    "CoralShelveChance": 0.3,
+    "CoralShelve": [
+     "reefledge-*-north"
+    ],
+    "CoralDecorChance": 0.3,
+    "CoralDecor": [
+     "aquatic-decor-barnacles-*",
+     "aquatic-decor-ribbon-*",
+     "aquatic-decor-crust-*",
+     "aquatic-decor-fringe-*",
+     "aquatic-decor-shroom-*"
+    ],
+    "CoralstructureChance": 0.5,
+    "StructureDecor": [
+     "aquatic-decor-crust-smooth-*",
+     "aquatic-decor-fringe-*",
+     "aquatic-decor-shroom-*"
+    ],
+    "Coral": [
+     "coral-anemone-*",
+     "coral-brain-*",
+     "coral-branched-*",
+     "coral-fan-*",
+     "coral-shelf-short-*",
+     "coral-shelf-tall-*",
+     "coral-tube-*",
+     "coral-sponge-*"
+    ],
+    "CoralReplaceOtherPatches": 0.65,
+    "CoralBaseHeight": 2
+   },
+   "placement": "UnderSeaWater",
+   "_file": "aquatic-coral.json"
+  },
+  {
+   "blockCodes": [
+    "reefblock-brown",
+    "reefblock-green"
+   ],
+   "chance": 0.01,
+   "minTemp": 5,
+   "maxTemp": 30,
+   "minRain": 0,
+   "maxRain": 1,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 10
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 10
+   },
+   "minWaterDepth": 4,
+   "maxWaterDepth": 20,
+   "attributes": {
+    "CoralMinSize": 800,
+    "CoralRandomSize": 400,
+    "CoralVerticalGrowChance": 0.7,
+    "CoralPlantsChance": 0.05,
+    "CoralShelveChance": 0.3,
+    "CoralDecorChance": 0.3,
+    "CoralstructureChance": 0.5,
+    "CoralPlants": {
+     "aquatic-seagrass-*-section": {
+      "Height": {
+       "avg": 2,
+       "var": 2
+      },
+      "Chance": 0.5
+     },
+     "aquatic-kelp-section": {
+      "Height": {
+       "avg": 3,
+       "var": 1
+      },
+      "Chance": 0.5
+     }
+    },
+    "CoralBase": [
+     "reefblock-brown",
+     "reefblock-green",
+     "reefblock-tan"
+    ],
+    "Coralstructure": [
+     "reefstructure-brown",
+     "reefstructure-green",
+     "reefstructure-tan"
+    ],
+    "CoralShelve": [
+     "reefledge-tan-north"
+    ],
+    "StructureDecor": [
+     "aquatic-decor-crust-red",
+     "aquatic-decor-crust-tan",
+     "aquatic-decor-fringe-green",
+     "aquatic-decor-fringe-white",
+     "aquatic-decor-fringe-yellow",
+     "aquatic-decor-shroom-blue",
+     "aquatic-decor-shroom-brown"
+    ],
+    "CoralDecor": [
+     "aquatic-decor-barnacles-*",
+     "aquatic-decor-ribbon-orange",
+     "aquatic-decor-crust-red",
+     "aquatic-decor-crust-tan",
+     "aquatic-decor-fringe-green",
+     "aquatic-decor-fringe-white",
+     "aquatic-decor-fringe-yellow",
+     "aquatic-decor-shroom-blue",
+     "aquatic-decor-shroom-brown"
+    ],
+    "Coral": [
+     "coral-brain-brown*",
+     "coral-brain-red*",
+     "coral-brain-tan*",
+     "coral-fan-dead-*",
+     "coral-fan-orange-*",
+     "coral-branched-brown-*",
+     "coral-branched-tan-*",
+     "coral-branched-yellow-*",
+     "coral-shelf-short-tan-*",
+     "coral-shelf-short-brown-*",
+     "coral-tube-brown-*",
+     "coral-tube-green-*",
+     "coral-tube-yellow-*",
+     "coral-sponge-smooth-brown-*",
+     "coral-sponge-smooth-dead-*",
+     "coral-sponge-smooth-yellow-*",
+     "coral-sponge-vase-brown*"
+    ],
+    "CoralReplaceOtherPatches": 0.65,
+    "CoralBaseHeight": 2
+   },
+   "placement": "UnderSeaWater",
+   "_file": "aquatic-coral.json"
+  },
+  {
+   "blockCodes": [
+    "reefblock-brown",
+    "reefblock-green"
+   ],
+   "chance": 0.01,
+   "minTemp": 5,
+   "maxTemp": 25,
+   "minRain": 0,
+   "maxRain": 1,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 10
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 10
+   },
+   "minWaterDepth": 4,
+   "maxWaterDepth": 20,
+   "attributes": {
+    "CoralMinSize": 800,
+    "CoralRandomSize": 400,
+    "CoralVerticalGrowChance": 0.7,
+    "CoralBase": [
+     "reefblock-brown",
+     "reefblock-green",
+     "reefblock-tan"
+    ],
+    "CoralstructureChance": 0.5,
+    "Coralstructure": [
+     "reefstructure-brown",
+     "reefstructure-green",
+     "reefstructure-tan"
+    ],
+    "CoralPlantsChance": 0.05,
+    "CoralPlants": {
+     "aquatic-seagrass-green-section": {
+      "Height": {
+       "avg": 2,
+       "var": 2
+      },
+      "Chance": 0.5
+     },
+     "aquatic-kelp-section": {
+      "Height": {
+       "avg": 3,
+       "var": 1
+      },
+      "Chance": 0.5
+     }
+    },
+    "CoralShelveChance": 0.3,
+    "CoralShelve": [
+     "reefledge-tan-north"
+    ],
+    "CoralDecorChance": 0.4,
+    "CoralDecor": [
+     "aquatic-decor-barnacles-*",
+     "aquatic-decor-barnacles-*",
+     "aquatic-decor-crust-tan",
+     "aquatic-decor-shroom-brown"
+    ],
+    "StructureDecor": [
+     "aquatic-decor-crust-tan",
+     "aquatic-decor-shroom-brown"
+    ],
+    "CoralChance": 0.95,
+    "Coral": [
+     "coral-branched-brown-*",
+     "coral-branched-tan-*",
+     "coral-shelf-short-tan-*",
+     "coral-shelf-short-brown-*",
+     "coral-shelf-short-tan-*",
+     "coral-shelf-short-brown-*",
+     "coral-shelf-short-tan-*",
+     "coral-shelf-short-brown-*",
+     "coral-shelf-short-tan-*",
+     "coral-shelf-short-brown-*",
+     "coral-shelf-short-tan-*",
+     "coral-shelf-short-brown-*",
+     "coral-shelf-short-tan-*",
+     "coral-shelf-short-brown-*",
+     "coral-tube-brown-*",
+     "coral-tube-green-*",
+     "coral-sponge-smooth-brown-*"
+    ],
+    "CoralReplaceOtherPatches": 0.85,
+    "CoralBaseHeight": 2
+   },
+   "placement": "UnderSeaWater",
+   "_file": "aquatic-coral.json"
+  },
+  {
+   "blockCodes": [
+    "reefblock-red",
+    "reefblock-tan",
+    "reefblock-yellow"
+   ],
+   "chance": 0.02,
+   "minTemp": 25,
+   "maxTemp": 40,
+   "minRain": 0,
+   "maxRain": 1,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 10
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 10
+   },
+   "minWaterDepth": 4,
+   "maxWaterDepth": 20,
+   "attributes": {
+    "CoralMinSize": 800,
+    "CoralRandomSize": 400,
+    "CoralVerticalGrowChance": 0.7,
+    "CoralPlantsChance": 0.05,
+    "CoralShelveChance": 0.3,
+    "CoralDecorChance": 0.5,
+    "CoralstructureChance": 0.5,
+    "CoralPlants": {
+     "aquatic-seagrass-*-section": {
+      "Height": {
+       "avg": 2,
+       "var": 2
+      },
+      "Chance": 0.5
+     },
+     "aquatic-kelp-section": {
+      "Height": {
+       "avg": 3,
+       "var": 1
+      },
+      "Chance": 0.5
+     }
+    },
+    "CoralBase": [
+     "reefblock-red",
+     "reefblock-tan",
+     "reefblock-yellow"
+    ],
+    "Coralstructure": [
+     "reefstructure-red",
+     "reefstructure-tan",
+     "reefstructure-yellow"
+    ],
+    "CoralShelve": [
+     "reefledge-red-north",
+     "reefledge-tan-north"
+    ],
+    "CoralDecor": [
+     "aquatic-decor-barnacles-*",
+     "aquatic-decor-ribbon-red",
+     "aquatic-decor-ribbon-yellow",
+     "aquatic-decor-crust-brown",
+     "aquatic-decor-crust-orange",
+     "aquatic-decor-crust-tan",
+     "aquatic-decor-fringe-red",
+     "aquatic-decor-fringe-white",
+     "aquatic-decor-fringe-yellow",
+     "aquatic-decor-shroom-brown",
+     "aquatic-decor-shroom-red"
+    ],
+    "StructureDecor": [
+     "aquatic-decor-crust-brown",
+     "aquatic-decor-crust-orange",
+     "aquatic-decor-crust-tan",
+     "aquatic-decor-fringe-red",
+     "aquatic-decor-fringe-white",
+     "aquatic-decor-fringe-yellow",
+     "aquatic-decor-shroom-brown",
+     "aquatic-decor-shroom-red"
+    ],
+    "Coral": [
+     "coral-brain-yellow-*",
+     "coral-brain-red-*",
+     "coral-brain-tan-*",
+     "coral-fan-red-*",
+     "coral-fan-yellow-*",
+     "coral-shrub-orange-*",
+     "coral-branched-red-*",
+     "coral-branched-tan-*",
+     "coral-branched-yellow-*",
+     "coral-shelf-short-tan*",
+     "coral-tube-pink-*",
+     "coral-tube-red-*",
+     "coral-tube-orange-*",
+     "coral-sponge-smooth-dead-*",
+     "coral-sponge-smooth-red-*",
+     "coral-sponge-smooth-yellow-*",
+     "coral-sponge-lumpy-dead-*",
+     "coral-sponge-lumpy-red-*",
+     "coral-sponge-lumpy-yellow-*"
+    ],
+    "CoralReplaceOtherPatches": 0.65,
+    "CoralBaseHeight": 2
+   },
+   "placement": "UnderSeaWater",
+   "_file": "aquatic-coral.json"
+  },
+  {
+   "blockCodes": [
+    "reefblock-red",
+    "reefblock-yellow"
+   ],
+   "chance": 0.02,
+   "minTemp": 25,
+   "maxTemp": 40,
+   "minRain": 0,
+   "maxRain": 1,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 10
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 10
+   },
+   "minWaterDepth": 4,
+   "maxWaterDepth": 18,
+   "attributes": {
+    "CoralMinSize": 800,
+    "CoralRandomSize": 400,
+    "CoralVerticalGrowChance": 0.7,
+    "CoralPlantsChance": 0.05,
+    "CoralShelveChance": 0.3,
+    "CoralDecorChance": 0.5,
+    "CoralstructureChance": 0.5,
+    "CoralPlants": {
+     "aquatic-seagrass-orange-section": {
+      "Height": {
+       "avg": 2,
+       "var": 2
+      },
+      "Chance": 0.5
+     },
+     "aquatic-seagrass-red-section": {
+      "Height": {
+       "avg": 2,
+       "var": 2
+      },
+      "Chance": 0.5
+     },
+     "aquatic-seagrass-yellow-section": {
+      "Height": {
+       "avg": 2,
+       "var": 2
+      },
+      "Chance": 0.5
+     }
+    },
+    "CoralBase": [
+     "reefblock-red",
+     "reefblock-yellow"
+    ],
+    "Coralstructure": [
+     "reefstructure-red",
+     "reefstructure-yellow"
+    ],
+    "CoralShelve": [
+     "reefledge-red-north"
+    ],
+    "CoralDecor": [
+     "aquatic-decor-barnacles-*",
+     "aquatic-decor-ribbon-red",
+     "aquatic-decor-ribbon-yellow",
+     "aquatic-decor-crust-orange",
+     "aquatic-decor-crust-red",
+     "aquatic-decor-fringe-red",
+     "aquatic-decor-fringe-yellow",
+     "aquatic-decor-shroom-orange",
+     "aquatic-decor-shroom-red",
+     "aquatic-decor-shroom-yellow"
+    ],
+    "StructureDecor": [
+     "aquatic-decor-fringe-red",
+     "aquatic-decor-fringe-yellow"
+    ],
+    "Coral": [
+     "coral-fan-orange-*",
+     "coral-fan-red-*",
+     "coral-fan-yellow-*",
+     "coral-shrub-orange-*",
+     "coral-shrub-red-*",
+     "coral-shrub-yellow-*",
+     "coral-branched-red-*",
+     "coral-branched-yellow-*",
+     "coral-tube-orange-*",
+     "coral-tube-pink-*",
+     "coral-tube-red-*",
+     "coral-tube-yellow-*",
+     "coral-sponge-vase-dead-*",
+     "coral-sponge-vase-red-*",
+     "coral-sponge-vase-yellow-*"
+    ],
+    "CoralReplaceOtherPatches": 0.65,
+    "CoralBaseHeight": 2
+   },
+   "placement": "UnderSeaWater",
+   "_file": "aquatic-coral.json"
+  },
+  {
+   "mapCode": "hornwort",
+   "blockCodes": [
+    "aquatic-hornwort-section"
+   ],
+   "minTemp": -10,
+   "maxTemp": 40,
+   "minRain": 0,
+   "maxRain": 1,
+   "quantity": {
+    "avg": 25,
+    "var": 15
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 12
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 12
+   },
+   "chance": 3,
+   "minWaterDepth": 4,
+   "maxWaterDepth": 15,
+   "attributes": {
+    "height": {
+     "avg": 2,
+     "var": 2
+    }
+   },
+   "placement": "UnderWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "mapCode": "muskgrass",
+   "blockCodes": [
+    "aquatic-muskgrass-section"
+   ],
+   "minTemp": -10,
+   "maxTemp": 40,
+   "minRain": 0,
+   "maxRain": 1,
+   "quantity": {
+    "avg": 25,
+    "var": 15
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 12
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 12
+   },
+   "chance": 3,
+   "minWaterDepth": 4,
+   "maxWaterDepth": 15,
+   "attributes": {
+    "height": {
+     "avg": 2,
+     "var": 2
+    }
+   },
+   "placement": "UnderWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "mapCode": "spikedmilfoil",
+   "blockCodes": [
+    "aquatic-milfoilspiked-section"
+   ],
+   "minTemp": -10,
+   "maxTemp": 40,
+   "minRain": 0,
+   "maxRain": 1,
+   "quantity": {
+    "avg": 25,
+    "var": 15
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 12
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 12
+   },
+   "chance": 3,
+   "minWaterDepth": 1,
+   "maxWaterDepth": 8,
+   "attributes": {
+    "height": {
+     "avg": 2,
+     "var": 2
+    }
+   },
+   "placement": "UnderWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "mapCode": "northernmilfoil",
+   "blockCodes": [
+    "aquatic-milfoilnorthern-section"
+   ],
+   "minTemp": -10,
+   "maxTemp": 40,
+   "minRain": 0,
+   "maxRain": 1,
+   "quantity": {
+    "avg": 25,
+    "var": 15
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 12
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 12
+   },
+   "chance": 3,
+   "minWaterDepth": 1,
+   "maxWaterDepth": 8,
+   "attributes": {
+    "height": {
+     "avg": 2,
+     "var": 2
+    }
+   },
+   "placement": "UnderWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "mapCode": "watercrowfoot",
+   "blockCodes": [
+    "aquatic-watercrowfoot-section"
+   ],
+   "minTemp": -10,
+   "maxTemp": 40,
+   "minRain": 0.5,
+   "quantity": {
+    "avg": 25,
+    "var": 15
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 12
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 12
+   },
+   "chance": 3,
+   "minWaterDepth": 2,
+   "maxWaterDepth": 8,
+   "attributes": {
+    "flowerChance": 0.3,
+    "height": {
+     "avg": 3,
+     "var": 2
+    }
+   },
+   "placement": "UnderWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "mapCode": "feathermilfoil",
+   "blockCodes": [
+    "aquaticplant-milfoilfeather"
+   ],
+   "minTemp": -10,
+   "maxTemp": 40,
+   "minRain": 0.3,
+   "quantity": {
+    "avg": 20,
+    "var": 10
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 12
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 12
+   },
+   "chance": 2,
+   "minWaterDepth": 3,
+   "maxWaterDepth": 7,
+   "placement": "UnderWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "mapCode": "sealeek",
+   "blockCodes": [
+    "aquaticplant-sealace"
+   ],
+   "minTemp": -10,
+   "maxTemp": 25,
+   "minRain": 0,
+   "quantity": {
+    "avg": 20,
+    "var": 10
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 15
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 15
+   },
+   "chance": 1,
+   "minWaterDepth": 1,
+   "maxWaterDepth": 10,
+   "placement": "UnderSeaWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "mapCode": "pepperdulse",
+   "blockCodes": [
+    "aquaticplant-irishmoss"
+   ],
+   "minTemp": -10,
+   "maxTemp": 25,
+   "minRain": 0,
+   "quantity": {
+    "avg": 20,
+    "var": 10
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 15
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 15
+   },
+   "chance": 0.5,
+   "minWaterDepth": 1,
+   "maxWaterDepth": 6,
+   "placement": "UnderSeaWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "mapCode": "pepperdulse",
+   "blockCodes": [
+    "aquaticplant-bladderwrack"
+   ],
+   "minTemp": -10,
+   "maxTemp": 25,
+   "minRain": 0,
+   "quantity": {
+    "avg": 20,
+    "var": 10
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 15
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 15
+   },
+   "chance": 0.5,
+   "minWaterDepth": 3,
+   "maxWaterDepth": 10,
+   "placement": "UnderSeaWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "seaweed-section"
+   ],
+   "minTemp": -6,
+   "maxTemp": 40,
+   "minRain": 0,
+   "maxRain": 1,
+   "quantity": {
+    "avg": 25,
+    "var": 15
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 12
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 12
+   },
+   "chance": 1,
+   "minWaterDepth": 5,
+   "maxWaterDepth": 20,
+   "attributes": {
+    "height": {
+     "avg": 4,
+     "var": 3
+    }
+   },
+   "placement": "UnderSeaWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "seaweed-section"
+   ],
+   "minTemp": -6,
+   "maxTemp": 40,
+   "minRain": 0,
+   "maxRain": 1,
+   "quantity": {
+    "avg": 5,
+    "var": 5
+   },
+   "chance": 1,
+   "minWaterDepth": 5,
+   "maxWaterDepth": 20,
+   "attributes": {
+    "height": {
+     "avg": 3,
+     "var": 2
+    }
+   },
+   "placement": "UnderSeaWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "aquatic-kelp-section"
+   ],
+   "minTemp": -20,
+   "maxTemp": 12,
+   "minRain": 0.4,
+   "quantity": {
+    "avg": 25,
+    "var": 15
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 12
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 12
+   },
+   "chance": 1,
+   "minWaterDepth": 6,
+   "maxWaterDepth": 20,
+   "attributes": {
+    "height": {
+     "avg": 7,
+     "var": 5
+    }
+   },
+   "placement": "UnderSeaWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "aquatic-seagrass-green-section"
+   ],
+   "minTemp": -8,
+   "maxTemp": 40,
+   "minRain": 0.5,
+   "quantity": {
+    "avg": 25,
+    "var": 15
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 12
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 12
+   },
+   "chance": 0.5,
+   "minWaterDepth": 2,
+   "maxWaterDepth": 10,
+   "attributes": {
+    "height": {
+     "avg": 1.25,
+     "var": 0.5
+    }
+   },
+   "placement": "UnderSeaWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "aquatic-seagrass-green-section"
+   ],
+   "minTemp": 0,
+   "maxTemp": 40,
+   "minRain": 0.5,
+   "quantity": {
+    "avg": 25,
+    "var": 15
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 12
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 12
+   },
+   "chance": 0.5,
+   "minWaterDepth": 6,
+   "maxWaterDepth": 16,
+   "attributes": {
+    "height": {
+     "avg": 3,
+     "var": 2
+    }
+   },
+   "placement": "UnderSeaWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "seashell-*"
+   ],
+   "minTemp": 11,
+   "maxTemp": 40,
+   "minRain": 0.3,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.2,
+   "minWaterDepth": 2,
+   "maxWaterDepth": 16,
+   "placement": "UnderSeaWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "seashell-clam-*",
+    "seashell-turritella-*"
+   ],
+   "minTemp": 11,
+   "maxTemp": 40,
+   "minRain": 0.3,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.2,
+   "minWaterDepth": 2,
+   "maxWaterDepth": 16,
+   "placement": "UnderWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "seashell-clam-plain",
+    "seashell-clam-latte",
+    "seashell-clam-cinnamon",
+    "seashell-scallop-latte",
+    "seashell-scallop-plain",
+    "seashell-scallop-cinnamon",
+    "seashell-seastar-plain",
+    "seashell-seastar-latte",
+    "seashell-seastar-cinnamon",
+    "seashell-turritella-plain",
+    "seashell-turritella-latte",
+    "seashell-turritella-cinnamon",
+    "seashell-volute-latte",
+    "seashell-volute-plain",
+    "seashell-volute-cinnamon"
+   ],
+   "minTemp": -20,
+   "maxTemp": 11,
+   "minRain": 0.3,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.2,
+   "minWaterDepth": 2,
+   "maxWaterDepth": 16,
+   "placement": "UnderSeaWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "seashell-clam-plain",
+    "seashell-clam-latte",
+    "seashell-clam-cinnamon",
+    "seashell-turritella-plain",
+    "seashell-turritella-latte",
+    "seashell-turritella-cinnamon"
+   ],
+   "minTemp": -20,
+   "maxTemp": 11,
+   "minRain": 0.3,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.2,
+   "minWaterDepth": 2,
+   "maxWaterDepth": 16,
+   "placement": "UnderWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "seashell-clam-plain",
+    "seashell-clam-latte",
+    "seashell-turritella-plain",
+    "seashell-turritella-latte"
+   ],
+   "minTemp": -5,
+   "minForest": 0,
+   "minRain": 0.3,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 2,
+   "placement": "NearWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "seashell-clam-plain",
+    "seashell-clam-latte",
+    "seashell-turritella-plain",
+    "seashell-turritella-latte"
+   ],
+   "minTemp": -5,
+   "minForest": 0,
+   "minRain": 0.3,
+   "quantity": {
+    "avg": 3,
+    "var": 6
+   },
+   "chance": 0.3,
+   "placement": "NearWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "seashell-clam-plain",
+    "seashell-clam-latte",
+    "seashell-turritella-plain",
+    "seashell-turritella-latte"
+   ],
+   "minTemp": -5,
+   "minForest": 0,
+   "maxRain": 0.3,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.4,
+   "placement": "NearWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "seashell-clam-plain",
+    "seashell-clam-latte",
+    "seashell-turritella-plain",
+    "seashell-turritella-latte"
+   ],
+   "minTemp": -5,
+   "minForest": 0,
+   "maxRain": 0.3,
+   "quantity": {
+    "avg": 3,
+    "var": 6
+   },
+   "chance": 0.1,
+   "placement": "NearWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "flotsam-driftwood-*"
+   ],
+   "minTemp": -10,
+   "minForest": 0,
+   "minRain": 0.3,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 4,
+   "placement": "NearWater",
+   "_file": "aquatic.json"
+  },
+  {
+   "blockCodes": [
+    "fruitingbush-wild-blackcurrant-free"
+   ],
+   "minTemp": -2,
+   "maxTemp": 23,
+   "minRain": 0.3,
+   "maxRain": 0.7,
+   "minFertility": 0.25,
+   "maxFertility": 0.6,
+   "chance": 0.12,
+   "maxForest": 0.5,
+   "maxY": 0.62,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 2,
+    "var": 4
+   },
+   "_file": "berrybush.json"
+  },
+  {
+   "blockCodes": [
+    "fruitingbush-wild-redcurrant-free"
+   ],
+   "minTemp": -3,
+   "maxTemp": 22,
+   "minRain": 0.3,
+   "maxRain": 0.7,
+   "minFertility": 0.25,
+   "maxFertility": 0.6,
+   "chance": 0.12,
+   "maxForest": 0.4,
+   "maxY": 0.62,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 2,
+    "var": 4
+   },
+   "_file": "berrybush.json"
+  },
+  {
+   "blockCodes": [
+    "fruitingbush-wild-whitecurrant-free"
+   ],
+   "minTemp": 0,
+   "maxTemp": 24,
+   "minRain": 0.3,
+   "maxRain": 0.7,
+   "minFertility": 0.25,
+   "maxFertility": 0.6,
+   "chance": 0.03,
+   "maxForest": 0.4,
+   "maxY": 0.62,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 2,
+    "var": 4
+   },
+   "_file": "berrybush.json"
+  },
+  {
+   "blockCodes": [
+    "fruitingbush-wild-blueberry-free"
+   ],
+   "minTemp": -2,
+   "maxTemp": 18,
+   "minRain": 0.3,
+   "maxRain": 0.7,
+   "maxFertility": 0.5,
+   "chance": 0.1,
+   "minForest": 0.5,
+   "maxY": 0.85,
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 15
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 15
+   },
+   "quantity": {
+    "avg": 5,
+    "var": 12
+   },
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "berrybush.json"
+  },
+  {
+   "blockCodes": [
+    "fruitingbush-wild-cranberry-free"
+   ],
+   "minTemp": -2,
+   "maxTemp": 18,
+   "minRain": 0.45,
+   "maxRain": 1,
+   "maxFertility": 1,
+   "chance": 0.08,
+   "maxForest": 0.7,
+   "maxY": 0.4,
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 15
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 15
+   },
+   "quantity": {
+    "avg": 5,
+    "var": 12
+   },
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "berrybush.json"
+  },
+  {
+   "blockCodes": [
+    "fruitingbush-wild-strawberry-free"
+   ],
+   "minTemp": -2,
+   "maxTemp": 18,
+   "minRain": 0.45,
+   "maxRain": 1,
+   "maxFertility": 1,
+   "chance": 0.08,
+   "minForest": 0.6,
+   "maxY": 0.4,
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 10
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 10
+   },
+   "quantity": {
+    "avg": 10,
+    "var": 24
+   },
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "berrybush.json"
+  },
+  {
+   "blockCodes": [
+    "fruitingbush-wild-beautyberry-free"
+   ],
+   "minTemp": 10,
+   "maxTemp": 22,
+   "minRain": 0.45,
+   "maxRain": 1,
+   "maxFertility": 1,
+   "chance": 0.08,
+   "maxForest": 0.4,
+   "maxY": 0.4,
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 15
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 15
+   },
+   "quantity": {
+    "avg": 5,
+    "var": 12
+   },
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "berrybush.json"
+  },
+  {
+   "blockCodes": [
+    "fruitingbush-wild-cloudberry-free"
+   ],
+   "minTemp": -20,
+   "maxTemp": -3,
+   "minRain": 0.5,
+   "maxFertility": 0.5,
+   "chance": 0.02,
+   "maxForest": 0.7,
+   "maxY": 0.1,
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 10
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 10
+   },
+   "quantity": {
+    "avg": 10,
+    "var": 8
+   },
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "berrybush.json"
+  },
+  {
+   "blockCodes": [
+    "fruitingbush-wild-blackberry-free"
+   ],
+   "minTemp": -2,
+   "maxTemp": 23,
+   "minRain": 0.35,
+   "maxFertility": 0.8,
+   "chance": 0.08,
+   "minForest": 0.5,
+   "maxY": 0.8,
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 5,
+    "var": 2
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 5,
+    "var": 2
+   },
+   "quantity": {
+    "avg": 7,
+    "var": 10
+   },
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "berrybush.json"
+  },
+  {
+   "blockCodes": [
+    "fruitingbush-wild-raspberry-free"
+   ],
+   "minTemp": -15,
+   "maxTemp": 10,
+   "minRain": 0.3,
+   "minFertility": 0.6,
+   "chance": 0.08,
+   "maxForest": 0.4,
+   "maxY": 0.62,
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 5,
+    "var": 2
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 5,
+    "var": 2
+   },
+   "quantity": {
+    "dist": "invexp",
+    "avg": 0,
+    "var": 15
+   },
+   "_file": "berrybush.json"
+  },
+  {
+   "blockCodes": [
+    "crop-spelt-4",
+    "crop-spelt-6",
+    "crop-spelt-8",
+    "crop-spelt-9",
+    "crop-spelt-2"
+   ],
+   "minTemp": 3,
+   "maxTemp": 26,
+   "minRain": 0.38,
+   "maxRain": 0.75,
+   "maxForest": 0.5,
+   "quantity": {
+    "avg": 13.3,
+    "var": 13.3
+   },
+   "chance": 0.036,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-rye-4",
+    "crop-rye-6",
+    "crop-rye-8",
+    "crop-rye-9",
+    "crop-rye-2"
+   ],
+   "minTemp": -10,
+   "maxTemp": 14,
+   "minRain": 0.35,
+   "maxRain": 0.75,
+   "maxForest": 0.5,
+   "quantity": {
+    "avg": 13.3,
+    "var": 13.3
+   },
+   "chance": 0.036,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-flax-4",
+    "crop-flax-6",
+    "crop-flax-8",
+    "crop-flax-9",
+    "crop-flax-2"
+   ],
+   "minTemp": 3,
+   "maxTemp": 31,
+   "minRain": 0.35,
+   "maxRain": 0.75,
+   "maxForest": 0.5,
+   "quantity": {
+    "avg": 13.3,
+    "var": 13.3
+   },
+   "chance": 0.09,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-soybean-4",
+    "crop-soybean-6",
+    "crop-soybean-9",
+    "crop-soybean-11"
+   ],
+   "minTemp": 20,
+   "maxTemp": 40,
+   "minRain": 0.35,
+   "maxRain": 0.75,
+   "maxForest": 1,
+   "quantity": {
+    "avg": 5,
+    "var": 5
+   },
+   "chance": 0.0335,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-carrot-3",
+    "crop-carrot-4",
+    "crop-carrot-5"
+   ],
+   "minTemp": 5,
+   "maxTemp": 24,
+   "minRain": 0.35,
+   "maxRain": 0.75,
+   "maxForest": 0.6,
+   "quantity": {
+    "avg": 5,
+    "var": 5
+   },
+   "chance": 0.04,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-onion-2",
+    "crop-onion-4",
+    "crop-onion-6"
+   ],
+   "minTemp": 3,
+   "maxTemp": 29,
+   "minRain": 0.38,
+   "maxRain": 0.75,
+   "maxForest": 0.6,
+   "quantity": {
+    "avg": 5,
+    "var": 5
+   },
+   "chance": 0.03,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-parsnip-2",
+    "crop-parsnip-4",
+    "crop-parsnip-5"
+   ],
+   "minTemp": 1,
+   "maxTemp": 22,
+   "minRain": 0.38,
+   "maxRain": 0.75,
+   "maxForest": 0.65,
+   "quantity": {
+    "avg": 5,
+    "var": 5
+   },
+   "chance": 0.015,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-turnip-2",
+    "crop-turnip-3",
+    "crop-turnip-5"
+   ],
+   "minTemp": 1,
+   "maxTemp": 26,
+   "minRain": 0.38,
+   "maxRain": 0.75,
+   "maxForest": 0.65,
+   "quantity": {
+    "avg": 5,
+    "var": 5
+   },
+   "chance": 0.03,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-rice-4",
+    "crop-rice-6",
+    "crop-rice-8",
+    "crop-rice-9",
+    "crop-rice-2",
+    "crop-rice-10"
+   ],
+   "minTemp": 22,
+   "maxTemp": 40,
+   "minRain": 0.5,
+   "maxRain": 1,
+   "maxForest": 0.5,
+   "quantity": {
+    "avg": 13.3,
+    "var": 13.3
+   },
+   "chance": 0.036,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-cassava-3",
+    "crop-cassava-5",
+    "crop-cassava-7",
+    "crop-cassava-9"
+   ],
+   "minTemp": 23,
+   "maxTemp": 48,
+   "minRain": 0.28,
+   "maxRain": 0.6,
+   "minForest": 0.1,
+   "maxForest": 0.4,
+   "quantity": {
+    "avg": 4,
+    "var": 3
+   },
+   "chance": 0.07,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-amaranth-3",
+    "crop-amaranth-6",
+    "crop-amaranth-8",
+    "crop-amaranth-9"
+   ],
+   "minTemp": 17,
+   "maxTemp": 42,
+   "minRain": 0.35,
+   "maxRain": 0.8,
+   "minForest": 0.1,
+   "maxForest": 0.4,
+   "quantity": {
+    "avg": 16,
+    "var": 8
+   },
+   "chance": 0.07,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-pineapple-4",
+    "crop-pineapple-6",
+    "crop-pineapple-9",
+    "crop-pineapple-13",
+    "crop-pineapple-15",
+    "crop-pineapple-16",
+    "crop-pineapple-16"
+   ],
+   "minTemp": 26,
+   "maxTemp": 45,
+   "minRain": 0.7,
+   "maxRain": 1,
+   "minForest": 0.6,
+   "maxForest": 1,
+   "quantity": {
+    "avg": 3,
+    "var": 5
+   },
+   "chance": 0.09,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-peanut-4",
+    "crop-peanut-6",
+    "crop-peanut-8",
+    "crop-peanut-9",
+    "crop-peanut-9",
+    "crop-peanut-2"
+   ],
+   "minTemp": 25,
+   "maxTemp": 40,
+   "minRain": 0.5,
+   "maxRain": 1,
+   "maxForest": 0.7,
+   "quantity": {
+    "avg": 5,
+    "var": 5
+   },
+   "chance": 0.02,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-sunflower-3",
+    "crop-sunflower-6",
+    "crop-sunflower-8",
+    "crop-sunflower-9",
+    "crop-sunflower-9"
+   ],
+   "minTemp": 15,
+   "maxTemp": 36,
+   "minRain": 0.3,
+   "maxRain": 0.65,
+   "maxForest": 0.3,
+   "quantity": {
+    "avg": 13.3,
+    "var": 13.3
+   },
+   "chance": 0.06,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-fennel-3",
+    "crop-fennel-6",
+    "crop-fennel-8",
+    "crop-fennel-9",
+    "crop-fennel-9"
+   ],
+   "minTemp": -10,
+   "maxTemp": 18,
+   "minRain": 0.3,
+   "maxRain": 0.8,
+   "maxForest": 0.3,
+   "quantity": {
+    "avg": 5,
+    "var": 3
+   },
+   "chance": 0.02,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "crop-licorice-3",
+    "crop-licorice-6",
+    "crop-licorice-8",
+    "crop-licorice-9",
+    "crop-licorice-9"
+   ],
+   "minTemp": 18,
+   "maxTemp": 36,
+   "minRain": 0.3,
+   "maxRain": 0.6,
+   "maxForest": 0.25,
+   "quantity": {
+    "avg": 5,
+    "var": 3
+   },
+   "chance": 0.02,
+   "_file": "crop.json"
+  },
+  {
+   "blockCodes": [
+    "tallfern"
+   ],
+   "minTemp": 25,
+   "minForest": 0.5,
+   "minRain": 0.7,
+   "minFertility": 0.25,
+   "quantity": {
+    "avg": 25,
+    "var": 20
+   },
+   "chance": 3,
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "fern.json"
+  },
+  {
+   "blockCodes": [
+    "fern-eaglefern"
+   ],
+   "minTemp": -12,
+   "maxTemp": 10,
+   "minForest": 0.5,
+   "minRain": 0.4,
+   "minFertility": 0.25,
+   "quantity": {
+    "avg": 5,
+    "var": 3
+   },
+   "chance": 3,
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "fern.json"
+  },
+  {
+   "blockCodes": [
+    "fern-eaglefern"
+   ],
+   "minTemp": -12,
+   "maxTemp": 10,
+   "minShrub": 0.5,
+   "minRain": 0.4,
+   "minFertility": 0.25,
+   "quantity": {
+    "avg": 5,
+    "var": 3
+   },
+   "chance": 1.75,
+   "_file": "fern.json"
+  },
+  {
+   "blockCodes": [
+    "fern-cinnamonfern"
+   ],
+   "minTemp": -3,
+   "maxTemp": 15,
+   "minForest": 0.5,
+   "minRain": 0.75,
+   "minFertility": 0.25,
+   "quantity": {
+    "avg": 5,
+    "var": 3
+   },
+   "chance": 3,
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "fern.json"
+  },
+  {
+   "blockCodes": [
+    "fern-deerfern"
+   ],
+   "minTemp": 2,
+   "maxTemp": 20,
+   "minForest": 0.5,
+   "minRain": 0.75,
+   "minFertility": 0.25,
+   "quantity": {
+    "avg": 5,
+    "var": 3
+   },
+   "chance": 3,
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "fern.json"
+  },
+  {
+   "blockCodes": [
+    "fern-hartstongue"
+   ],
+   "minTemp": 15,
+   "maxTemp": 40,
+   "minForest": 0,
+   "minY": 0,
+   "minRain": 0.75,
+   "minFertility": 0.25,
+   "quantity": {
+    "avg": 10,
+    "var": 3
+   },
+   "chance": 3,
+   "_file": "fern.json"
+  },
+  {
+   "blockCodes": [
+    "tallfern"
+   ],
+   "minTemp": 22,
+   "minForest": 0.5,
+   "minRain": 0.7,
+   "minFertility": 0.25,
+   "quantity": {
+    "avg": 5,
+    "var": 3
+   },
+   "chance": 4,
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "fern.json"
+  },
+  {
+   "blockCodes": [
+    "flower-catmint-free"
+   ],
+   "minTemp": 5,
+   "maxTemp": 19,
+   "minForest": 0.1,
+   "maxForest": 0.5,
+   "minRain": 0.39,
+   "maxRain": 0.86,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 8,
+    "var": 15
+   },
+   "chance": 0.2,
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-lupine-blue-free"
+   ],
+   "minTemp": 1,
+   "maxTemp": 19,
+   "minForest": 0,
+   "maxForest": 0.35,
+   "minRain": 0.3,
+   "maxRain": 0.8,
+   "maxFertility": 0.4,
+   "chance": 0.014,
+   "maxY": 1,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 110,
+    "var": 250
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 15
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 15
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-lupine-purple-free"
+   ],
+   "minTemp": 1,
+   "maxTemp": 19,
+   "minForest": 0,
+   "maxForest": 0.35,
+   "minRain": 0.3,
+   "maxRain": 0.8,
+   "maxFertility": 0.4,
+   "chance": 0.014,
+   "maxY": 1,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 110,
+    "var": 250
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 15
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 15
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-lupine-purple-free"
+   ],
+   "minTemp": 1,
+   "maxTemp": 19,
+   "minForest": 0,
+   "maxForest": 0.35,
+   "minRain": 0.3,
+   "maxRain": 0.8,
+   "maxFertility": 0.4,
+   "chance": 0.003,
+   "maxY": 1,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 110,
+    "var": 250
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 15
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 15
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-woad-free"
+   ],
+   "minTemp": -2,
+   "maxTemp": 21,
+   "minForest": 0,
+   "maxForest": 0.35,
+   "minRain": 0.25,
+   "maxRain": 0.7,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.01,
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-woad-free"
+   ],
+   "minTemp": -2,
+   "maxTemp": 21,
+   "minForest": 0,
+   "maxForest": 0.35,
+   "minRain": 0.25,
+   "maxRain": 0.7,
+   "quantity": {
+    "avg": 8,
+    "var": 8
+   },
+   "chance": 0.2,
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-forgetmenot-free"
+   ],
+   "minTemp": 7,
+   "maxTemp": 20,
+   "minForest": 0,
+   "maxForest": 0.4,
+   "minRain": 0.4,
+   "maxRain": 0.8,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.4,
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-wilddaisy-free"
+   ],
+   "minTemp": 7,
+   "maxTemp": 20,
+   "minForest": 0,
+   "maxForest": 0.31,
+   "minRain": 0.4,
+   "maxRain": 0.75,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.6,
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-cowparsley-free"
+   ],
+   "minTemp": 2,
+   "maxTemp": 20,
+   "minForest": 0,
+   "maxForest": 0.35,
+   "minRain": 0.4,
+   "maxRain": 0.8,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.5,
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-cowparsley-free"
+   ],
+   "minTemp": 2,
+   "maxTemp": 20,
+   "minForest": 0,
+   "maxForest": 0.35,
+   "minRain": 0.4,
+   "maxRain": 0.8,
+   "quantity": {
+    "avg": 10,
+    "var": 10
+   },
+   "chance": 0.04,
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-cornflower-free"
+   ],
+   "minTemp": 3,
+   "maxTemp": 23,
+   "minForest": 0.1,
+   "maxForest": 0.45,
+   "minRain": 0.35,
+   "maxRain": 0.75,
+   "quantity": {
+    "avg": 8,
+    "var": 8
+   },
+   "chance": 0.04,
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-edelweiss-free"
+   ],
+   "minTemp": -1,
+   "maxTemp": 12,
+   "minForest": 0,
+   "maxForest": 0.7,
+   "minRain": 0.3,
+   "maxRain": 0.8,
+   "quantity": {
+    "avg": 1.5,
+    "var": 2
+   },
+   "chance": 0.75,
+   "minY": 0.65,
+   "maxY": 1,
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-bluebell-free"
+   ],
+   "minTemp": -5,
+   "maxTemp": 15,
+   "minForest": 0.8,
+   "minRain": 0.45,
+   "maxRain": 0.88,
+   "chance": 0.01,
+   "maxY": 0.6,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 1800,
+    "var": 50
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 30
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 30
+   },
+   "placement": "UnderTrees",
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-ghostpipewhite-free"
+   ],
+   "minTemp": -12,
+   "maxTemp": 12,
+   "minForest": 0.3,
+   "minRain": 0.5,
+   "chance": 0.3,
+   "maxY": 0.72,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 2,
+    "var": 1
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 5
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 5
+   },
+   "placement": "UnderTrees",
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-ghostpipepink-free"
+   ],
+   "minTemp": -12,
+   "maxTemp": 12,
+   "minForest": 0.3,
+   "minRain": 0.5,
+   "chance": 0.15,
+   "maxY": 0.72,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 2,
+    "var": 1
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 5
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 5
+   },
+   "placement": "UnderTrees",
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-ghostpipered-free"
+   ],
+   "minTemp": -12,
+   "maxTemp": 12,
+   "minForest": 0.3,
+   "minRain": 0.5,
+   "chance": 0.05,
+   "maxY": 0.72,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 2,
+    "var": 1
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 5
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 5
+   },
+   "placement": "UnderTrees",
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-daffodil-free"
+   ],
+   "minTemp": 11,
+   "maxTemp": 28,
+   "minForest": 0,
+   "maxForest": 0.3,
+   "minRain": 0.5,
+   "chance": 0.05,
+   "maxY": 0.75,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 6,
+    "var": 4
+   },
+   "offsetX": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 3
+   },
+   "offsetZ": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 3
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-mugwort-free"
+   ],
+   "minTemp": 11,
+   "maxTemp": 28,
+   "minForest": 0,
+   "maxForest": 0.3,
+   "minRain": 0.5,
+   "chance": 0.5,
+   "maxY": 0.1,
+   "placement": "NearWater",
+   "quantity": {
+    "dist": "invexp",
+    "avg": 25,
+    "var": 10
+   },
+   "offsetX": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 8
+   },
+   "offsetZ": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 8
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-redtopgrass-free"
+   ],
+   "minTemp": 0,
+   "maxTemp": 20,
+   "minForest": 0,
+   "maxForest": 0.2,
+   "minRain": 0.42,
+   "maxRain": 1,
+   "chance": 0.03,
+   "maxY": 0.72,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 75,
+    "var": 250
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 24
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 24
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-heather-free"
+   ],
+   "minTemp": 2,
+   "maxTemp": 15,
+   "minForest": 0,
+   "maxForest": 0.35,
+   "minRain": 0.4,
+   "maxRain": 1,
+   "maxFertility": 0.4,
+   "chance": 0.15,
+   "maxY": 0.72,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 75,
+    "var": 250
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 16
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 16
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-westerngorse-free"
+   ],
+   "minTemp": 2,
+   "maxTemp": 15,
+   "minForest": 0,
+   "maxForest": 0.35,
+   "minRain": 0.4,
+   "maxRain": 1,
+   "maxFertility": 0.4,
+   "chance": 0.15,
+   "maxY": 0.72,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 75,
+    "var": 250
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 16
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 16
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-goldenpoppy-free"
+   ],
+   "minTemp": 22,
+   "maxTemp": 25,
+   "minRain": 0.5,
+   "maxRain": 1,
+   "chance": 0.1,
+   "quantity": {
+    "dist": "stronginvexp",
+    "avg": 6,
+    "var": 35
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-horsetail-free"
+   ],
+   "minTemp": 1,
+   "maxTemp": 15,
+   "minRain": 0.78,
+   "maxRain": 1,
+   "maxFertility": 0.4,
+   "chance": 0.25,
+   "quantity": {
+    "dist": "stronginvexp",
+    "avg": 6,
+    "var": 25
+   },
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-horsetail-free"
+   ],
+   "minTemp": 1,
+   "maxTemp": 15,
+   "minRain": 0.4,
+   "maxRain": 1,
+   "maxFertility": 0.5,
+   "minForest": 0.55,
+   "chance": 0.8,
+   "quantity": {
+    "dist": "stronginvexp",
+    "avg": 6,
+    "var": 25
+   },
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-horsetail-free"
+   ],
+   "minTemp": 2,
+   "maxTemp": 15,
+   "minRain": 0.4,
+   "maxRain": 1,
+   "maxFertility": 0.5,
+   "minForest": 0.6,
+   "chance": 0.4,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 20,
+    "var": 25
+   },
+   "offsetX": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 14
+   },
+   "offsetZ": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 14
+   },
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-horsetail-free"
+   ],
+   "minTemp": 2,
+   "maxTemp": 15,
+   "minRain": 0.4,
+   "maxRain": 1,
+   "maxFertility": 0.5,
+   "minForest": 0.6,
+   "chance": 0.6,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 20,
+    "var": 25
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 10
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 10
+   },
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-lilyofthevalley-free"
+   ],
+   "minTemp": 2,
+   "maxTemp": 13,
+   "minRain": 0.45,
+   "maxRain": 1,
+   "minForest": 0.6,
+   "chance": 0.08,
+   "quantity": {
+    "dist": "stronginvexp",
+    "avg": 20,
+    "var": 50
+   },
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-lilyofthevalley-free"
+   ],
+   "minTemp": 2,
+   "maxTemp": 13,
+   "minRain": 0.45,
+   "maxRain": 1,
+   "minForest": 0.55,
+   "chance": 0.5,
+   "minFertility": 0.2,
+   "quantity": {
+    "dist": "stronginvexp",
+    "avg": 6,
+    "var": 25
+   },
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-forgetmenot-free"
+   ],
+   "minTemp": 7,
+   "maxTemp": 20,
+   "minForest": 0.5,
+   "minRain": 0.6,
+   "maxRain": 0.9,
+   "minFertility": 0.2,
+   "quantity": {
+    "avg": 5,
+    "var": 3
+   },
+   "chance": 0.9,
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-cowparsley-free"
+   ],
+   "minTemp": 2,
+   "maxTemp": 20,
+   "minForest": 0.5,
+   "minRain": 0.5,
+   "maxRain": 1,
+   "minFertility": 0.2,
+   "quantity": {
+    "avg": 3,
+    "var": 2
+   },
+   "chance": 0.7,
+   "placement": "OnSurfacePlusUnderTrees",
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-orangemallow-free"
+   ],
+   "minTemp": 20,
+   "maxTemp": 37,
+   "minRain": 0.1,
+   "maxRain": 0.35,
+   "maxFertility": 0.5,
+   "chance": 0.2,
+   "quantity": {
+    "dist": "stronginvexp",
+    "avg": 2,
+    "var": 6
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-rafflesia-red",
+    "flower-rafflesia-red",
+    "flower-rafflesia-brown"
+   ],
+   "minTemp": 30,
+   "minRain": 0.75,
+   "minForest": 0.9,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 1.25,
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-croton-small-crimson-green",
+    "flower-croton-small-crimson-brown-green",
+    "flower-croton-small-crimson-green",
+    "flower-croton-small-crimson-brown-green",
+    "flower-croton-small-crimson-orange",
+    "flower-croton-medium-crimson-green",
+    "flower-croton-medium-crimson-brown-green",
+    "flower-croton-medium-crimson-green",
+    "flower-croton-medium-crimson-brown-green",
+    "flower-croton-medium-crimson-orange"
+   ],
+   "minTemp": 25,
+   "maxTemp": 40,
+   "minForest": 0.6,
+   "maxForest": 1,
+   "minRain": 0.75,
+   "maxRain": 1,
+   "chance": 0.2,
+   "maxY": 1,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-croton-small-crimson-green",
+    "flower-croton-small-crimson-brown-green",
+    "flower-croton-small-crimson-green",
+    "flower-croton-small-crimson-brown-green",
+    "flower-croton-small-crimson-orange",
+    "flower-croton-medium-crimson-green",
+    "flower-croton-medium-crimson-brown-green",
+    "flower-croton-medium-crimson-green",
+    "flower-croton-medium-crimson-brown-green",
+    "flower-croton-medium-crimson-orange"
+   ],
+   "minTemp": 25,
+   "maxTemp": 40,
+   "minForest": 0.6,
+   "maxForest": 1,
+   "minRain": 0.75,
+   "maxRain": 1,
+   "chance": 0.5,
+   "maxY": 1,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 3,
+    "var": 15
+   },
+   "offsetX": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 3
+   },
+   "offsetZ": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 3
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-croton-small-darkgreen-gold",
+    "flower-croton-small-darkgreen-gold-crimson",
+    "flower-croton-medium-darkgreen-gold",
+    "flower-croton-medium-darkgreen-gold-crimson"
+   ],
+   "minTemp": 25,
+   "maxTemp": 40,
+   "minForest": 0.6,
+   "maxForest": 1,
+   "minRain": 0.75,
+   "maxRain": 1,
+   "chance": 0.25,
+   "maxY": 1,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 3,
+    "var": 10
+   },
+   "offsetX": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 3
+   },
+   "offsetZ": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 3
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-croton-small-lemongreen",
+    "flower-croton-small-lemongreen-crimson",
+    "flower-croton-medium-lemongreen",
+    "flower-croton-medium-lemongreen-crimson"
+   ],
+   "minTemp": 25,
+   "maxTemp": 40,
+   "minForest": 0.6,
+   "maxForest": 1,
+   "minRain": 0.75,
+   "maxRain": 1,
+   "chance": 0.15,
+   "maxY": 1,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 3,
+    "var": 7
+   },
+   "offsetX": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 3
+   },
+   "offsetZ": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 3
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "flower-croton-small-green-orange",
+    "flower-croton-medium-green-orange"
+   ],
+   "minTemp": 25,
+   "maxTemp": 40,
+   "minForest": 0.6,
+   "maxForest": 1,
+   "minRain": 0.75,
+   "maxRain": 1,
+   "chance": 0.06,
+   "maxY": 1,
+   "quantity": {
+    "avg": 2,
+    "var": 1
+   },
+   "_file": "flower.json"
+  },
+  {
+   "blockCodes": [
+    "tallgrass-veryshort-free"
+   ],
+   "minTemp": 5,
+   "maxTemp": 20,
+   "minForest": 0.5,
+   "minRain": 0.4,
+   "maxRain": 0.8,
+   "minFertility": 0.2,
+   "maxFertility": 0.4,
+   "quantity": {
+    "avg": 10,
+    "var": 5
+   },
+   "chance": 16,
+   "_file": "grass.json"
+  },
+  {
+   "blockCodes": [
+    "tallgrass-mediumshort-free"
+   ],
+   "minTemp": 5,
+   "maxTemp": 20,
+   "minForest": 0.5,
+   "minRain": 0.4,
+   "maxRain": 0.8,
+   "minFertility": 0.2,
+   "maxFertility": 0.4,
+   "quantity": {
+    "avg": 20,
+    "var": 10
+   },
+   "chance": 4,
+   "_file": "grass.json"
+  },
+  {
+   "blockCodes": [
+    "tallgrass-tall-free"
+   ],
+   "minTemp": 5,
+   "maxTemp": 20,
+   "minForest": 0.5,
+   "minRain": 0.4,
+   "maxRain": 0.8,
+   "minFertility": 0.4,
+   "quantity": {
+    "avg": 20,
+    "var": 10
+   },
+   "chance": 4,
+   "_file": "grass.json"
+  },
+  {
+   "blockCodes": [
+    "waterlily"
+   ],
+   "minTemp": 10,
+   "maxTemp": 40,
+   "minRain": 0.5,
+   "quantity": {
+    "avg": 4,
+    "var": 3
+   },
+   "chance": 4,
+   "_file": "grass.json"
+  },
+  {
+   "blockCodes": [
+    "tallgrass-tall-free",
+    "tallgrass-medium-free"
+   ],
+   "minTemp": 20,
+   "maxTemp": 40,
+   "minRain": 0.1,
+   "maxRain": 0.15,
+   "chance": 0.1,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 300,
+    "var": 250
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 24
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 24
+   },
+   "_file": "grass.json"
+  },
+  {
+   "blockCodes": [
+    "tallgrass-tall-free",
+    "tallgrass-medium-free"
+   ],
+   "minTemp": 25,
+   "maxTemp": 40,
+   "minRain": 0.3,
+   "maxRain": 0.35,
+   "chance": 0.25,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 200,
+    "var": 250
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 24
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 24
+   },
+   "_file": "grass.json"
+  },
+  {
+   "blockCodes": [
+    "tallgrass-short-free"
+   ],
+   "minTemp": 12,
+   "minRain": 0.2,
+   "quantity": {
+    "avg": 20,
+    "var": 10
+   },
+   "chance": 0.2,
+   "_file": "grass.json"
+  },
+  {
+   "blockCodes": [
+    "tallgrass-tall-free"
+   ],
+   "minTemp": 5,
+   "minRain": 0.4,
+   "quantity": {
+    "avg": 20,
+    "var": 10
+   },
+   "chance": 0.2,
+   "_file": "grass.json"
+  },
+  {
+   "blockCodes": [
+    "tallgrass-mediumshort-free",
+    "tallgrass-veryshort-free",
+    "tallgrass-short-free",
+    "tallgrass-mediumshort-free"
+   ],
+   "minTemp": -12,
+   "maxTemp": 0,
+   "minRain": 0.12,
+   "chance": 0.7,
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 10
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 10
+   },
+   "quantity": {
+    "avg": 30,
+    "var": 15
+   },
+   "_file": "grass.json"
+  },
+  {
+   "blockCodes": [
+    "tallgrass-medium-free",
+    "tallgrass-tall-free"
+   ],
+   "minTemp": -5,
+   "maxTemp": 0,
+   "minRain": 0.12,
+   "chance": 0.4,
+   "quantity": {
+    "avg": 20,
+    "var": 10
+   },
+   "_file": "grass.json"
+  },
+  {
+   "blockCodes": [
+    "locustnest-cage"
+   ],
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 4.5,
+   "placement": "Underground",
+   "_file": "lorecontent.json"
+  },
+  {
+   "blockCodes": [
+    "loosegears-1"
+   ],
+   "quantity": {
+    "avg": 2,
+    "var": 1
+   },
+   "chance": 3,
+   "placement": "Underground",
+   "_file": "lorecontent.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-beardedtooth-normal-north"
+   ],
+   "placement": "OnTrees",
+   "treeType": "Decidious",
+   "minRain": 0.4,
+   "minTemp": 0,
+   "maxTemp": 30,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 8,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-whiteoyster-normal-north"
+   ],
+   "placement": "OnTrees",
+   "treeType": "Conifer",
+   "minRain": 0.4,
+   "minTemp": 0,
+   "maxTemp": 20,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 6.4,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-pinkoyster-normal-north"
+   ],
+   "placement": "OnTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": 15,
+   "maxTemp": 20,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 4,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-dryadsaddle-normal-north"
+   ],
+   "placement": "OnTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": -15,
+   "maxTemp": 20,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 8,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-tinderhoof-normal-north"
+   ],
+   "placement": "OnTrees",
+   "treeType": "Decidious",
+   "minRain": 0.4,
+   "minTemp": -15,
+   "maxTemp": 10,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 12,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-chickenofthewoods-normal-north"
+   ],
+   "placement": "OnTrees",
+   "treeType": "Decidious",
+   "minRain": 0.4,
+   "minTemp": -15,
+   "maxTemp": 20,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 8,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-reishi-normal-north"
+   ],
+   "placement": "OnTrees",
+   "treeType": "Decidious",
+   "minRain": 0.4,
+   "minTemp": 10,
+   "maxTemp": 50,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 3.2,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-funeralbell-normal-north"
+   ],
+   "placement": "OnTrees",
+   "treeType": "Conifer",
+   "minRain": 0.4,
+   "minTemp": -20,
+   "maxTemp": 50,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 8,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-deerear-normal-north"
+   ],
+   "placement": "OnTrees",
+   "treeType": "Tropical",
+   "minRain": 0.4,
+   "minTemp": -5,
+   "maxTemp": 50,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 8,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-livermushroom-normal-north"
+   ],
+   "placement": "OnTrees",
+   "treeType": "Tropical",
+   "minRain": 0.4,
+   "minTemp": 10,
+   "maxTemp": 50,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 8,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-pinkbonnet-normal-north"
+   ],
+   "placement": "OnTrees",
+   "treeType": "Tropical",
+   "minRain": 0.4,
+   "minTemp": -5,
+   "maxTemp": 50,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 8,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-shiitake-normal-north"
+   ],
+   "placement": "OnTrees",
+   "treeType": "Decidious",
+   "minRain": 0.4,
+   "minTemp": -6,
+   "maxTemp": 23,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 4,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-witchhat-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Decidious",
+   "minRain": 0.4,
+   "minTemp": -15,
+   "maxTemp": 20,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 1.6,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-elfinsaddle-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Conifer",
+   "minRain": 0.4,
+   "minTemp": -15,
+   "maxTemp": 20,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.8,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-earthball-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Conifer",
+   "minRain": 0.4,
+   "minTemp": -3,
+   "maxTemp": 20,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 1.6,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-devilstooth-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Conifer",
+   "minRain": 0.4,
+   "minTemp": -15,
+   "maxTemp": 20,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.2,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-saffronmilkcap-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Conifer",
+   "minRain": 0.4,
+   "minTemp": -10,
+   "maxTemp": 15,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.4,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-orangeoakbolete-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Decidious",
+   "minRain": 0.4,
+   "minTemp": 0,
+   "maxTemp": 10,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 1.6,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-violetwebcap-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Decidious",
+   "minRain": 0.4,
+   "minTemp": -20,
+   "maxTemp": 12,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 1.2,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-devilbolete-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Decidious",
+   "minRain": 0.4,
+   "minTemp": 18,
+   "maxTemp": 30,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.8,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-blacktrumpet-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Decidious",
+   "minRain": 0.4,
+   "minTemp": -4,
+   "maxTemp": 21,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.4,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-golddropmilkcap-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Decidious",
+   "minRain": 0.4,
+   "minTemp": -2,
+   "maxTemp": 22,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 2,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-puffball-normal"
+   ],
+   "minRain": 0.4,
+   "maxForest": 0.2,
+   "minTemp": -3,
+   "maxTemp": 21,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.08,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-fieldmushroom-normal"
+   ],
+   "minRain": 0.4,
+   "maxForest": 0.2,
+   "minTemp": 0,
+   "maxTemp": 10,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.08,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-redwinecap-normal"
+   ],
+   "minRain": 0.4,
+   "maxForest": 0.2,
+   "minTemp": 0,
+   "maxTemp": 30,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.08,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-bitterbolete-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": -2,
+   "maxTemp": 11,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 1.2,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-chanterelle-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": -1,
+   "maxTemp": 19,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 2.4,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-deathcap-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": -20,
+   "maxTemp": 20,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 1.6,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-greencrackedrussula-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": -18,
+   "maxTemp": 12,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.8,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-indigomilkcap-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": 3,
+   "maxTemp": 30,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.64,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-jackolantern-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": -3,
+   "maxTemp": 25,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 2,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-kingbolete-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": -5,
+   "maxTemp": 24,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.8,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-lobster-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": -20,
+   "maxTemp": 30,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 2,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-flyagaric-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": -20,
+   "maxTemp": 23,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 2.4,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-almondmushroom-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": 1,
+   "maxTemp": 21,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 2.4,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-paddystraw-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": 12,
+   "maxTemp": 30,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 1.6,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-commonmorel-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": -1,
+   "maxTemp": 30,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.8,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-bluemeanie-normal"
+   ],
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": 15,
+   "maxTemp": 20,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.01,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-foolsconecap-normal"
+   ],
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": 0,
+   "maxTemp": 20,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.01,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-goldcap-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": -1,
+   "maxTemp": 30,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.01,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-honeymushroom-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": 0,
+   "maxTemp": 30,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.01,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-laughingjim-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Conifer",
+   "minRain": 0.4,
+   "minTemp": -10,
+   "maxTemp": 10,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.01,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-libertycap-normal"
+   ],
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": -10,
+   "maxTemp": 15,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.01,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-sickener-normal"
+   ],
+   "placement": "UnderTrees",
+   "treeType": "Conifer",
+   "minRain": 0.4,
+   "minTemp": -3,
+   "maxTemp": 27,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.01,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "mushroom-wavycap-normal"
+   ],
+   "treeType": "Any",
+   "minRain": 0.4,
+   "minTemp": 3,
+   "maxTemp": 25,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.01,
+   "randomMapCodePool": [
+    "mush1",
+    "mush2",
+    "mush3",
+    "mush4",
+    "mush5",
+    "mush6",
+    "mush7"
+   ],
+   "_file": "mushroom.json"
+  },
+  {
+   "blockCodes": [
+    "tallplant-coopersreed-land-normal-free"
+   ],
+   "minTemp": 3,
+   "maxTemp": 23,
+   "minRain": 0.4,
+   "maxRain": 1,
+   "quantity": {
+    "avg": 25,
+    "var": 15
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 12
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 12
+   },
+   "chance": 1,
+   "placement": "NearWater",
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "tallplant-coopersreed-land-normal-free"
+   ],
+   "minTemp": 3,
+   "maxTemp": 23,
+   "minRain": 0.4,
+   "maxRain": 1,
+   "quantity": {
+    "avg": 5,
+    "var": 5
+   },
+   "chance": 1,
+   "placement": "NearWater",
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "tallplant-papyrus-land-normal-free"
+   ],
+   "minTemp": 24,
+   "minRain": 0.33,
+   "quantity": {
+    "avg": 5,
+    "var": 5
+   },
+   "chance": 1,
+   "placement": "NearWater",
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "tallplant-papyrus-land-normal-free"
+   ],
+   "minTemp": 24,
+   "minRain": 0.33,
+   "quantity": {
+    "avg": 25,
+    "var": 15
+   },
+   "chance": 1,
+   "placement": "NearWater",
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "tallplant-tule-land-normal-free"
+   ],
+   "minTemp": 3,
+   "maxTemp": 20,
+   "minRain": 0.2,
+   "maxRain": 0.8,
+   "maxForest": 0.8,
+   "minY": 0.01,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 165,
+    "var": 35
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 11
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 11
+   },
+   "chance": 1,
+   "placement": "NearWater",
+   "maxHeightDifferential": 1,
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "tallplant-tule-land-normal-free"
+   ],
+   "minTemp": 3,
+   "maxTemp": 20,
+   "minRain": 0.18,
+   "maxRain": 0.5,
+   "maxForest": 0.8,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 115,
+    "var": 35
+   },
+   "offsetX": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 9
+   },
+   "offsetZ": {
+    "dist": "gaussian",
+    "avg": 0,
+    "var": 9
+   },
+   "chance": 0.8,
+   "placement": "NearWater",
+   "maxHeightDifferential": 1,
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "tallplant-brownsedge-land-normal-free"
+   ],
+   "minTemp": 11,
+   "maxTemp": 35,
+   "minRain": 0.33,
+   "quantity": {
+    "avg": 18,
+    "var": 5
+   },
+   "chance": 1,
+   "placement": "NearWater",
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "tallplant-brownsedge-land-normal-free"
+   ],
+   "minTemp": 11,
+   "maxTemp": 35,
+   "minRain": 0.33,
+   "quantity": {
+    "avg": 39,
+    "var": 11
+   },
+   "offsetX": {
+    "avg": 0,
+    "var": 7
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 7
+   },
+   "chance": 1,
+   "placement": "NearWater",
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "glowworms-base1"
+   ],
+   "quantity": {
+    "avg": 2,
+    "var": 0.5
+   },
+   "chance": 10,
+   "minForest": 0.9,
+   "maxForest": 0.98,
+   "offsetX": {
+    "avg": 0,
+    "var": 8
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 8
+   },
+   "placement": "Underground",
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "loosestick-free"
+   ],
+   "minTemp": -20,
+   "minForest": 0,
+   "quantity": {
+    "avg": 3,
+    "var": 2
+   },
+   "chance": 25,
+   "placement": "UnderTrees",
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "silvertorchcactus"
+   ],
+   "minTemp": 20,
+   "minForest": 0,
+   "maxForest": 1,
+   "minRain": 0,
+   "maxRain": 0.29,
+   "minY": 0.2,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.3,
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "silvertorchcactus"
+   ],
+   "minTemp": 20,
+   "minForest": 0,
+   "maxForest": 1,
+   "minRain": 0,
+   "maxRain": 0.29,
+   "minY": 0.25,
+   "quantity": {
+    "avg": 12,
+    "var": 6
+   },
+   "chance": 0.3,
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "saguarocactus-segment"
+   ],
+   "minTemp": 22,
+   "minForest": 0,
+   "maxForest": 1,
+   "minRain": 0,
+   "maxRain": 0.25,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.4,
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "saguarocactus-segment"
+   ],
+   "minTemp": 22,
+   "minForest": 0,
+   "maxForest": 1,
+   "minRain": 0,
+   "maxRain": 0.25,
+   "quantity": {
+    "avg": 6,
+    "var": 3
+   },
+   "chance": 0.1,
+   "offsetX": {
+    "avg": 0,
+    "var": 11
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 11
+   },
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "barrelcactus-normal"
+   ],
+   "minTemp": 20,
+   "minForest": 0,
+   "maxForest": 1,
+   "minRain": 0,
+   "maxRain": 0.25,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.015,
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "barrelcactus-normal"
+   ],
+   "minTemp": 20,
+   "minForest": 0,
+   "maxForest": 1,
+   "minRain": 0,
+   "maxRain": 0.25,
+   "quantity": {
+    "avg": 8,
+    "var": 4
+   },
+   "chance": 0.0375,
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "fruittree-branch"
+   ],
+   "minTemp": -20,
+   "minForest": 0.3,
+   "maxForest": 0.8,
+   "minRain": 0,
+   "maxRain": 1,
+   "quantity": {
+    "avg": 1,
+    "var": 1
+   },
+   "chance": 0.04,
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "termitemound-granite-medium"
+   ],
+   "minTemp": 22,
+   "maxTemp": 37,
+   "minRain": 0.25,
+   "maxRain": 0.39,
+   "maxFertility": 0.55,
+   "chance": 0.1,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 2,
+    "var": 4
+   },
+   "offsetX": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 10
+   },
+   "offsetZ": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 10
+   },
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "termitemound-granite-medium"
+   ],
+   "minTemp": 22,
+   "maxTemp": 37,
+   "minRain": 0.25,
+   "maxRain": 0.39,
+   "maxFertility": 0.55,
+   "chance": 0.005,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 15,
+    "var": 20
+   },
+   "offsetX": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 25
+   },
+   "offsetZ": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 25
+   },
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "termitemound-granite-large"
+   ],
+   "minTemp": 22,
+   "maxTemp": 37,
+   "minRain": 0.25,
+   "maxRain": 0.39,
+   "maxFertility": 0.55,
+   "chance": 0.1,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 2,
+    "var": 4
+   },
+   "offsetX": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 10
+   },
+   "offsetZ": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 10
+   },
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "termitemound-granite-large"
+   ],
+   "minTemp": 22,
+   "maxTemp": 37,
+   "minRain": 0.25,
+   "maxRain": 0.39,
+   "maxFertility": 0.55,
+   "chance": 0.005,
+   "quantity": {
+    "dist": "invexp",
+    "avg": 15,
+    "var": 20
+   },
+   "offsetX": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 25
+   },
+   "offsetZ": {
+    "dist": "uniform",
+    "avg": 0,
+    "var": 25
+   },
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "wildbeehive-medium",
+    "wildbeehive-large"
+   ],
+   "minTemp": 5,
+   "maxTemp": 35,
+   "minRain": 0.35,
+   "maxRain": 0.95,
+   "minForest": 0.25,
+   "chance": 0.35,
+   "postPass": true,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "meteorite-iron"
+   ],
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 0.015,
+   "_file": "other.json"
+  },
+  {
+   "blockCodes": [
+    "stalagsection-andesite-06",
+    "stalagsection-andesite-08",
+    "stalagsection-andesite-10",
+    "stalagsection-andesite-12",
+    "stalagsection-andesite-14"
+   ],
+   "quantity": {
+    "avg": 6,
+    "var": 3
+   },
+   "chance": 5,
+   "offsetX": {
+    "avg": 0,
+    "var": 8
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 8
+   },
+   "placement": "Underground",
+   "_file": "stonesshells.json"
+  },
+  {
+   "blockCodes": [
+    "loosestones-{rocktype}-free"
+   ],
+   "minTemp": -2,
+   "minForest": 0,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 1.5,
+   "_file": "stonesshells.json"
+  },
+  {
+   "blockCodes": [
+    "loosestones-{rocktype}-free"
+   ],
+   "minTemp": -2,
+   "minForest": 0,
+   "quantity": {
+    "avg": 3,
+    "var": 6
+   },
+   "chance": 1,
+   "_file": "stonesshells.json"
+  },
+  {
+   "blockCodes": [
+    "loosestones-{rocktype}-free"
+   ],
+   "minY": 0.8,
+   "quantity": {
+    "avg": 3,
+    "var": 6
+   },
+   "chance": 5,
+   "offsetX": {
+    "avg": 0,
+    "var": 10
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 10
+   },
+   "_file": "stonesshells.json"
+  },
+  {
+   "blockCodes": [
+    "looseboulders-{rocktype}-free"
+   ],
+   "minTemp": -12,
+   "maxRain": 0.35,
+   "quantity": {
+    "avg": 3,
+    "var": 6
+   },
+   "chance": 1,
+   "_file": "stonesshells.json"
+  },
+  {
+   "blockCodes": [
+    "looseboulders-{rocktype}-free"
+   ],
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 30,
+   "placement": "Underground",
+   "_file": "stonesshells.json"
+  },
+  {
+   "blockCodes": [
+    "loosestones-{rocktype}-free"
+   ],
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "chance": 30,
+   "placement": "Underground",
+   "_file": "stonesshells.json"
+  },
+  {
+   "blockCodes": [
+    "looseboulders-{rocktype}-free"
+   ],
+   "minY": 0.7,
+   "minTemp": -12,
+   "quantity": {
+    "avg": 3,
+    "var": 6
+   },
+   "chance": 3,
+   "offsetX": {
+    "avg": 0,
+    "var": 10
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 10
+   },
+   "_file": "stonesshells.json"
+  },
+  {
+   "blockCodes": [
+    "loosestones-{rocktype}-free"
+   ],
+   "minTemp": -2,
+   "minY": 0.72,
+   "quantity": {
+    "avg": 25,
+    "var": 15
+   },
+   "chance": 0.2,
+   "offsetX": {
+    "avg": 0,
+    "var": 10
+   },
+   "offsetZ": {
+    "avg": 0,
+    "var": 10
+   },
+   "_file": "stonesshells.json"
+  },
+  {
+   "blockCodes": [
+    "bonyremains-cowskull-up",
+    "bonyremains-ribcage"
+   ],
+   "minTemp": 20,
+   "maxTemp": 37,
+   "minRain": 0,
+   "maxRain": 0.28,
+   "chance": 0.15,
+   "quantity": {
+    "avg": 1,
+    "var": 0
+   },
+   "_file": "stonesshells.json"
+  }
+ ]
+}

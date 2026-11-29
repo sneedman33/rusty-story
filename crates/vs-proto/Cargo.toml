@@ -1,0 +1,13 @@
+[package]
+name = "vs-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Generated Vintage Story 1.22.7 protobuf messages"
+
+[dependencies]
+prost.workspace = true
+
+[build-dependencies]
+prost-build.workspace = true
+protoc-bin-vendored.workspace = true

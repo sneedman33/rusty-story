@@ -1,0 +1,1093 @@
+# Missing features and compatibility comments
+
+This file is the canonical list of features that are not implemented or are
+only approximated. Comments here explain *why* a feature is missing, what the
+server does instead, and where a future implementation should start. When a
+feature is implemented, remove its entry here and the matching
+`missing feature:` comment in the source.
+
+The server accepts both its own lower-case config keys and the vanilla
+PascalCase `serverconfig.json` schema. Unknown vanilla keys are accepted so an
+existing vanilla config can be dropped in without a parse failure; they are
+reported once at startup and listed below.
+
+## Vanilla `serverconfig.json` keys
+
+### Mapped to working behavior
+
+| Vanilla key | Rust behavior |
+| --- | --- |
+| `ServerName` | `server_name`; advertised in identification and query answers |
+| `ServerDescription` | `server_description`; query-answer MOTD |
+| `ServerUrl` | Stored and shown in `/serverconfig`; no master-server heartbeat is sent |
+| `WelcomeMessage` | Chat template on join; `{playername}` is substituted |
+| `Ip`, `Port` | `bind`, `port` |
+| `MaxClients` | `max_clients` |
+| `GroupChatHistorySize`, `MaxOwnedGroupChannelsPerUser`, `NextPlayerGroupUid` | `group_chat_history_size`, `max_owned_group_channels`, `next_player_group_uid`; also mirrored by the canonical save's `.vcdbs` group snapshot |
+| `Password` | `password` |
+| `VerifyPlayerAuth` | `verify_player_auth` |
+| `CompressPackets` | Inverse of `no_compress` |
+| `WhitelistMode` | `On` enables the whitelist; `Off`/`Default` leave it disabled to avoid locking out an empty whitelist |
+| `MaxChunkRadius` | `view_distance = MaxChunkRadius * 32` when no explicit `view_distance` is set |
+| `AllowPvP` | `allow_pvp`; player-vs-player damage is rejected when false |
+| `PassTimeWhenEmpty` | `pass_time_when_empty`; when false the calendar pauses with no ready players |
+| `ChatRateLimitMs` | `chat_rate_limit_ms`; enforced per client |
+| `StartupCommands` | Newline-separated console commands run once after startup |
+| `DefaultRoleCode` | Mapped to this server's role names (`suplayer`→`survival`, `crplayer`→`creative`, `sumod`/`crmod`→`moderator`, visitors→`guest`) |
+| `PlayerHealthPoints` | `player_health_points`; base health before class/nutrition modifiers |
+| `MapSizeX`, `MapSizeY`, `MapSizeZ` | `map_size_*`; advertised for flat worlds (official saves override from the save) |
+| `WorldConfig.SaveFileLocation` | `save_file` when no explicit `save_file` is set |
+| `WorldConfig.Seed` | `seed` when no explicit `seed` is set; non-numeric seeds are hashed |
+| `WorldConfig.GameMode` | `game_mode` when no explicit `game_mode` is set |
+| `WorldConfig.MapSizeY` | `map_size_y` when no explicit value is set |
+| `WorldConfig.WorldConfiguration.playerHealthPoints` | `player_health_points` |
+| `WorldConfig.WorldConfiguration.playerHungerSpeed` | `hunger_rate` |
+| `WorldConfig.WorldConfiguration.playerHealthRegenSpeed` | `health_regen_speed` |
+| `WorldConfig.WorldConfiguration.bodyTemperatureResistance` | `body_temp_resistance` |
+| `WorldConfig.WorldConfiguration.harshWinters` | `harsh_winters` |
+| `WorldConfig.WorldConfiguration.temporalStability` | `temporal_stability` |
+| `WorldConfig.WorldConfiguration.temporalStorms` | `temporal_storms` |
+| `WorldConfig.WorldConfiguration.gameMode` | `game_mode` |
+| `WorldConfig.WorldConfiguration.allowLandClaiming` | `land_claims` |
+| `AllowFireSpread`, `AllowFallingBlocks` | `allow_fire_spread`, `allow_falling_blocks` |
+| `BlockTickChunkRange`, `RandomBlockTicksPerChunk` | `worldsim` tick radius and samples per chunk |
+| `WorldConfig.WorldConfiguration.allowCropDeath` | `allow_crop_death` |
+| `WorldConfig.WorldConfiguration.deathPunishment` | `death_punishment` (`drop`/`keep`) |
+| `WorldConfig.WorldConfiguration.allowMap` | `allow_map` |
+| `WorldConfig.WorldConfiguration.allowDeathwaypointing` | `allow_deathwaypointing` |
+| `WorldConfig.WorldConfiguration.propickNodeSearchRadius` | `propick_node_search_radius`; `0` disables node-search mode |
+
+### Accepted but not implemented
+
+These keys are accepted so a vanilla config parses. Each is reported in one
+startup warning; the comment explains the missing subsystem.
+
+| Vanilla key | Comment |
+| --- | --- |
+| `Upnp`, `UpnpInfiniteLifetime` | No UPnP/NAT-PMP implementation. Forward TCP and UDP manually. |
+| `AdvertiseServer` | No master-server heartbeat/list registration. The query answer still works for direct queries. |
+| `MaxClientsInQueue` | No admission queue; excess connections are rejected immediately. |
+| `WarnClientsAfterAfkSeconds`, `KickClientsAfterAfkSeconds` | No AFK tracker or kick timer. |
+| `ClientConnectionTimeout` | No idle TCP timeout; dead sockets are detected by write failures and the 10 s ping. |
+| `EntityDebugMode` | No debug entity metadata stream. |
+| `TickTime` | Simulation ticks are fixed by the Rust loops (10–60 Hz depending on subsystem). |
+| `SpawnCapPlayerScaling` | The vanilla default (0.5) is used by the spawner; `mob_cap` remains a hard safety bound. |
+| `MaxMainThreadBlockTicks`, `BlockTickInterval` | Block ticks are fixed at 10 Hz and capped per simulation pass; the chunk range and sample count are configurable. |
+| `SkipEveryChunkRow`, `SkipEveryChunkRowWidth` | No chunk-row skipping; streaming radius is controlled by `chunk_radius`/`flat_radius`. |
+| `Roles` | Custom vanilla `PlayerRole` definitions are not imported. This server persists its own roles in the `.vcdbs` server state; only `DefaultRoleCode` is mapped. |
+| `ModPaths`, `ModIdWhiteList`, `ModIdBlackList`, `DisableModSafetyCheck`, `DisableAutoRemap` | No mod loader, mod asset merge, or save remap support. |
+| `AntiAbuse*` | No vanilla block-burst anti-abuse system. This server has its own melee/projectile cooldowns. |
+| `HostedMode`, `HostedModeAllowMods` | No hosted-mode feature gating. |
+| `RepairMode`, `AnalyzeMode`, `RegenerateCorruptChunks`, `CorruptionProtection` | No save repair/corruption analysis mode. |
+| `DieBelowDiskSpaceMb`, `DieAboveMemoryUsageMb`, `DieAboveErrorCount` | No resource-based shutdown guards; use the service manager. |
+| `LoginFloodProtection`, `TemporaryIpBlockList` | No login flood limiter or temporary IP block list. |
+| `LogBlockBreakPlace`, `LogFileSplitAfterLine` | No audit log for block edits and no log rotation. |
+| `DefaultSpawn` | Obsolete in vanilla; spawns come from the save or `spawn_*` plus bed spawns. |
+| `ConfigVersion`, `FileEditWarning`, `LastLaunchMods`, `LastLaunchPlaystyle`, `ServerIdentifier`, `VhIdentifier`, `ServerLanguage`, `MasterserverUrl`, `ModDbUrl` | Metadata accepted for compatibility; values are preserved only in the file. |
+| `WorldConfig.AllowCreativeMode` | Creative mode is always available through roles/game mode. |
+| `WorldConfig.PlayStyle`, `WorldConfig.PlayStyleLangCode`, `WorldConfig.WorldType`, `WorldConfig.WorldName` | The official save or the flat-world startup mode determines the actual world. |
+| Other `WorldConfig.WorldConfiguration` keys | **Cave-ins and temporal rifts are now simulated** (`caveIns`/`allowFallingBlocks`/`VS_CAVE_INS`, `temporalRifts`/`VS_TEMPORAL_RIFTS`); sleeping and other world rules are still not simulated. Land claiming, farming and weather have mapped options. |
+
+## World generation and terrain
+
+- **New-world terrain generation** — the climate, landform, geologic
+  province, ocean, upheaval, forest, shrub, beach and biome maps are ported in
+  `vs-worldgen` and match an official 1.22.7 MapRegion value-for-value. The
+  `GenTerra` height/solidity pass, `GenBlockLayers`, rock strata and caves are
+  also ported and match the official server's intermediate chunk dumps for
+  chunk `16000/16000` (heightmaps, solid/fluid layers, block ids, ore maps,
+  deposit vertical distortion and the complete TerrainFeatures pass including
+  ores, cracked rock and loose surface deposits). Current status: terrain,
+  caves, deposits, ponds, rivulets, snow, vegetation, structures, villages,
+  cave-attached structures, hot springs, schematic decors, the surface-ruin
+  moss pass, story-location/schematic generation and tiled dungeons are
+  ported. The live server now has a native worldgen worker
+  (`--worldgen` / `VS_WORLDGEN`) that generates chunks absent from the
+  official save, installs their solid/fluid layers into the world block
+  accessor, returns encoded `ServerChunk` fields plus generated map chunks,
+  and writes generated sections into the writable `.vcdbs` so they survive a
+  restart. Generated chunks now carry vanilla sunlight: the ported
+  `ChunkIlluminator.Sunlight` + `SunlightFlood` passes write palette-compressed
+  per-block light values, matching the official `16003/16003` fixture exactly
+  on sky-facing and cave sections. Imported official chunks whose save rows
+  have no light layer get a rain-height sunlight fallback instead of being
+  served pitch black. Meteorite patches use the vanilla
+  `BlockMeteorite.TryPlaceBlockForWorldGen` validation and crater excavation,
+  so an impact never lands on a water surface. Wild beehives use the vanilla
+  `BlockBeehive.TryPlaceBlockForWorldGen` rules (in-log hives and hives under
+  branchy leaves) and spawn their `Beehive` block entity. The checked-in
+  `serverconfig.json` enables it for this world. A startup smoke check
+  (`VS_WORLDGEN_SMOKE=x,z`) compares cleanly against the official
+  `16003/16003` fixture by block code; the fixture is still disabled by
+  default until the known vegetation/story residuals and dungeon fixtures are
+  closed.
+
+  The live worker now uses the available cores by default: base columns,
+  deposits, post-processing, vegetation, ponds, rivulets and chunk encoding
+  run in parallel, and sunlight is computed in 3x3-chunk groups. The parallel
+  vegetation/pond/rivulet passes use a write overlay and replay writes in the
+  original chunk order; rare overlapping plants at chunk borders may resolve
+  differently from a strict serial pass. Requested columns own the decoration
+  pass; non-requested dependency columns still receive terrain, deposits,
+  structures and ponds but skip vegetation and rivulets, matching vanilla
+  `regenrange`. Set
+  `VS_WORLDGEN_SERIAL_PASSES=1` (or the per-pass
+  `VS_WORLDGEN_SERIAL_VEGETATION`, `VS_WORLDGEN_SERIAL_PONDS`,
+  `VS_WORLDGEN_SERIAL_RIVULETS`) to restore the exact serial order for
+  fixture work. Measured release timings: a full 9x9 request plus 3-chunk halo
+  takes about 2.3-3.2 s, and an adjacent 1-chunk strip about 0.3 s; all
+  terrain/deposit/vegetation worker threads are active during those passes.
+  The vegetation pass is ported end-to-end and matches the official
+  per-tree and single-chunk fixtures (chunk `16001/16001`) with **zero** block
+  differences. This includes tree and shrub selection, `TreeGen`
+  logs/leaves/moss/vines, forest-floor outline and levels, under-tree and
+  on-tree patches, pre/post surface patches, and the exact vanilla
+  `while (chance-- > rnd.NextFloat())` draw order. The key fix was that the
+  loop condition always consumes one random float, even when the chance has
+  already gone negative; missing that draw shifted all later under-tree
+  patches. A fresh 6x6 spawn-area fixture (`/tmp/opencode/vswgen7`, region
+  `1000/1000`, spawn at `512100,512100`) now replays every chunk in the
+  official order. Base terrain, post-process, deposits, **all structures**,
+  ponds and the `poststructures` stage match for the full 6x6 area. The
+  multi-chunk vegetation replay initially diverged because the shrub map was
+  being read as a 17x17/16 map; vanilla's `ShrubMap` is 33x33 with
+  `InnerSize` 32 and `facS = 2.0`. Fixing that removed the tree/shrub
+  divergence: chunk `16002/16002` now matches the official `postvegetation`
+  stage exactly, `16002/16003` differs by one loose-stone patch and one rain
+  height, and the center `16003/16003` by ten loose-stone/flint/meteorite/
+  seashell patches and two rain heights. No tree or shrub placements differ.
+  The remaining differences in that older fixture are in `genPatches`
+  block-patch placement. Patch file order, per-file patch counts, patch
+  fields, asset enumeration order and the `globalForestation=0` setting have
+  all been verified against the official assets and save config.
+  Multi-chunk vegetation replay is partly obscured by the server's parallel
+  chunk generation: later chunks' dumps can include cross-chunk writes whose
+  relative order differs from the logged order. Per-tree fixtures and the
+  first fully ordered chunks remain the authoritative checks.
+  `MapLayerWobbled` is ported for `MapRegion.BlockPatchMaps`. It was validated
+  against `MapLayerWobbled` regenerated by the same official process that
+  supplied the string hashes: all 15 maps for region `1000/1000` match with
+  **zero** value differences. Vanilla persists these maps as map-region field
+  16, so an existing save keeps the maps generated by the process that created
+  it; `.NET` string hashes are randomized per process, so regenerating them
+  from the current process cannot reproduce a stored region. `vs-server` now
+  parses the stored maps (`OfficialWorld::block_patch_maps`), and
+  `tools/extract_patch_maps.py` exports them for the worldgen harness. Loose
+  stone patches have no `mapCode`, so the remaining vegetation loose-stone
+  differences are patch RNG/order differences rather than density-map
+  differences.
+  `GenSnowLayer`, `GenTerraPostProcess`, `GenPonds` and `GenRivulets` are
+  ported and validate with zero block/height differences against official
+  stage dumps. `GenTerraPostProcess` was checked on chunks with real floating
+  block deletions (including rain/terrain height updates). `GenPonds` was
+  replayed over a 5x5 chunk neighbourhood in the official generation order and
+  matched all nine interior chunks, including cross-chunk water writes and
+  lake-bed blocks. `GenRivulets` matched all nine interior chunks over 25
+  replayed chunks, proving its RNG and quantity formulas are exact.
+  The base pipeline is also assembled in `crates/vs-worldgen/src/generator.rs`:
+  map-region generation, `GenTerra`, rock strata, caves, block layers,
+  post-process, deposits and ponds now run from scratch and match the official
+  `postlayers`, `postprocess`, `postdeposits` and `postponds` stage dumps for
+  chunk `16003/16003` with zero block/height differences. During this work the
+  ore-map `PerlinWobble` base frequency was corrected to use vanilla's 32-bit
+  `1f / scale` division before widening to double; all vanilla ore maps then
+  matched the official `MapRegion` byte-for-byte. The embedded deposit data
+  also applies the vanilla `surfaceCopperDeposits` default (0.12) patch.
+  Configuration loading must still apply JSON patches such as
+  `globalDepositSpawnRate`, `surfaceCopperDeposits`, `surfaceTinDeposits`,
+  `loreContent` and `globalForestation` at runtime for non-default worlds.
+  `GenStructures` and the shared `GenStructuresPosPass` selection are now
+  ported in `structuregen.rs`. Schematic loading follows vanilla's readdir
+  order (which determines the `rand.NextInt(schematicDatas.Length)` result),
+  applies `OffsetY`, four-way `BottomCenter` rotations with the vanilla
+  repack/normalization quirk, meta-block extraction, `spot` rock remaps,
+  per-structure RNG seeding, the `strucRand` shuffle and chance loop, and
+  `PlaceReplacingBlocks` with `ReplaceAllNoAir`/meta-filler behavior. The
+  fresh-region fixture chunk `16000/16000` (structure
+  `small10.json/lakes`, bounds `512006,101,512017`–`512022,113,512033`)
+  now matches the official `preponds` stage with **zero** solid/fluid/height
+  differences, including all 1719 structure block writes and the sampled
+  granite rock remap. `GenStructuresPosPass` uses the same selection with
+  `postPass: true`; its live integration is still pending.
+  Surface placement is now ported: `TryGenerateAtSurface`,
+  `TryGenerateRuinAtSurface`, `TryGenerateInShallowWater`,
+  `PlaceRespectingBlockLayers` and `GetBlockLayerBlock` are implemented in
+  `structuregen.rs`/`schematic.rs`. Structures whose `placement` field is
+  omitted now correctly default to `SurfaceRuin`. It is validated against an
+  official server with structures and vegetation disabled: the pre-state,
+  `surface/housetiny/tiny10.json` (a `surrfaceruins`) and
+  `surface/standalone/monument-s1.json` (a `raresurfaceruins`) all match with
+  **zero solid/fluid differences**. This includes block-layer replacement,
+  water displacement, plant removal above new solid ground, and the
+  randomizer-to-layer-block resolution. The reference probe lives in
+  `tools/wgen_probe/`.
+  Schematic decors (`DecorIndices`/`DecorIds`), block-entity positions/raw
+  tree/entity data and the surface-ruin moss pass are ported. The `witch-hut1` schema places all 63 decors at their packed
+  positions and rotates them with the schematic; the `monument-s1` moss pass
+  matches the official server exactly at all three decor positions/faces.
+  Worldgen now carries each schematic's raw block-entity tree data at the
+  packed block position; `monument-s1`'s 8 block entities match the official
+  server's saved positions exactly. Schematic entity payloads are also carried
+  with their structure start position. Live block-entity/entity spawning and
+  serialization still belong to the server wiring step. Entrance rotation
+  (`EntranceRotation != -1`) and custom non-randomizer block layer handlers
+  remain unimplemented; those structures are currently skipped or only
+  partially resolved rather than approximated. The block randomizer in
+  vanilla uses `api.World.Rand` (process-seeded) to pick its option; the port
+  picks the layer-block option deterministically, which is correct for the
+  common soil-filler case but cannot reproduce arbitrary vanilla randomizer
+  choices.
+  `GenHotSprings` is ported in `generator.rs`: `GenCaves` records the same
+  `hotspringlocations` moddata (center and horizontal radius) and the pass
+  applies the same surface checks, `prepareHotSpringBase` clearing,
+  sludgy-gravel base and boiling-water pool, including manual rain/terrain
+  heightmap updates. Bacteria decor placement (`hotspringbacteria-87deg` and
+  the smooth 74/65/55-degree variants) is also ported, including existing
+  decor reuse and the side-decor placement on fluid neighbours. A fresh 7x7 official spawn area recorded zero hot
+  springs and the port agrees. Vanilla uses `api.World.Rand` (a thread-local
+  `System.Random` seeded from `Environment.TickCount`) for the random
+  gravel/bacteria decoration choices, so those choices are not reproducible
+  across server processes; the port uses a deterministic `System.Random`
+  stream seeded from the world seed and matches the deterministic pool/base
+  geometry. Story-location generation (`DetermineStoryStructures` /
+  `TryAddStoryLocation`) and the query rules (`GetBlockingStructureAt`,
+  `near_structures_at`) are ported in `storygen.rs` / `story.rs`. A fresh
+  1.22.7 fixture reproduces all six locations exactly: resonance archive,
+  lazaret, village, devastation area, Tobias cave and treasure hunter, with
+  matching centres, cuboids, radii and skip-generation flags. The imported
+  save's stored locations match these values too once the sequential
+  `strucRand.SetWorldSeed` quirk is reproduced. `vs-server` now parses the
+  persisted `storystructurelocations` game-data entry (centres, cuboids,
+  radii, `dirX`, `WorldgenHeight`, `RockBlockCode`, skip flags) through
+  `OfficialWorld::story_locations`; the reference save decodes to the same
+  six locations.
+- Story schematic placement is ported (`BlockSchematicPartial.PlacePartial`,
+  surface/`SurfaceRuin`/`UseWorldgenHeight` start heights, rock remapping,
+  `ReplaceWithBlocklayers`, decor and block-entity payloads) together with the
+  forced landform/climate windows (`GenMaps.forceLandform`,
+  `forceNoUpheavel`, `ForceClimate`). Validated against a fresh official
+  lazaret fixture by replaying the official pre-story chunk dump: the centre
+  chunk has one non-grass block difference and the remaining diffs are the
+  still-unreplayed story grass pass. Story grass uses the vanilla
+  `GenBlockLayers.rnd` continuation and is implemented, but its fixture
+  comparison is blocked on sourcing that RNG state from outside the official
+  process.
+  Story `SkipGenerationCategories` are now honoured by the caves,
+  hot-springs, ponds and structures passes. This was the cause of the large
+  base-terrain difference around lazaret: vanilla suppresses cave generation
+  within 50 blocks of the story, while the port still carved it. Replaying
+  the official pre-story lazaret chunk is now **block-for-block identical**
+  (0 solid, 0 fluid) to the official dump, down from 2,288 differences. This
+  includes fixing deposit `RoundRandom` to consume `LCGRandom.NextDouble`
+  (vanilla) instead of `NextFloat`, deduplicating pending child deposits like
+  vanilla's `Dictionary<BlockPos, DepositVariant>`, using the vanilla
+  child-deposit surface chance formula, and keying child deposit placement by
+  the parent's resolved **ore** blocks (`ChildDepositGenerator.ResolveAdd`)
+  rather than by the host rock. Trees, shrubs, patches, rivulets and stalag
+  skip filters are still to be wired into their individual generators.
+- Climate, ocean and upheaval wobble noise now evaluates vanilla's
+  single-precision `1f / scale` base frequency before widening to double.
+  This fixed a one-cell climate-map difference at region `985/997` and makes
+  the base climate maps of all sampled regions identical to the official
+  save. Story schematic generation and tiled dungeons are ported and run in
+  the live worker. The remaining known worldgen gaps are a rare
+  cave/ore-content vug rejection difference in fresh regions, a small
+  loose-stone/vegetation patch residual, story-grass fixture replay and the
+  `looseboulders` pass.
+  Existing map regions are now treated as authoritative. `SavedMapRegion`
+  decoding reads the landform, climate, forest, bush, biome, beach, upheaval,
+  ocean, rock-strata, ore, vertical-distortion and block-patch maps plus the
+  generated-structure list. The worker uses those layers for chunks generated
+  later inside an existing region and replays recorded underground structures,
+  surface ruins and village buildings at their exact saved bounding boxes.
+  Regions generated by this server are written back to `mapregion` with the
+  same layers and structure rows, so a restart regenerates later chunks with
+  identical strata, ore density, patch maps and structures. The vanilla
+  "missing province group" default was fixed: absent
+  Sedimentary/Metamorphic/Igneous/Volcanic entries keep a scaled thickness of
+  zero instead of the 99-block `MaxThickness` default, which had produced
+  spurious kimberlite/phyllite strata in some regions. Cave partials now use
+  `GenPartial`'s raw world seed for `chunkRand` (the `Seed + 123128` generator
+  is the separate tunnel carver), cave branch/shaft iteration and shaft
+  branch-level bookkeeping match vanilla, and the fast-sine table evaluates the
+  angle in double precision like `Math.Sin`/`Math.Cos`. Nested schematic
+  categories are enumerated recursively like `Assets.GetManyInCategory`, and
+  village `TryGenerate` uses its per-village `LCGRandom`. Candidate cuboids
+  follow vanilla's cached orientation objects: the first use of a 90/270
+  degree orientation uses the packed unrotated `SizeX/SizeZ`, then the
+  `Unpack`/`Pack` cycle permanently swaps them for later uses. The structure
+  and village passes reproduce vanilla's indexed-FIFO TerrainFeatures order:
+  requested columns are queued x-major, a pass above Terrain requires the 8
+  neighbours to have reached the same pass, and blocked columns are requeued
+  at the tail. That order drives both the village orientation-cache history
+  and per-column deposit visibility.
+
+  Fresh-region validation against current 1.22.7 `/wgen regenrange` requested
+  chunks: chunk `16124/16124` now matches the vanilla oracle with **zero
+  block or fluid differences**. The fixes were the alluvial gravel generator,
+  source-column rain heights for deposit climate checks, peat/raw-clay
+  `IBlockSoil` recognition, and `BlockSoilDeposit`'s below-deposit soil fill.
+  Chunk `16125/16127`'s underground ruin blocks match exactly when the saved
+  structure list is replayed; a fresh generation of the same chunk can still
+  differ in cave volume and vegetation. Vanilla's per-region block-patch maps
+  are seeded from process-randomized .NET string hashes, so aquatic
+  plants/mushrooms differ between two vanilla processes; those cannot be
+  reproduced for a brand-new region. Non-requested dependency chunks of
+  `regenrange` skip decoration and are not valid vegetation oracles; the
+  worker now skips decoration for those columns too.
+  Fresh-region structure validation in a 9x9 `16128..16136` area now matches
+  all 59 of vanilla's requested-area structures exactly, including all 12
+  buildings of the `guild-city-main` village at their exact saved bounding
+  boxes (chonky3, holy-garden1, both fountains, farmer-shed2,
+  tiny16/40/6/1/12, aqueduct-section1/3) and the `small8` underground lake.
+  Deposits are applied to the whole tile in parallel, but each column keeps a
+  pre-deposit snapshot until its TerrainFeatures turn; a structure check that
+  reads a neighbouring column before that column's pass sees the pre-deposit
+  block, exactly like vanilla. This fixed the lake without accepting the extra
+  quartz vugs that a blanket later-source ignore produced. Guild-city chunk
+  block diffs are 15-37 blocks out of 262,144, all topsoil, vegetation,
+  mushrooms or loose-stone residues rather than building blocks. The engine
+  also reproduces the scheduler's 225-column TerrainFeatures order
+  byte-for-byte for two independent `regenrange` areas.
+  A second fresh 9x9 area (`16144..16152`) matches all 49 vanilla structures
+  with no extra vugs. The former extra `vug-small1` came from testing the
+  origin-adjusted placement start instead of vanilla's pre-adjustment target
+  position in `WouldOverlapAt`. Placement now skips
+  `meta-underground`/`meta-aboveground` and clears `meta-filler`/
+  `meta-pathway` exactly like `BlockSchematic.Place`; structure replay is
+  restricted to authoritative official regions so restarting a region written
+  by this server no longer duplicates its saved structures.
+  `jsonpatch.rs` implements the vanilla patch engine and validates every
+  deposit variant against the official `depositparams.txt`.
+  Note that `regenrange` cannot be used to validate structures: the map region
+  remembers generated structures, and chunks intersecting them skip the
+  normal structure pass. A fresh map region (or a save with the region
+  deleted before the first chunk generation) is required for exact structure
+  fixtures. The original imported save is not a valid oracle for regenerated
+  structures: its spawn region contains structures (including a village house)
+  that the current vanilla asset order does not select when the region is
+  regenerated, so only freshly generated regions are compared against the
+  structure generator. Existing chunks continue to be served from the save.
+  Villages (`GenStructures.TryGenVillages` + `WorldGenVillage`) are ported in
+  `villages.rs`: weighted building groups, quantity rolls, 30-attempt
+  placement, terrain-difference and liquid checks, overlapping-structure
+  checks, per-schematic quantities and final block-layer placement. Village
+  schematics inherit `schematicYOffsets` from `structures.json`, use the
+  per-village `LCGRandom(seed + index + 512)`, and track the cached
+  orientation-pack mutation across village types. The fresh 9x9 fixture
+  reproduces the full 12-building guild city. `TryGenerateUnderground`'s
+  attached-to-cave branch is also ported (pathway grouping,
+  `CanPlacePathwayAt`, rock search, pathway clearing).
+  Use an official `.vcdbs` save or the flat world.
+- **Map chunks/regions for generated worlds** — official saves forward saved
+  map data; flat/new worlds use placeholder regions.
+- **Non-overworld dimensions** — only dimension 0 is loaded.
+- **Older chunk formats** — only the 1.22.7 version-2 chunk layer format is
+  decoded.
+- **Modded saves/classes/assets** — unknown blocks, items, entities and custom
+  block classes are unsupported.
+- **Collision in captured replay worlds** — replay chunks are opaque bytes, so
+  only flat and official-save modes have server-side collision.
+- **Saved chunk-light queues/relighting** — generated chunks are fully lit and
+  saved official light layers are forwarded unchanged, with a rain-height
+  sunlight fallback for save rows that have no light layer. Dynamic
+  relighting after block edits is not simulated.
+
+## Blocks and world simulation
+
+- **Block entities/containers** — chests, crates, bookshelves, tool racks,
+  shelves, firepits, ovens, barrels, crocks, pie/cheese/curd-bundle blocks,
+  querns and manually rotated anvils are server-simulated and persisted.
+  Ovens bake dough, pies and other items through the vanilla
+  `bakingProperties` stages, including `LargeItem`, per-slot bake levels and
+  carrying pie contents/top-crust/bake-level into the next stage. Signs store/edit text and pigment color and
+  are sent through block-entity packets. Modern trapdoors store attached face,
+  rotation and open state in the `.vcdbs` server state, send a `TrapDoor` block entity,
+  drive server collision from the open/closed hitbox and use that state for
+  room retention. Mechanical networks use the vanilla
+  connector faces, gear ratios, torque/resistance equations and source target
+  speeds; pulverizers and helve hammers use their decompiled tick intervals.
+  Fired crucibles smelt alloy/single-metal loads with the vanilla melting
+  point/duration rules and tool/ingot molds use the vanilla fill and hardening
+  thresholds. Tool racks and display cases are simulated with their vanilla
+  in-world slot/hit/rotation rules. Chiseled/microblock cuboids, collision,
+  placement, drops and voxel packet 1010 edits are simulated. Chisel flip
+  (tool mode 5, mirrored across the axis orthogonal to the player's facing)
+  and rename (packet 1002) are implemented. `snowcuboids` geometry from
+  `BEBehaviorMicroblockSnowCover` is preserved and transformed with the
+  chisel shape, but the accumulation behavior that grows/removes that snow is
+  not simulated; decor faces and other specialized block entities are still
+  partial. Support beams are simulated: the client `beamplacer` channel (21)
+  drives begin/complete placement with 4x4 or Ctrl 16x16 grid snapping,
+  Shift 15-degree rotation snapping and the 20-block length cap; segments
+  append to `BlockSupportBeam` and chiseled block entities, consume
+  `ceil(length)` items, drop beam items when the selected segment is broken,
+  remove the block when its last beam goes, persist in the `.vcdbs` (with
+  save/client block-id remapping) and stream with their
+  chunks. Server-side collision boxes for beam segments and per-beam mining
+  resistance timers are not simulated.
+- **Container inventories** — implemented for chests/crates/bookshelves,
+  tool racks, display cases and the crafting stations: GUI open (where
+  applicable), slot clicks, shift moves, flips, drops and persistence. Openable-container GUIs tunnel their slot packets
+  (7/8/9 Activate/Move/Flip) through block-entity packets; these are routed to
+  the same station inventory handlers. `InventoryPerPlayer` loot containers
+  are supported: blocked insertion, per-player remaining counts, GUI/tree
+  `Quantities`/`PlayerQuantities`, direct crate take/bulk rules and persistence.
+  Block reinforcement and padlock locks are implemented and persisted in the
+  `.vcdbs` server state; official-save chunk `reinforcements` moddata is decoded and
+  imported once per chunk, with imported chunk keys persisted so removed
+  reinforcements do not reappear. Chest/crate type-specific slot counts and
+  crate in-world interaction are now applied. Tool-rack and shelf in-world
+  interactions follow the vanilla slot/group formulas.
+- **Coverable mechanical blocks** — axles support `BlockBehaviorCoverable`:
+  Ctrl + right-click with a wrench in the offhand places a cube block cover,
+  persists the `wallStack`, sends the vanilla generic block entity, uses the
+  cover for full-cube collision and room heat retention, and drops the cover
+  when the axle is broken.
+- **Dynamic light** — the official client relights edited blocks itself. The
+  server maintains a cached, propagated 0..31 block-light map for spawn/AI
+  checks using vanilla six-neighbour absorption and `LightHsv` emitters. The
+  map is not written into chunk light layers; client rendering still comes
+  from `SetBlock` relighting.
+- **Calendar climate** — `ModTemperature` and the weather system's
+  precipitation noise are ported: latitude from the seeded
+  `NoiseClimateRealistic`, yearly/day-night temperature variation, the
+  yearly/daily temperatures noises and the 3D precipitation simplex. Snow
+  melt/freeze, crop fast-forward growth, body temperature, wetness and shelf
+  ripening now sample this calendar-time climate instead of the old fixed
+  108-day approximation. The climate map lookup uses the vanilla padded
+  bilinear byte interpolation.
+- **Fluids** — the vanilla `FiniteSpreadingLiquid` behavior is ported:
+  delayed updates (`spreadDelay`), liquid-barrier heights, upward refill,
+  downward-path BFS, source merging from two horizontal/three diagonal
+  sources, per-cell flow direction, falling columns, level lowering,
+  water/lava obsidian/basalt collision with steam and sizzle,
+  `multiplySpread: false` path selection, and `carver: true` rivulet
+  carving (path search, falling water columns, muddy gravel beds and
+  recursive carving). Solid and fluid layers are now stored and saved
+  separately like vanilla `ChunkData`, fluid edits are broadcast with the
+  negative `Packet_ServerSetBlock` encoding, water freezes into lake ice
+  below the block's `freezingPoint`, lake ice melts back into water, and
+  dropped items float, take water drag and follow liquid `pushVector`
+  currents. Item buoyancy reads the fluid layer directly, so reeds, lilies or
+  other solid-layer plants do not hide the water and make cattail drops sink. Ground items ignite in lava and take fire damage; water
+  extinguishes them. Held buckets/jugs/bowls fill from fluid blocks and placed
+  buckets with the vanilla capacity/transfer sizes, pour with Ctrl and place
+  the configured spilled block, and watering cans refill from water blocks or
+  placed buckets and water farmland while held.
+- **Falling blocks** — `UnstableFalling` sand, gravel, soil and snow fall one
+  block per simulation tick and settle on solid terrain or fluid/plants.
+- **Cave-ins** — unstable rock, cracked rock and ore blocks run the vanilla
+  `BlockBehaviorUnstableRock` neighbour search after a block is broken:
+  horizontal/vertical support search, `unstableRockStabilization` attributes,
+  instability probability, the `collapseChance` roll, nearest-unstable-block
+  flood fill, one Y layer every 200 ms and the recursive neighbour checks.
+  Falling cave-in blocks spawn as `blockfalling` entities with the collapsed
+  block and apply the vanilla `18 * |motionY| * impactDamageMul` crushing
+  damage to players and mobs in the landing block. Support beams stabilize
+  cave-ins with the vanilla `GetStableMostBeam` 3D segment distance and
+  stable-endpoint rule. Falling cave-in blocks also use the vanilla
+  `canFallSideways` direction shuffle/opposite guard and the three-step
+  `hopUpHeight` retry; the final blocked-landing item-drop path is not
+  simulated. `caveIns` defaults to the world config and is also available as
+  `VS_CAVE_INS`.
+- **Block ticks** — random ticks grow crops and saplings, dry/moisten farmland,
+  freeze exposed still water and melt snow/ice, decay leaves away from logs,
+  extinguish/spread fire, ignite combustible blocks next to lava, and apply
+  `transientProps` so lit torches and oil lamps convert to their burned-out
+  variants after 48 in-game hours. Snow layers use the vanilla
+  `(temperature - 0.5) / (15 - 10*rainfall)` melt probability and lake/glacier
+  ice uses `(temperature - 2) / 20`; solid `snowblock` has no random melt tick.
+  Seasonal snow accumulation is ported from
+  `WeatherSimulationSnowAccum`/`WeatherSimulationRegion`: each weather region
+  stores a one-year ring of hourly 2x2x2 temperature/rainfall snapshots, map
+  chunks keep their vanilla `SnowAccum` column array, and the 100 ms queue
+  applies the interpolated delta with the vanilla `snowlayer`/`snowblock`
+  cover variants, `MurmurHash3Mod` depth jitter, `Replaceable` gate and
+  `PerformSnowLevelUpdate` material/first-code-part checks. Snow depth
+  persists in the `.vcdbs` snow accumulator blob. When native worldgen persists a new
+  `mapregion` row it invalidates the official reader's cached map-region,
+  region-generation and climate-map entries, so newly generated regions use
+  their real climate maps for temperature, rainfall and snow instead of the
+  fallback sampler.
+- **Farming** — farmland carries vanilla block-entity state (N/P/K,
+  slow-release fertilizer, original fertility, moisture, growth timer,
+  roomness, frost/heat damage flags and `cropAttrs`). Growth uses the vanilla
+  3-4 in-game-hour fast-forward loop, calendar/config values
+  (`daysPerMonth`, `hoursPerDay`, `cropGrowthRateMul`,
+  `fertilityRecoverySpeed`, `allowUndergroundFarming`, `processCrops`,
+  `allowCropDeath`), nutrient growth rates, chunk-edge-aware moisture search
+  within four blocks, rainfall, sunlight/temperature pausing, fertilizer and
+  weed rules. Crop damage creates `DeadCrop` block entities with the crop
+  stack and death reason; dead-crop and live-crop drops use vanilla damage
+  multipliers with seed exemptions. Pumpkin crops use
+  `PumpkinCropBehavior`, spawning and growing `PumpkinVine` block entities,
+  vines, blooming stages, withered stages and pumpkin fruits. Greenhouse
+  `roomness` is detected from an enclosed room with more skylit than
+  non-skylit columns. Farmland, dead-crop and pumpkin-vine state persists in the `.vcdbs`
+  entity-state blob and is sent to clients. Animals with a
+  matching `creatureDiet` find nearby crops, path to them and consume one
+  portion, leaving a `DeadCrop` block entity with death reason `Eaten`.
+  Remaining: exact fertilizer overlay texture generation is client-side only.
+- **Orientation variants** — logs choose their axis from the clicked face;
+  stairs, beams, shelves and other variant blocks rotate from the player's
+  facing. Quarter-log (`BlockLogSection`) placement follows vanilla's 2x2
+  neighbour, bark-face and alternating vertical-offset rules, and schematic
+  rotation now rotates pillar/log axis variants, log-section rotation tokens
+  and two-letter quadrant variants using the vanilla per-class rules.
+  Trapdoors/doors use their block-entity state; arbitrary modded variant
+  families are not covered.
+- **Tree felling** — breaking a natural log with an `ItemAxe` runs the vanilla
+  `FindTree` traversal over `treeFellingGroupCode`/`treeFellingGroupSpreadIndex`
+  and removes the connected logs plus the adjacent leaf group that touches the
+  most logs. Logs drop at full quantity, branchy/leaf drops use the vanilla
+  0.8/0.7 and 1.0/0.85 multipliers, and the axe loses one durability per log
+  and stops felling further logs if it breaks. Placed logs without a felling
+  group are still chopped one block at a time, matching vanilla.
+- **Tool requirements/break resistance** — mining tier is enforced from the
+  held item's `miningTier`. Break completion is checked against the vanilla
+  `Block.Resistance / mining speed` formula, with a round-trip tolerance.
+- **Decor breaking/drops** — decor break mode updates the chunk decor
+  dictionary through `SetDecors`, removes the selected face, drops items and
+  persists edits in the `.vcdbs` server state.
+- **Mechanical power** — oriented connector masks discover waterwheel,
+  windmill, creative-rotor, consumer (axle arm, grinding wheel, quern),
+  transmission, axle, spur/angled/large gear, brake, toggle and Archimedes-screw
+  nodes in loaded chunks. Network speed uses the vanilla
+  `MechanicalNetwork.updateNetwork` equations, per-node geared ratios,
+  `GetTorque`/`GetResistance` values and the vanilla 5.5 large-gear ratio.
+  Discovery follows vanilla `MechPowerPath`/`GetMechPowerExits` rules for
+  spur-gear side loops, angled-gear turn directions and large-gear side gears,
+  and a component can contain more than one directed rotor network.
+  Network IDs are sequential and speed/angle/available torque/resistance carry
+  across block additions, removals, splits, merges, clutch changes and chunk
+  unloading instead of resetting. The simulation runs on the vanilla 20 ms
+  clock: angle every tick, `updateNetwork` every fifth tick, broadcast every
+  fortieth tick and overheat/smoke every tenth tick. Nodes above 4.5 node speed
+  emit the vanilla smoke particle payload; overheat accumulates above 5.5.
+  Waterwheel flow is sampled with the vanilla 8-point `CheckWater` geometry,
+  rapidwater flow speed, push vectors and rapid-water replacement; windmill
+  target speed and sail torque use the vanilla values and wind-pattern JSON.
+  Creative rotors expose the vanilla `p`/`s` power and speed settings and play
+  the toggle sound. Pulverizers use the vanilla 200 ms crusher cadence, 3x
+  speed multiplier, cap-tier check and `CrushingProperties` quantity
+  distributions. Helve hammers use the vanilla 25 ms accumulation rate,
+  obstruction test and toggle geometry. Brakes persist their engaged state and
+  apply the vanilla 0..3 resistance ramp. Clutch/transmission engagement is
+  wired: a transmission only bridges while a facing clutch is engaged.
+  Mechanical network IDs, ratios, directions (`turnDirFromFacing`), gearing
+  (`g`), `vsmechnetwork` animation packets and client block-entity requests are
+  implemented. Mechanical placement selects the vanilla variant from adjacent
+  connectors for rotors/waterwheels/creative rotors, axles, transmissions,
+  toggles, brakes, pulverizers, spur gears, angled gears and clutches.
+  Large gears build the vanilla 3x3 fake-block footprint, convert orthogonal
+  angled gears to cage gears, redirect fake-cell breaking to the center and
+  restore peg gears/fake cells on removal; gears placed on fake cells use the
+  outward-axle cage orientation. Waterwheels use the vanilla seven-stage
+  `RightClickConstructable` build flow: new wheels start at stage 0, consume
+  the stage's support beams/planks/resin/nails from the hotbar, store the
+  wood/metal wildcards, support creative+Ctrl material skipping, send
+  `currentStage`/`wildcards` to the client, produce no mechanical power until
+  the launch stage completes, and drop the 0.8-ratio construction materials
+  when broken. Wind speed comes from the region weather simulation. Windmill
+  sail obstruction is checked on the vanilla one-second timer, drops the
+  vanilla `sailStack` item and clears all sails.
+
+## Items, crafting and survival
+
+- **Grid crafting** — implemented 1:1 from the 12,995-recipe ServerAssets
+  registry: vanilla fast-search candidate order, shaped/shapeless matching,
+  `*:*` tag ingredients, allowed/skip variants, exact attribute subsets,
+  tool durability and breaking, `ReturnedStack`, copy/merge attributes,
+  average durability, wearable condition/repair (`repairMat`), nugget metal
+  units, slab placement mode, fishing-pole bait, quenchable `buffs`,
+  liquid-container content requirements/consumption, pie slicing, chiseled
+  block combining and shift crafting.
+- **Crafted-food freshness** — `CarryOverFreshness` transition-state data is
+  written to perishable grid outputs, oven-baked and cooking-pot outputs. Food
+  spoils in player inventories, shelves, station inventories and ground items,
+  including recursively through cooked-container, crock and liquid contents.
+  Sealed crocks use the vanilla 0.1 (recipe) / 0.25 (plain) contained spoilage
+  multipliers and 0.85 when open; hot food above 75°C pauses perish spoilage.
+- **Clayforming** — implemented: surface placement, recipe selection, 16x16x16
+  voxel add/remove/copy, clay replenishment, completion and persistence.
+  Completion follows `BlockEntityClayForm.CheckIfFinished`: `GroundStorable`
+  outputs become the vanilla `groundstorage` block (single-center, quadrant,
+  half or stacking layout), single block outputs are placed in the form
+  position, and other stacks go to the inventory/dropped items.
+- **Smithing/anvil/quenching** — implemented core anvil work: placing ingots
+  and work items, anvil-tier checks, heat-gated hammering, recipe
+  auto-selection and 1001/1002/1003 packets, voxel hit/upset/split, rotation,
+  recipe completion and work-item return, blister-steel voxel generation and
+  the helve-hammer workable modes. Two-part anvil assembly is implemented:
+  a placed base half accepts powdered borax (attribute or `flux` tag), then a
+  matching-metal hot top half, and twelve hammer strikes weld the parts into a
+  tiered anvil (with vanilla collision shrinking until the top is fitted).
+  Carrying a hot (>250 C) item with tongs in the offhand wears the tongs by
+  one point on anvil/forge/ground-storage collection. Holding a hot item over
+  a non-lava cooling liquid runs the vanilla 20 ms quench loop at 200 C/s
+  toward the liquid's cooling temperature. Iron/steel tool heads now run the
+  full `CollectibleBehaviorQuenchable` state machine: 815-1050 C quench range,
+  550-700 C temper range, 0.25/1.0-hour settle windows, 5% shatter chance per
+  quench plus the per-tick will-break roll, quench iterations and the
+  `powervalue`/`durationbonus` attack-power, mining-speed and max-durability
+  buffs. Passive cooling is swept at 1 Hz from player inventories. The full
+  anvil mesh/selection-box presentation is client-driven from the voxel tree.
+- **Bloomery** — the clay bloomery accepts smeltable nuggets (melting point
+  1000-1500 C) and charcoal/coke fuel, stores fuel/ore/output in its three
+  slots, places chimneys, ignites through the held firestarter/torch path and
+  smelts after ten in-game hours. Fuel is consumed, the ore is reduced by the
+  vanilla smelted ratio, iron blooms start at 900 C, and breaking a burning
+  bloomery drops only fuel and output. Burn state, inventories and timers are
+  sent as the vanilla `Bloomery` block entity and persist in the `.vcdbs`
+  server state.
+- **Ground storage/campfire construction** — `GroundStorable` items use their
+  vanilla stacking capacity/transfer quantities. Shift-right-clicking a solid
+  block with firewood creates the vanilla `groundstorage` pile; plain right
+  click takes the transfer quantity back and removes an emptied pile. A full
+  firewood pile plus shift-held dry grass creates `firepit-construct1`, then
+  four `firepitConstructable` items advance construct1-4 to the cold firepit
+  with the vanilla four-firewood fuel stack. Construction, pile edits and
+  official-save piles are sent as `GroundStorage`/`Firepit` block entities so
+  the client never sees a block without its block-entity inventory.
+- **Cooking/firepits/ovens/barrels** — firepit fuel, temperature, item heating,
+  direct open-fire smelting (meat and similar), cooking-pot cooking (four
+  cooking slots, lowest-slot temperature, `GetMeltingDuration`, `CooksInto`,
+  cooked/dirtied pot variants and `BlockCookedContainer.SetContents`),
+  barrel sealing and timed recipes with vanilla quantity/litre multipliers and
+  leftover consumed ingredients, staged oven baking, crucible
+  alloy/single-metal smelting and tool/ingot mold casting are implemented.
+  Ignition switches the firepit block to the vanilla `lit`/`extinct`/`cold`
+  variants, and an empty firepit at temperature uses the vanilla quarter fuel
+  rate. Both the firestarter and held lit torches (`CanIgnite` block behavior)
+  ignite a fuelled firepit after the vanilla three-second held use.
+  Combustible `burnDuration`/`meltingDuration` values are decoded from the
+  game's ×64 fixed-point wire values back to seconds, so food and metal
+  smelting use the vanilla durations.
+- **Food simulation** — hunger/saturation/nutrition categories, exact
+  `BlockMeal.GetContentNutritionProperties` scaling, `saturationLossDelay`,
+  health/intoxication/psychedelic effects, `eatenStack` returns, food poisoning,
+  raw/cooked meat, bread, pies, meals in bowls/crocks/cooked pots, liquid
+  nutrition (`nutritionPropsPerLitre` and `WhenInMeal`), drinking from
+  `canDrinkFrom` containers, and perishable spoilage are implemented.
+  Plain-food health changes use the item's
+  `eatHealthEffectDurationSec`/`eatHealthEffectTicks` DoT attributes; meals
+  apply their summed health immediately like `BlockMeal.Consume`. Cheese
+  includes curdled milk, cottage cheese, linen curd bundles (stick, squeeze,
+  salt, raw-cheese pickup), salted/waxed raw-cheese ripening on shelves into
+  cheddar, cheese-block slicing and waxed-cheese conversion. Ripening in a
+  room with at least one exit and sunlight below 2 produces blue cheese,
+  matching `ItemCheese.OnTransitionNow`.
+- **Item temperature/smelting/casting** — item temperature attributes cool
+  over game time, firepits heat/smelt items, anvil work enforces the workable
+  temperature, fired crucibles alloy/smelt metal loads, and tool/ingot molds
+  accept poured metal. Mold fill uses the vanilla 2-units-per-step cadence and
+  hardening uses the vanilla 0.3x melting-point threshold.
+- **Armor/equipment stats** — implemented from
+  `ModSystemWearableStats.handleDamaged`: one hit rolls head/body/legs armor,
+  applies `flatDamageReduction` and `relativeProtection` with the vanilla
+  per-tier losses and `highDamageTierResistant` halving, then wears that piece
+  with the `armorDurabilityLoss` stat. Melee and projectile hits carry their
+  item/projectile damage tier. Clothing uses `condition` with the vanilla
+  `min(maxWarmth, condition * 2 * maxWarmth)` warmth formula, movement wear
+  (`hours/1296`), rain/head protection, and the full wearable `statModifiers`
+  blend (`walkspeed`, `hungerrate`, `healingeffectivness`,
+  `rangedWeaponsAcc/Speed`, `canEat`) including broken-piece rules.
+- **Shields** — passive and sneak-active shield protection is implemented for
+  melee attacks (and projectiles when the attacker position is known). It
+  uses the vanilla `shield.protectionChance` active/passive values, the
+  60-degree front arc, `damageAbsorption`/`damageAbsorptionByType`, per-hit
+  shield durability and the offhand/active hand slots. The vanilla
+  `shieldBlockL/R` entity animation packet, the type-resolved light/heavy
+  block sound and the damage-log chat notification are sent. The vertical
+  attack-angle case is matched from the source position and player pitch.
+- **Full item-use behaviors** — food, tools, querns, containers and wearable
+  equipment work. `HealingItem` bandages/poultices apply their configured
+  health as a vanilla damage-over-time effect split over
+  `ticks`/`effectdurationsec` after `applicationtimesec` (adjusted by
+  `healingeffectivness`), consume one item, play the vanilla applied sound,
+  and Ctrl+right-click another player or animal in range to heal it instead of
+  the user. Can-revive items revive a dead player and the client receives the
+  vanilla revive entity packet, attributes and `futureHealth`/DoT bytes.
+  Right-clicking a wearable flips it into its `clothesCategory` character slot
+  (shift bypasses), initializes looted clothing condition and refreshes the
+  blended stats. Editable books and paper are implemented through the
+  `editablebook` channel (22): opening with a writing tool in the off hand,
+  saving/signing text and title with the vanilla length caps, and transcribing
+  a signed book onto parchment with the author/transcriber attributes.
+- **Tool wear** — applied on block breaking, melee hits, bow shots and sling
+  shots; the bow/sling lose one durability per release. Thrown spears are
+  consumed and become recoverable projectiles, matching `ItemSpear`. Melee
+  wear is gated by the item's `damagedBy` list (`Attacking`).
+- **Projectiles** — arrows, spears, sling stones and hand-thrown items run
+  vanilla `EntityBehaviorPassivePhysics` at 1/30 s (vanilla motion units,
+  drag/gravity factors, `CollisionTester`, buoyancy and flowing-water push),
+  the `EntityProjectile` / `EntityThrownStone` / `EntityThrownItem` impact
+  rules, vanilla spawn offsets and per-entity position ticks. Stuck
+  projectiles stay as collectible entities. Aim dispersion follows
+  `EntityBehaviorAimingAccuracy` (draw ramp, moving/sprint penalties).
+  Hits follow `Entity.ReceiveDamage` on creatures and players
+  (`onHurt`/`onHurtCounter`, `kbdir` knockback from the projectile with
+  `Weight * |motion| * 10` or `YDirKnockbackDiv = 3` for thrown stones, 500 ms
+  creature `invulnerable`). Throw/release, impact, thud and hit-confirm
+  sounds and `StackCubeParticles` debris match vanilla. Known gaps: players
+  have no 500 ms post-hit invulnerability, and the spear strike sound uses
+  the default voice pitch.
+- **Prospecting pick** — density and node-search modes are implemented from
+  `ItemProspectingPick`, `ProPickWorkSpace` and the disc/child deposit
+  generators. Density mode uses the three-sample spread rule (minimum 3-block
+  contribution, 20-block reset), reads the saved `MapRegion.OreMaps` with the
+  vanilla `GetUnpaddedColorLerped` sampling and prints the vanilla
+  `Found {n} traces` chat with handbook links and ‰ values. Node search walks
+  the configured `propickNodeSearchRadius` cube and reports trace/small/medium/
+  large/very-large/huge amounts. Ore/stone blocks broken with the pick drop
+  nothing, durability costs are 1/2 for density/node mode, and readings are
+  sent as the `ores` worldmap layer and persisted in the native
+  `oreMapMarkers-<uid>` StoreData key (ProtoBuf.NET `List<PropickReading>`,
+  byte-verified against the shipped assembly).
+- **Health regeneration/fall/environmental damage** — regeneration follows
+  `EntityBehaviorHealth.ApplyRegenAndHunger`: `0.000333333 * playerHealthRegenSpeed`
+  per game-second, scaled by `saturation / (maxSaturation * 0.75)` and consuming
+  75 saturation per health point. Hunger follows the vanilla 10-second cycle
+  with sprint, idle and cold `resistcold` modifiers; intoxication and
+  psychedelic decay at 0.005/s. Body temperature uses the vanilla wind, sprint
+  and wetness terms, rain-map exposure and ten-second frostbite check. Fall
+  damage uses the vanilla `EntityBehaviorHealth.OnFallToGround`
+  threshold/motion-loss formula and tracks fast falls via the server position
+  version instead of treating every large Y drop as a teleport. Drowning and
+  mob fire/lava damage are implemented. Players standing in
+  lava ignite, non-lava liquids or the vanilla 12-second timeout extinguish
+  them, and burning players take 0.5 damage per second through the watched
+  `onFire` attribute used by the client flame overlay.
+- **Sleep/beds** — right-clicking a bed head sets the respawn point and
+  `/sleep` skips night to morning. Vanilla sleep voting and bed occupation are
+  not modelled.
+
+## Players and game rules
+
+- **Creative/spectator temporal stability** — creative and spectator players
+  are held at 100% stability, receive empty rift lists so the client-side rift
+  renderer cannot drain them, do not spawn rifts and receive an inactive
+  temporal-storm payload with no storm chat notices or storm mobs. Rift
+  weather and the storm schedule still run server-wide.
+- **Hunger/body temperature/wetness/temporal stability** — implemented with
+  the vanilla 4-octave 3D simplex stability noise sampled at one eightieth of
+  the world coordinate; and
+  persisted; see the approximations section below.
+- **Land claiming** — implemented with `/land` and the vanilla
+  `allowLandClaiming` world-config option. Claim permissions protect block
+  building/breaking and container/station use; per-player and per-group grants
+  (`grant`/`revoke`, `grantgroup`/`revokegroup`) use the vanilla access flags
+  and serialize group permissions in the save/map packet. Reinforcement and
+  locks are not.
+- **Character classes** — implemented with traits, gear, and class recipes;
+  `extraTraits` are not granted by any command.
+- **Waypoints** — implemented through `/waypoint` (`deathwp`, `add`, `addp`,
+  `addat`, `addati`, `modify`, `remove`, `list`) and `/tpwp`. The vanilla
+  `playerMapMarkers_v2` StoreData payload is byte-compatible ProtoBuf.NET
+  `List<Waypoint>`, legacy `playerMapMarkers` JSON is migrated, and the
+  `worldmap` channel sends the `waypoints` layer on join/map open/view
+  changes. Death markers, per-player `deathWaypointing` moddata,
+  `allowMap` and `allowDeathwaypointing` are implemented. Group-shared
+  markers are visible through the existing player-group memberships.
+- **Player groups** — implemented through `/group` and `/groupinvite`:
+  create, disband/confirm, invite/accept, open join policy, rename, leave,
+  kick, op/deop, admin add/remove, list/info and group chat. Groups persist in
+  the `.vcdbs` server state; the vanilla `PlayerGroups`/`PlayerGroup` packets populate
+  the client's group chat tabs and history.
+- **Trading/economy** — no trader/villager trade UI.
+- **NPC activities/dialogue** — villager/trader activity schedules and dialogue
+  triggers are implemented; the trade UI and uncommon activity actions such as
+  block activation, mount blocks and variable scopes remain simplified.
+- **Live auth-server validation** — the code path exists but has not been
+  validated with a real account.
+- **Class change policy** — changes are admin-gated through
+  `/player <name> allowcharselonce`; vanilla month-based free changes are not.
+
+## Mobs and AI
+
+- **Vanilla creature engine** — every non-boss creature with `taskai` +
+  `controlledphysics` (446 entity types; everything except traders,
+  villagers, erel and eidolon) runs a port of the 1.22.7 classes in
+  `crates/vs-server/src/ai/`, driven at the vanilla server frame rate
+  (33.3 ms): `EntityBehaviorEmotionStates`, `EntityBehaviorTaskAI`
+  (`WaypointsTraverser`, then `AiTaskManager` with 8 slots, priorities,
+  `PriorityForCancel`, shuffle, cooldowns in ms and in-game hours, emotion /
+  generation / light / temperature / day-time-frame preconditions),
+  `EntityBehaviorRepulseAgents`, `EntityBehaviorFloatUpWhenStuck`,
+  `EntityBehaviorDespawn` and one 1/30 s `EntityBehaviorControlledPhysics`
+  tick (wind, on-ground, in-liquid, in-air, gravity, drag and knockback
+  modules, `CollisionTester` push-out, step-up, climbing, swimming and
+  `OnFallToGround` fall damage). Pathfinding is the vanilla `AStar` /
+  `PathNodeSet` with traversal costs, async searches completing on the next
+  tick and the vanilla stuck detection.
+  Ported tasks: `wander`, `idle`, `lookaround`, `getoutofwater`,
+  `fleeentity`, `seekentity`, `meleeattack`, `stayclosetoentity`,
+  `followleadholder`, `seekfoodandeat`, `seekblockandlay`, `useinventory`,
+  `throwatentity`, `stayinrange`, `turretmode`, `bellalarm`, `cometoowner`,
+  the targeting-entity / jealous / guarded variants, the five butterfly
+  tasks and the three fish tasks. Vanilla quirks are kept (for example the
+  `seekentity` target aliasing that suppresses re-pathing after the first
+  synchronous path, and the never-applied `stayclosetoentity` stuck
+  cooldown).
+  Daylight uses a port of `GameCalendar.GetDayLightStrength` (survival-mod
+  solar angles, moon ephemeris and phase brightness, `sunlight.png` colour
+  ramp; server `SunsetMod` is 0). Burning firepits/pit kilns and hot molds
+  feed `GetTraversalCost`. Async path searches run on an `ai-pathfinding`
+  worker thread and the spawner on an `entity-spawner` thread, like
+  vanilla's `PathfindingAsync` and `SpawnerOffthread`.
+  Sunlight comes from the saved chunk light layers (sky exposure for
+  chunks without one), and the spawner uses the saved
+  `WorldGenTerrainHeightMap`. One-shot animations end like the
+  `ServerAnimator` would: `Stop`/`EaseOut` shape animations are removed after
+  one iteration of `QuantityFrames` at 30 fps x speed (timing extracted from
+  the client shapes into `data/entity-ai.json`).
+  Remaining approximations: blocks edited after load are not relit
+  server-side; block-light misses fall back to a nearby-emitter scan while
+  the region builds in the background; ray traces use collision boxes for
+  selection boxes.
+- **Animal behaviors** — official `grow`, `multiply`, `multiplybase`,
+  `milkable`, `pettable`, `ropetieable`, `ownable`, `rideable`, `breathe`,
+  `deaddecay`, `despawn`, `harvestable` and `rightclickpickup` configurations
+  are loaded per variant. Babies grow into their configured adults; females
+  become pregnant and give birth to configured offspring; generation is
+  inherited and gates ropes/riding; goats and sheep can be milked; right-click
+  pickup, petting, rope leading, basic riding and medallion ownership work.
+  Chicken egg laying uses `seekblockandlay` with hen boxes or ground nests;
+  fertile eggs carry the chick code, generation and herd id, incubate while a
+  hen is on the nest and hatch into chicks. Saddles, bridles and other
+  `rideableaccessories`/`attachable` wearables can be attached and removed
+  (Ctrl/Shift + right-click), riding requires the configured saddle and
+  bridle, and untamed animals throw the rider after the configured number of
+  saddle breaks. Ropes create a client-simulated cloth rope between the lead
+  holder and the animal. Breeding cooldown UI, exact attachment-point
+  selection for every wearable and full vanilla cloth constraint/physics are
+  still simplified.
+- **Real ranged mob attacks** — `throwatentity`, `turretmode` and feather
+  attacks spawn actual projectiles with per-task damage and release timing.
+- **Boss mechanics** — eidolon summons/slams and erel phases use the generic
+  melee/ranged task paths rather than their scripted phases.
+- **Mob animation trees** — movement/attack animations come from the active
+  AI task (Walk/Canter/Run/attack-withwindup), with metadata speed overrides,
+  hurt blending, the death animation and join-time state. Hurt/death sounds
+  and vanilla entity-cube decay particles are sent. Idle sounds remain
+  client-side, as in vanilla.
+- **Mob persistence/saved animals** — live mobs and retained corpses are
+  persisted in the `.vcdbs` server state, including generation, pregnancy,
+  milk/growth timers, owner, lead/mount state, wearables, mouth/antler
+  inventories, oxygen, sleeping/riding state and AI intent, target, emotion,
+  active task and activity offset. The same watched attributes are written
+  into the vanilla `.vcdbs` entity blobs. Active villager activities, the
+  last attacker and arbitrary mod-specific watched attributes are not
+  serialized. Alive animals in an official `.vcdbs` are imported on the first
+  run; opaque/dead classes are preserved byte-for-byte.
+- **Natural spawning** — `ServerSystemEntitySpawner` is ported: 7x7 chunk
+  spawn areas per player refreshed every 10 s, per-type spawn states (chance
+  roll, `MaxQuantity` with `SpawnCapPlayerScaling` 0.5 and per-type scaling,
+  `MaxQuantityByGroup`, per-player area caps), shuffled Y slices, herd-size
+  `NatFloat` groups with companions, surface heightmap tries, Y-range,
+  climate/forest/shrub matching, inside/solid-ground checks, habitat size,
+  `SystemTemporalStability.CanSpawnNearby` light and distance rules, the
+  hostile grace period and one herd id per group, at the vanilla 250 ms
+  cadence on its own thread. `mob_cap` stays as a hard safety bound.
+  `CanSpawnNearby` now reads the player's real temporal stability. There are
+  no temporal rifts.
+- **Advanced tasks** — follow-lead-holder, stay-close-to-entity, owner follow,
+  seek-block-and-lay, ranged/turret tasks, day-time-frame idles, stop-on-hurt,
+  herd alarm, guard/jealous target selection, line-of-sight checks,
+  `useinventory`, `mouthinventory`/`collectitems` pickup and villager/trader
+  activity schedules and dialogue triggers are implemented. Some
+  boss-specific scripted task phases and uncommon activity actions (block
+  activation, mount blocks, variable scopes) are simplified.
+- **Line of sight/entity repulsion** — `hasDirectContact` performs the
+  vanilla three-height ray test (against collision boxes), and
+  `EntityBehaviorRepulseAgents` is ported (touch distances, size ratio,
+  on-ground triple push, clamped push vector). `ellipsoidalrepulseagents`
+  uses the same spherical rule.
+- **Mob fall damage/drowning/burning/equipment/item collection** — fall
+  damage, suffocation/drowning, fire/lava damage, corpse decay, loose-item
+  eating, crop eating, `mouthinventory`/`collectitems` pickup and mob
+  wearables are implemented. Entity body temperature and a few
+  equipment-specific interactions are not.
+- **Corpse harvesting** — Shift+hold with a knife now uses the vanilla
+  `GetKnifeHarvestingSpeed` duration (4 s for a copper knife), generates drops
+  into the carcass inventory, damages the knife by 3 and exposes the vanilla
+  `harvestableContents-<entityId>` dialog for taking stacks. Move/flip packets
+  against that inventory are applied to the carcass and the player inventory
+  instead of bouncing the stack back. Emptied, closed
+  carcasses decay with cube particles; unharvested corpses decay without
+  spawning loot. Bones/decayed-block placement and partial-harvest containers
+  are not simulated.
+
+## Persistence and save compatibility
+
+- **Player save store** — when a writable `.vcdbs` exists, the vanilla
+  `playerdata` rows are canonical for inventories, characters, game modes,
+  move speeds, spawns, join positions and survival. Join positions are
+  imported back from `playerdata` on boot. If the vanilla write fails, player
+  fallback records are carried inside the official `vsEntityState` moddata
+  and are dropped once a later vanilla write succeeds.
+- **One save file** — all runtime state now lives in `world/world.vcdbs`.
+  Terrain, chunks, block entities, entities, mapchunks, mapregions, gamedata
+  and playerdata use their official protobuf/SQLite schemas. Weather is the
+  per-map-region `weatherState` moddata; snow and rain use the native
+  `ServerMapChunk` fields; rifts, rift weather and temporal storms use
+  `SaveGame.StoreData` keys. Server-only runtime snapshots use
+  `vsWorldState`/`vsEntityState` StoreData; the earlier proprietary
+  `vsserver` table is read once during migration and dropped. Older
+  `world.json`, `entities.json` and `snow.bin` sidecars are imported once and
+  deleted after a successful write. The source `.vcdbs` is never modified.
+- **Generated microblock materials** — schematic microblocks using the
+  `meta-blocklayer` material drop unused entries after the layer cuboids are
+  replaced or removed. Vanilla keeps the entry, which can crash the 1.22.7
+  client in `MeshData.AddColorMapIndex` while tesselating (#5156/#5172).
+  This is a client-crash workaround, not a geometry change.
+- **Ground items, mobs, projectiles and generic entities** — live mobs, item
+  entities, projectiles and supported generic entities are written into the
+  vanilla chunk entity lists.
+  The same save's server-state blob keeps a fresh mirror for AI state and
+  recovery. Mob AI intent/emotion and item claim flags reset; projectiles
+  owned by a pre-restart client lose their owner id.
+- **Saved entities** — living animals, dropped item entities, projectiles with
+  a recoverable stack, boats, boat constructions and elevators are imported
+  from the official save's chunk entity lists on the first run (then tracked
+  in the `.vcdbs` entity-state blob). Every other entity is retained as an opaque,
+  byte-for-byte save blob: dead/corpse entities, falling blocks mid-flight,
+  armor stands, mechanical entities, butterflies, unknown classes and
+  stack-less thrown items all survive import, client sync and save writes.
+  Opaque entities are not simulated until a dedicated manager exists.
+- **Block-entity state** — anvils, firepits/stoves, ovens, barrels, containers,
+  shelves, crocks, meal/pie/cheese/curd blocks, ground-storage piles,
+  pulverizers, helve hammers, molds, signs, doors, knapping surfaces, clay
+  forms, farmland, dead crops, pumpkin vines and hen boxes (including eggs and
+  incubation state) are simulated and persisted,
+  including item/block id translation to the save's own id table. Other block
+  entities are forwarded as opaque client data.
+- **Map heightmaps and block light** — the runtime rain-height map follows
+  vanilla `BlockAccessorBase.UpdateRainHeightMap`: solid/fluid edits raise,
+  lower or rescan the affected column using `Block.RainPermeable`, and the
+  overrides persist in the `.vcdbs` server state. Snow accumulation columns are reset or
+  seeded with the new block's snow level through the vanilla
+  `UpdateSnowAccumMap` rule. World-generation terrain height maps remain the
+  source save's, as in vanilla; saved block-light layers are forwarded
+  unchanged with the server-side propagated light map used for simulation
+  because the official client relights `SetBlock` edits itself.
+- **Mob AI state** — intent, target, emotion, active task and durable behavior
+  state are serialized. Active villager activities and the last attacker are
+  not. Dead corpses and unsupported entity classes are persisted as opaque
+  blobs rather than simulated.
+- **Offline entity simulation** — restored mobs/items/projectiles only advance
+  while the server is running; there is no catch-up simulation for time the
+  server was offline.
+- **Other dimensions** — only the overworld is loaded.
+- **Modded assets** — unsupported.
+
+## Networking, scaling and operations
+
+- **UDP custom network channels** — player and entity positions use the
+  vanilla UDP datagrams; player entries share the eight-position
+  `BulkEntityPosition` batches with non-player entities. `UdpPacket{Id=6}` custom channel messages are
+  registered, dispatched and sent in both directions, with the
+  `Packet_Client{Id=35}`/`Server{Id=79}` TCP fallback and UDP channel
+  advertisement in `NetworkChannels`. Entity animations remain on the TCP
+  `EntityAnims` channel because that is what the 1.22.7 client registers.
+- **Admission queue/per-client bandwidth budget** — not implemented.
+- **Zone actors, cross-zone handoff, multi-node placement** — single process.
+- **1k-player/256-visible production validation** — not yet demonstrated at
+  production load.
+- **Generic non-mob entity spawning** — `/entity spawn` supports boats, boat
+  constructions, elevators and falling block entities, including their
+  class-specific sync/save payloads, gravity/collision, boat buoyancy,
+  falling-block landing with vanilla impact damage, despawn and persistence.
+  Right-clicking a boat seats
+  the player in the controllable seat, sends the vanilla `mountedOn` and
+  `seatdata` watched attributes, dismounts on sneak and cycles sail positions
+  on a second right-click. While a player is seated the server drives the
+  boat from the player's movement keys and sail setting (forward/back, turn,
+  water drag and collision). Elevators use the vanilla
+  `EntityElevator.updatePosition` speed/ramp, registered control heights,
+  `CallElevator`, Up/Down lever stop selection, two `baseseat-*` seats and the
+  3x3 `meta-collider` floor at stops. `/dev elevator sen|sbn|list` binds an
+  elevator entity, a control block and its network; control block entities are
+  written to the save and adopted on chunk load. The elevator gear/latch
+  animation and rope visuals are not sent. In-world boat construction is
+  server-simulated: `ItemRoller` validates the rotated ground/clearance/water
+  site, consumes five rollers and spawns `boatconstruction-sailed-*`; each
+  right-click resolves the entity's vanilla stage ingredients (including the
+  stored wood wildcard), consumes hotbar stacks, updates `currentStage` /
+  `wildcards`, Shift-empty-hand deconstructs back into rollers, and the launch
+  stage spawns `boat-sailed-<wood>`. The launch animation itself is not
+  replayed. Classes with dedicated item/projectile payloads use their existing
+  managers; agent entities use `/spawnmob`.
+- **UPnP/LAN discovery/mod database/macros** — command stubs only.
+- **`/chunk forceload`, `/wgen`** — stubs only.
+- **`/weather`** — reports the active region pattern, transition blend, wind,
+  event and precipitation; supports `setprecip`, `setprecipa`, `cloudypos`,
+  `acp`, `lp`, `t`, `c`, `set`, `setir`, `setw`, `setev` and `stoprain`.
+  Weather particles/events are rendered client-side from the state packets.
+
+## Command stubs
+
+These commands are registered so `/help` is honest about the surface, but the
+underlying system does not exist. Each has a `missing feature:` comment near its
+handler in `crates/vs-server/src/commands.rs`.
+
+- `/allowlan`, `/upnp` — no LAN discovery or port mapping.
+- `/moddb`, `/macro` — no mod installation or command macros.
+- `/npc`, `/npcs` — use `/spawnmob` instead.
+- `/land` — implemented (`new/start/end/add/save/cancel/list/info/load/free/grant/revoke/grantgroup/revokegroup/protection/allowuse/allowtraverse/grow/shrink`).
+- `/sleep` — implemented.
+- `/group`, `/groupinvite` — implemented (`create/list/info/invite/acceptinvite/join/leave/kick/op/deop/rename/joinpolicy/disband/confirmdisband/addplayer/removeplayer`).
+- `/wgen` — no world generation commands.
+- `/chunk forceload` — no chunk force-loading.
+
+## Approximations in implemented systems
+
+- **Weather** — a region weather simulation now reproduces pattern, wind and
+  weather-event selection with the vanilla LCG and sends `WeatherState`,
+  weather-pattern assets, config, cloud-height and lightning-flash packets on
+  channel 5. Precipitation drives wetness and windmills. Snow accumulation uses
+  the vanilla hourly region snapshots and per-chunk accumulators; the
+  per-chunk depths persist in the `.vcdbs` snow accumulator blob, while the
+  hourly snapshot ring itself is rebuilt for the offline gap after a restart.
+  Region weather state, RNG seeds and transition progress persist in the
+  `.vcdbs` server state.
+- **Prospecting chat group** — `ChatLine.Groupid` is encoded as a uint32
+  (5-byte varint for negative info/damage-log groups), matching Cito's
+  `WriteUInt32`/`ReadUInt32` pair.
+- **Prospecting density readings** — the block column is read from the
+  saved/generated world (pristine blocks, ignoring player edits) and includes
+  caves and surface soil. Vanilla regenerates a synthetic rock-only column
+  without caves. The difference is small and the density categories are
+  coarse, but a reading near the surface can shift by one category in rare
+  cases. Node search and sample bookkeeping are exact.
+- **Shelter/rooms** — a vertical cover scan approximates an enclosed room.
+- **Heat sources** — recognised by block class/code, not the full `IHeatSource`
+  interface.
+- **Temporal storms** — local stability uses the exact vanilla stability
+  noise, the vanilla `velocity / 200` / `velocity / 800` drain/regain rates
+  and the vanilla storm subtraction when a storm is active. The storm
+  schedule is ported from `SystemTemporalStability.onTempStormTick`: the
+  persisted `temporalStormData` moddata is decoded from the save, resumed,
+  advanced every two seconds, written back on save, and sent to clients on the
+  `temporalstability` channel with the vanilla approaching/imminent/waning
+  chat notices. An active storm now ends on its own `stormActiveTotalDays`
+  even when the next storm is already scheduled. During a storm the `trySpawnMobs`/`trySpawnForPlayer` flow is
+  ported: per-group population caps, variant/rare spawn rolls, the 45-block
+  mob census, surface placement, heavy-storm bosses, daylight-flee immunity
+  and storm-end despawn. Temporal rifts now follow the vanilla
+  `riftweather.json` activity patterns, the 2 s/3 s ticks, per-player caps,
+  terrain/block-light/liquid placement checks, lifetime and despawn rules,
+  the `rifts` (19) and `riftWeather` (20) channels and the nearby-rift
+  stability drain; rifts persist in the `.vcdbs` server state. `/dweather [reset]` reports
+  or resets the pattern. The pattern's drifter spawn-cap multiplier, rift
+  lightning/glitch visuals and block-light misses before the light map is
+  built are still approximations.
+- **Food/cooking** — shelves and display cases now use vanilla per-transition
+  rates: Perish 1, Ripen from the room/climate/sunlight `GetPerishRate`
+  formula, and Dry/Melt 2 in enclosed rooms or 0.5 in open rooms. Room
+  skylight/exits and cooling walls are rebuilt from the block scan, including
+  the vanilla `GetRetention` overrides for farmland, glass panes, open/closed
+  doors, airtight trapdoors, chiseled microblocks and coverable axle walls.
+  Raw-cheese shelf presentation follows the generic shelf inventory. `canDrinkFrom` is honoured
+  but no base-game survival liquid container sets it in 1.22.7 assets.

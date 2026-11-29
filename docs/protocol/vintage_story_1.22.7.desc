@@ -1,0 +1,1227 @@
+
+ðž
+vintage_story_1.22.7.protoPacket"î
+ClientA
+LoginTokenQuery! (2.Packet.LoginTokenQueryRLoginTokenQuery
+Id (:1RIdD
+Identification (2.Packet.ClientIdentificationRIdentificationM
+BlockPlaceOrBreak (2.Packet.ClientBlockPlaceOrBreakRBlockPlaceOrBreak,
+Chatline (2.Packet.ChatLineRChatline;
+RequestJoin (2.Packet.ClientRequestJoinRRequestJoin5
+	PingReply (2.Packet.ClientPingReplyR	PingReply9
+SpecialKey_ (2.Packet.ClientSpecialKeyR
+SpecialKeyJ
+SelectedHotbarSlot (2.Packet.SelectedHotbarSlotRSelectedHotbarSlot)
+Leave	 (2.Packet.ClientLeaveRLeave/
+Query
+ (2.Packet.ClientServerQueryRQuery;
+MoveItemstack (2.Packet.MoveItemstackRMoveItemstack>
+Flipitemstacks (2.Packet.FlipItemstacksRFlipitemstacksG
+EntityInteraction (2.Packet.EntityInteractionREntityInteraction>
+EntityPosition (2.Packet.EntityPositionREntityPositionS
+ActivateInventorySlot (2.Packet.ActivateInventorySlotRActivateInventorySlotA
+CreateItemstack (2.Packet.CreateItemstackRCreateItemstack@
+RequestModeChange (2.Packet.PlayerModeRRequestModeChange;
+MoveKeyChange (2.Packet.MoveKeyChangeRMoveKeyChangeG
+BlockEntityPacket (2.Packet.BlockEntityPacketRBlockEntityPacket8
+EntityPacket (2.Packet.EntityPacketREntityPacket8
+CustomPacket (2.Packet.CustomPacketRCustomPacketG
+HandInteraction (2.Packet.ClientHandInteractionRHandInteraction,
+ToolMode (2.Packet.ToolModeRToolMode5
+BlockDamage (2.Packet.BlockDamageRBlockDamage;
+ClientPlaying (2.Packet.ClientPlayingRClientPlaying>
+InvOpenedClosed (2.Packet.InvOpenCloseRInvOpenedClosed>
+RuntimeSetting  (2.Packet.RuntimeSettingRRuntimeSetting/
+	UdpPacket" (2.Packet.UdpPacketR	UdpPacket"
+ClientLoaded"
+ClientPlaying"d
+RuntimeSetting(
+ImmersiveFpMode (RImmersiveFpMode(
+ItemCollectMode (RItemCollectMode"Æ
+ToolMode
+Mode (RMode
+X (RX
+Y (RY
+Z (RZ
+Face (RFace,
+SelectionBoxIndex (RSelectionBoxIndex
+HitX (RHitX
+HitY (RHitY
+HitZ	 (RHitZ"^
+CustomPacket
+	ChannelId (R	ChannelId
+	MessageId (R	MessageId
+Data (RData"m
+BlockEntityPacket
+X (RX
+Y (RY
+Z (RZ
+Packetid (RPacketid
+Data (RData"Z
+EntityPacket
+EntityId (REntityId
+Packetid (RPacketid
+Data (RData"5
+MoveKeyChange
+Key (RKey
+Down (RDown"Ý
+EntityInteraction 
+MouseButton (RMouseButton
+EntityId (REntityId 
+OnBlockFace (ROnBlockFace
+HitX (RHitX
+HitY (RHitY
+HitZ (RHitZ,
+SelectionBoxIndex (RSelectionBoxIndex"è
+ClientIdentification,
+MdProtocolVersion (	RMdProtocolVersion
+
+Playername (	R
+Playername
+MpToken (	RMpToken&
+ServerPassword (	RServerPassword
+	PlayerUID (	R	PlayerUID"
+ViewDistance (RViewDistance*
+RenderMetaBlocks (RRenderMetaBlocks&
+NetworkVersion	 (	RNetworkVersion*
+ShortGameVersion
+ (	RShortGameVersion"/
+ClientRequestJoin
+Language (	RLanguage"Ç
+ClientBlockPlaceOrBreak
+X (RX
+Y (RY
+Z (RZ
+Mode (RMode
+	BlockType (R	BlockType 
+OnBlockFace (ROnBlockFace
+HitX (RHitX
+HitY	 (RHitY
+HitZ
+ (RHitZ,
+SelectionBoxIndex (RSelectionBoxIndex
+	DidOffset (R	DidOffset&
+SelectionBoxId (	RSelectionBoxId"›
+ClientHandInteraction
+UseType (RUseType 
+MouseButton (RMouseButton 
+InventoryId (	RInventoryId
+SlotId (RSlotId
+X (RX
+Y (RY
+Z (RZ 
+OnBlockFace (ROnBlockFace
+HitX (RHitX
+HitY	 (RHitY
+HitZ
+ (RHitZ
+
+OnEntityId (R
+OnEntityId*
+EnumHandInteract (REnumHandInteract
+
+UsingCount (R
+UsingCount,
+SelectionBoxIndex (RSelectionBoxIndex"
+CancelReason (RCancelReason
+
+FirstEvent (R
+FirstEvent&
+SelectionBoxId (	RSelectionBoxId"H
+InvOpenClose 
+InventoryId (	RInventoryId
+Opened (ROpened"
+ActivateInventorySlot 
+MouseButton (RMouseButton
+	Modifiers (R	Modifiers,
+TargetInventoryId (	RTargetInventoryId
+
+TargetSlot (R
+TargetSlot,
+TargetLastChanged (RTargetLastChanged
+TabIndex (RTabIndex
+Priority (RPriority
+Dir (RDir"›
+MoveItemstack,
+SourceInventoryId (	RSourceInventoryId,
+TargetInventoryId (	RTargetInventoryId
+
+SourceSlot (R
+SourceSlot
+
+TargetSlot (R
+TargetSlot
+Quantity (RQuantity,
+SourceLastChanged (RSourceLastChanged,
+TargetLastChanged (RTargetLastChanged 
+MouseButton (RMouseButton
+	Modifiers	 (R	Modifiers
+Priority
+ (RPriority
+TabIndex (RTabIndex"Ø
+FlipItemstacks,
+SourceInventoryId (	RSourceInventoryId,
+TargetInventoryId (	RTargetInventoryId
+
+SourceSlot (R
+SourceSlot
+
+TargetSlot (R
+TargetSlot,
+SourceLastChanged (RSourceLastChanged,
+TargetLastChanged (RTargetLastChanged&
+SourceTabIndex (RSourceTabIndex&
+TargetTabIndex (RTargetTabIndex"¾
+CreateItemstack,
+TargetInventoryId (	RTargetInventoryId
+
+TargetSlot (R
+TargetSlot,
+TargetLastChanged (RTargetLastChanged/
+	Itemstack (2.Packet.ItemStackR	Itemstack"%
+ClientLeave
+Reason (RReason"
+ClientPingReply"%
+ClientSpecialKey
+Key_ (RKey"¸
+SelectedHotbarSlot
+
+SlotNumber (R
+SlotNumber
+ClientId (RClientId/
+	Itemstack (2.Packet.ItemStackR	Itemstack5
+OffhandStack (2.Packet.ItemStackROffhandStack"
+ClientServerQuery"
+LoginTokenQuery"(
+LoginTokenAnswer
+Token (	RToken"n
+Behavior
+Code (	RCode
+
+Attributes (	R
+Attributes.
+ClientSideOptional (RClientSideOptional"©
+SoundAttributes
+Location (	RLocation&
+Pitch (2.Packet.NatFloatRPitch(
+Volume (2.Packet.NatFloatRVolume
+Type (RType
+Range (RRange"ý
+BlockSoundSet+
+Walk (2.Packet.SoundAttributesRWalk-
+Break (2.Packet.SoundAttributesRBreak-
+Place (2.Packet.SoundAttributesRPlace)
+Hit (2.Packet.SoundAttributesRHit/
+Inside (2.Packet.SoundAttributesRInside
+Ambient (	RAmbient,
+AmbientBlockCount	 (RAmbientBlockCount*
+AmbientSoundType
+ (RAmbientSoundType8
+AmbientMaxDistanceMerge (RAmbientMaxDistanceMerge
+
+ByToolTool (R
+ByToolTool7
+ByToolSound (2.Packet.BlockSoundSetRByToolSound"º
+HeldSoundSet+
+Idle (2.Packet.SoundAttributesRIdle-
+Equip (2.Packet.SoundAttributesREquip1
+Unequip (2.Packet.SoundAttributesRUnequip/
+Attack (2.Packet.SoundAttributesRAttack5
+	InvPickup (2.Packet.SoundAttributesR	InvPickup3
+InvPlace (2.Packet.SoundAttributesRInvPlace"ä
+
+PlayerMode
+	PlayerUID (	R	PlayerUID
+GameMode (RGameMode
+	MoveSpeed (R	MoveSpeed
+FreeMove (RFreeMove
+NoClip (RNoClip"
+ViewDistance (RViewDistance"
+PickingRange (RPickingRange,
+FreeMovePlaneLock (RFreeMovePlaneLock(
+ImmersiveFpMode	 (RImmersiveFpMode*
+RenderMetaBlocks
+ (RRenderMetaBlocks"
+Ambient
+Data (RData"À#
+	BlockType"
+TextureCodes (	RTextureCodesF
+CompositeTextures (2.Packet.CompositeTextureRCompositeTextures4
+InventoryTextureCodes (	RInventoryTextureCodesX
+InventoryCompositeTextures (2.Packet.CompositeTextureRInventoryCompositeTextures
+BlockId (RBlockId
+Code (	RCode 
+EntityClass: (	REntityClass
+Tagsh (RTags.
+	Behaviors (2.Packet.BehaviorR	Behaviors(
+EntityBehaviorsT (	REntityBehaviors
+
+RenderPass (R
+RenderPass
+DrawType	 (RDrawType 
+MatterState
+ (RMatterState&
+WalkSpeedFloat (RWalkSpeedFloat&
+IsSlipperyWalk (RIsSlipperyWalk-
+Sounds (2.Packet.BlockSoundSetRSounds4
+
+HeldSoundsS (2.Packet.HeldSoundSetR
+HeldSounds
+LightHsv (RLightHsv 
+VertexFlags3 (RVertexFlags
+	Climbable (R	Climbable4
+CreativeInventoryTabs (	RCreativeInventoryTabs8
+CreativeInventoryStacks (RCreativeInventoryStacks(
+SideOpaqueFlags (RSideOpaqueFlags"
+FaceCullMode (RFaceCullMode&
+SideSolidFlags. (RSideSolidFlags&
+SeasonColorMap (	RSeasonColorMap(
+ClimateColorMapX (	RClimateColorMap
+	CullFaces (R	CullFaces
+
+Replacable (R
+Replacable(
+LightAbsorption (RLightAbsorption$
+HardnessLevel (RHardnessLevel
+
+Resistance (R
+Resistance$
+BlockMaterial  (RBlockMaterial
+Moddata! (RModdata,
+Shape" (2.Packet.CompositeShapeRShape>
+ShapeInventory# (2.Packet.CompositeShapeRShapeInventory*
+Ambientocclusion& (RAmbientocclusion4
+CollisionBoxes' (2.Packet.CubeRCollisionBoxes4
+SelectionBoxes( (2.Packet.CubeRSelectionBoxesD
+ParticleCollisionBoxes[ (2.Packet.CubeRParticleCollisionBoxes
+
+Blockclass) (	R
+Blockclass:
+GuiTransform* (2.Packet.ModelTransformRGuiTransform@
+FpHandTransform+ (2.Packet.ModelTransformRFpHandTransform@
+TpHandTransform, (2.Packet.ModelTransformRTpHandTransformF
+TpOffHandTransformc (2.Packet.ModelTransformRTpOffHandTransform@
+GroundTransform- (2.Packet.ModelTransformRGroundTransform
+	Fertility/ (R	Fertility.
+ParticleProperties0 (RParticleProperties>
+ParticlePropertiesQuantity1 (RParticlePropertiesQuantity*
+RandomDrawOffset2 (RRandomDrawOffset$
+RandomizeAxesE (RRandomizeAxes.
+RandomizeRotationsW (RRandomizeRotations'
+Drops4 (2.Packet.BlockDropRDrops 
+LiquidLevel5 (RLiquidLevel
+
+Attributes6 (	R
+AttributesI
+CombustibleProps7 (2.Packet.CombustiblePropertiesRCombustibleProps
+SideAo9 (RSideAo(
+NeighbourSideAoO (RNeighbourSideAo@
+GrindingPropsM (2.Packet.GrindingPropertiesRGrindingPropsC
+NutritionProps; (2.Packet.NutritionPropertiesRNutritionPropsR
+TransitionablePropsU (2 .Packet.TransitionablePropertiesRTransitionableProps"
+MaxStackSize< (RMaxStackSize
+	CropProps= (R	CropProps,
+CropPropBehaviorsZ (	RCropPropBehaviors(
+MaterialDensity> (RMaterialDensity 
+AttackPower? (RAttackPower 
+AttackRangeF (RAttackRange*
+LiquidSelectable@ (RLiquidSelectable
+
+MiningTierA (R
+MiningTier.
+RequiredMiningTierB (RRequiredMiningTier&
+MiningmaterialC (RMiningmaterial0
+MiningmaterialspeedL (RMiningmaterialspeed0
+DragMultiplierFloatD (RDragMultiplierFloat"
+StorageFlagsG (RStorageFlags(
+RenderAlphaTestH (RRenderAlphaTest.
+HeldTpHitAnimationI (	RHeldTpHitAnimation:
+HeldRightTpIdleAnimationJ (	RHeldRightTpIdleAnimation8
+HeldLeftTpIdleAnimationP (	RHeldLeftTpIdleAnimation.
+HeldTpUseAnimationK (	RHeldTpUseAnimation$
+RainPermeableN (RRainPermeable
+
+LiquidCodeQ (	R
+LiquidCode-
+VariantR (2.Packet.VariantPartRVariant4
+	Lod0shapeV (2.Packet.CompositeShapeR	Lod0shape
+	FrostableY (R	Frostable@
+CrushingProps\ (2.Packet.CrushingPropertiesRCrushingProps*
+RandomSizeAdjust] (RRandomSizeAdjust4
+	Lod2shape^ (2.Packet.CompositeShapeR	Lod2shape,
+DoNotRenderAtLod2_ (RDoNotRenderAtLod2
+Width` (RWidth
+Heighta (RHeight
+Lengthb (RLength
+	IsMissingd (R	IsMissing
+
+Durabilitye (R
+Durability6
+HeldLeftReadyAnimationf (	RHeldLeftReadyAnimation8
+HeldRightReadyAnimationg (	RHeldRightReadyAnimation2
+ParticlesTextureCodei (	RParticlesTextureCode$
+BleedPriorityj (RBleedPriority(
+CanReceiveBleedk (RCanReceiveBleed0
+BleedOverlayTexturem (	RBleedOverlayTexture*
+BleedTopFaceOnlyn (RBleedTopFaceOnly
+
+BleedGroupo (	R
+BleedGroup.
+BlocksTextureBleedp (RBlocksTextureBleed"7
+VariantPart
+Code (	RCode
+Value (	RValue"›
+CombustibleProperties(
+BurnTemperature (RBurnTemperature"
+BurnDuration (RBurnDuration&
+HeatResistance (RHeatResistance"
+MeltingPoint (RMeltingPoint(
+MeltingDuration (RMeltingDuration"
+SmeltedStack (RSmeltedStack"
+SmeltedRatio (RSmeltedRatio,
+RequiresContainer (RRequiresContainer 
+MeltingType	 (RMeltingType&
+MaxTemperature
+ (RMaxTemperature"ƒ
+NutritionProperties"
+FoodCategory (RFoodCategory
+Satiety (RSatiety
+Health (RHealth
+
+EatenStack (R
+EatenStack"
+Intoxication (RIntoxication 
+Psychedelic (RPsychedelic0
+SaturationLossDelay (RSaturationLossDelay"ô
+TransitionableProperties0
+
+FreshHours (2.Packet.NatFloatR
+FreshHours:
+TransitionHours (2.Packet.NatFloatRTransitionHours,
+TransitionedStack (RTransitionedStack(
+TransitionRatio (RTransitionRatio
+Type (RType"6
+GrindingProperties 
+GroundStack (RGroundStack"Š
+CrushingProperties"
+CrushedStack (RCrushedStack"
+HardnessTier (RHardnessTier,
+Quantity (2.Packet.NatFloatRQuantity"«
+	BlockDrop 
+QuantityAvg (RQuantityAvg 
+QuantityVar (RQuantityVar"
+QuantityDist (RQuantityDist"
+DroppedStack (RDroppedStack
+Tool (RTool"B
+NatFloat
+Avg (RAvg
+Var (RVar
+Dist (RDist"ò
+CompositeShape
+Base (	RBase
+Rotatex (RRotatex
+Rotatey (RRotatey
+Rotatez (RRotatez6
+
+Alternates (2.Packet.CompositeShapeR
+Alternates2
+Overlays (2.Packet.CompositeShapeROverlays$
+VoxelizeShape (RVoxelizeShape,
+SelectiveElements (	RSelectiveElements&
+IgnoreElements (	RIgnoreElements*
+QuantityElements (RQuantityElements0
+QuantityElementsSet	 (RQuantityElementsSet
+Format
+ (RFormat
+Offsetx (ROffsetx
+Offsety (ROffsety
+Offsetz (ROffsetz0
+InsertBakedTextures (RInsertBakedTextures 
+ScaleAdjust (RScaleAdjust"
+CompositeTexture
+Base (	RBase9
+Overlays (2.Packet.BlendedOverlayTextureROverlays8
+
+Alternates (2.Packet.CompositeTextureR
+Alternates
+Rotation (RRotation
+Alpha (RAlpha.
+Tiles (2.Packet.CompositeTextureRTiles
+
+TilesWidth (R
+TilesWidth"?
+BlendedOverlayTexture
+Base (	RBase
+Mode (RMode"Ï
+ItemType
+ItemId (RItemId"
+MaxStackSize (RMaxStackSize
+Code (	RCode
+Tags0 (RTags.
+	Behaviors' (2.Packet.BehaviorR	BehaviorsF
+CompositeTextures (2.Packet.CompositeTextureRCompositeTextures
+
+Durability (R
+Durability&
+Miningmaterial (RMiningmaterial0
+Miningmaterialspeed (RMiningmaterialspeed
+	Damagedby (R	Damagedby8
+CreativeInventoryStacks (RCreativeInventoryStacks4
+CreativeInventoryTabs	 (	RCreativeInventoryTabs:
+GuiTransform
+ (2.Packet.ModelTransformRGuiTransform@
+FpHandTransform (2.Packet.ModelTransformRFpHandTransform@
+TpHandTransform (2.Packet.ModelTransformRTpHandTransformF
+TpOffHandTransform+ (2.Packet.ModelTransformRTpOffHandTransform@
+GroundTransform (2.Packet.ModelTransformRGroundTransform
+
+Attributes (	R
+AttributesI
+CombustibleProps (2.Packet.CombustiblePropertiesRCombustiblePropsC
+NutritionProps (2.Packet.NutritionPropertiesRNutritionProps@
+GrindingProps  (2.Packet.GrindingPropertiesRGrindingProps@
+CrushingProps& (2.Packet.CrushingPropertiesRCrushingPropsR
+TransitionableProps$ (2 .Packet.TransitionablePropertiesRTransitionableProps,
+Shape (2.Packet.CompositeShapeRShape"
+TextureCodes (	RTextureCodes
+	ItemClass (	R	ItemClass
+Tool (RTool(
+MaterialDensity (RMaterialDensity 
+AttackPower (RAttackPower 
+AttackRange (RAttackRange*
+LiquidSelectable (RLiquidSelectable
+
+MiningTier (R
+MiningTier"
+StorageFlags (RStorageFlags(
+RenderAlphaTest (RRenderAlphaTest.
+HeldTpHitAnimation (	RHeldTpHitAnimation:
+HeldRightTpIdleAnimation (	RHeldRightTpIdleAnimation8
+HeldLeftTpIdleAnimation" (	RHeldLeftTpIdleAnimation.
+HeldTpUseAnimation (	RHeldTpUseAnimation 
+MatterState! (RMatterState-
+Variant# (2.Packet.VariantPartRVariant4
+
+HeldSounds% (2.Packet.HeldSoundSetR
+HeldSounds
+Width( (RWidth
+Height) (RHeight
+Length* (RLength
+LightHsv, (RLightHsv
+	IsMissing- (R	IsMissing6
+HeldLeftReadyAnimation. (	RHeldLeftReadyAnimation8
+HeldRightReadyAnimation/ (	RHeldRightReadyAnimation2
+ParticlesTextureCode1 (	RParticlesTextureCode"ì
+ModelTransform
+
+TranslateX (R
+TranslateX
+
+TranslateY (R
+TranslateY
+
+TranslateZ (R
+TranslateZ
+RotateX (RRotateX
+RotateY (RRotateY
+RotateZ (RRotateZ
+Rotate (RRotate
+OriginX	 (ROriginX
+OriginY
+ (ROriginY
+OriginZ (ROriginZ
+ScaleX (RScaleX
+ScaleY (RScaleY
+ScaleZ (RScaleZ")
+QueuePacket
+Position (RPosition"œ
+Server
+IdZ (:1RId.
+TokenM (2.Packet.LoginTokenAnswerRTokenD
+Identification (2.Packet.ServerIdentificationRIdentificationG
+LevelInitialize (2.Packet.ServerLevelInitializeRLevelInitializeC
+LevelDataChunk (2.Packet.ServerLevelProgressRLevelDataChunkA
+LevelFinalize (2.Packet.ServerLevelFinalizeRLevelFinalize2
+SetBlock (2.Packet.ServerSetBlockRSetBlock,
+Chatline (2.Packet.ChatLineRChatlineJ
+DisconnectPlayer (2.Packet.ServerDisconnectPlayerRDisconnectPlayer,
+Chunks	 (2.Packet.ServerChunksRChunks;
+UnloadChunk
+ (2.Packet.UnloadServerChunkRUnloadChunk2
+Calendar (2.Packet.ServerCalendarRCalendar2
+MapChunk (2.Packet.ServerMapChunkRMapChunk&
+Ping (2.Packet.ServerPingRPing8
+
+PlayerPing (2.Packet.ServerPlayerPingR
+PlayerPing)
+Sound (2.Packet.ServerSoundRSound,
+Assets (2.Packet.ServerAssetsRAssets;
+WorldMetaData (2.Packet.WorldMetaDataRWorldMetaData;
+QueryAnswer (2.Packet.ServerQueryAnswerRQueryAnswer2
+Redirect (2.Packet.ServerRedirectRRedirectG
+InventoryContents (2.Packet.InventoryContentsRInventoryContentsA
+InventoryUpdate (2.Packet.InventoryUpdateRInventoryUpdateS
+InventoryDoubleUpdate  (2.Packet.InventoryDoubleUpdateRInventoryDoubleUpdate&
+Entity" (2.Packet.EntityREntity5
+EntitySpawn# (2.Packet.EntitySpawnREntitySpawn;
+EntityDespawn$ (2.Packet.EntityDespawnREntityDespawnD
+EntityAttributes& (2.Packet.EntityAttributesREntityAttributesS
+EntityAttributeUpdate' (2.Packet.EntityAttributeUpdateREntityAttributeUpdate8
+EntityPacketC (2.Packet.EntityPacketREntityPacket,
+Entities( (2.Packet.EntitiesREntities2
+
+PlayerData) (2.Packet.PlayerDataR
+PlayerData/
+	MapRegion* (2.Packet.MapRegionR	MapRegionJ
+BlockEntityMessage, (2.Packet.BlockEntityMessageRBlockEntityMessage5
+PlayerDeath- (2.Packet.PlayerDeathRPlayerDeath2
+
+ModeChange. (2.Packet.PlayerModeR
+ModeChange5
+	SetBlocks/ (2.Packet.ServerSetBlocksR	SetBlocks;
+BlockEntities0 (2.Packet.BlockEntitiesRBlockEntities8
+PlayerGroups1 (2.Packet.PlayerGroupsRPlayerGroups5
+PlayerGroup2 (2.Packet.PlayerGroupRPlayerGroup>
+EntityPosition3 (2.Packet.EntityPositionREntityPositionA
+HighlightBlocks4 (2.Packet.HighlightBlocksRHighlightBlocksJ
+SelectedHotbarSlot5 (2.Packet.SelectedHotbarSlotRSelectedHotbarSlot8
+CustomPacket7 (2.Packet.CustomPacketRCustomPacketA
+NetworkChannels8 (2.Packet.NetworkChannelsRNetworkChannels/
+	GotoGroup9 (2.Packet.GotoGroupR	GotoGroupA
+ExchangeBlock: (2.Packet.ServerExchangeBlockRExchangeBlockP
+BulkEntityAttributes; (2.Packet.BulkEntityAttributesRBulkEntityAttributes>
+SpawnParticles< (2.Packet.SpawnParticlesRSpawnParticles_
+BulkEntityDebugAttributes= (2!.Packet.BulkEntityDebugAttributesRBulkEntityDebugAttributesG
+SetBlocksNoRelight> (2.Packet.ServerSetBlocksRSetBlocksNoRelight5
+BlockDamage@ (2.Packet.BlockDamageRBlockDamage)
+AmbientA (2.Packet.AmbientRAmbient2
+
+NotifySlotB (2.Packet.NotifySlotR
+NotifySlot5
+IngameErrorD (2.Packet.IngameErrorRIngameErrorA
+IngameDiscoveryE (2.Packet.IngameDiscoveryRIngameDiscoveryC
+SetBlocksMinimalF (2.Packet.ServerSetBlocksRSetBlocksMinimal5
+	SetDecorsG (2.Packet.ServerSetDecorsR	SetDecorsD
+RemoveBlockLightH (2.Packet.RemoveBlockLightRRemoveBlockLight5
+ServerReadyI (2.Packet.ServerReadyRServerReadyA
+UnloadMapRegionJ (2.Packet.UnloadMapRegionRUnloadMapRegion2
+
+LandClaimsK (2.Packet.LandClaimsR
+LandClaims#
+RolesL (2.Packet.RolesRRoles/
+	UdpPacketN (2.Packet.UdpPacketR	UdpPacket5
+QueuePacketO (2.Packet.QueuePacketRQueuePacketD
+CalendarupdateS (2.Packet.ServerCalendarUpdateRCalendarupdate"–
+RemoveBlockLight
+PosX (RPosX
+PosY (RPosY
+PosZ (RPosZ
+LightH (RLightH
+LightS (RLightS
+LightV (RLightV"[
+IngameError
+Code (	RCode
+Message (	RMessage
+
+LangParams (	R
+LangParams"_
+IngameDiscovery
+Code (	RCode
+Message (	RMessage
+
+LangParams (	R
+LangParams"y
+BlockDamage
+PosX (RPosX
+PosY (RPosY
+PosZ (RPosZ
+Facing (RFacing
+Damage (RDamage"
+StopMovement"%
+	GotoGroup
+GroupId (RGroupId"‰
+ServerIdentification&
+NetworkVersion (	RNetworkVersion 
+GameVersion (	RGameVersion
+
+ServerName (	R
+ServerName
+MapSizeX (RMapSizeX
+MapSizeY (RMapSizeY
+MapSizeZ	 (RMapSizeZ&
+RegionMapSizeX (RRegionMapSizeX&
+RegionMapSizeY (RRegionMapSizeY&
+RegionMapSizeZ (RRegionMapSizeZ&
+DisableShadows (RDisableShadows&
+PlayerAreaSize (RPlayerAreaSize
+Seed (RSeed
+	PlayStyle (	R	PlayStyle*
+RequireRemapping (RRequireRemapping!
+Mods (2.Packet.ModIdRMods.
+WorldConfiguration (RWorldConfiguration.
+SavegameIdentifier (	RSavegameIdentifier"
+PlayListCode (	RPlayListCode2
+ServerModIdBlackList (	RServerModIdBlackList2
+ServerModIdWhiteList (	RServerModIdWhiteList"Ÿ
+ModId
+Modid (	RModid
+Name (	RName
+Version (	RVersion&
+Networkversion (	RNetworkversion*
+RequiredOnClient (RRequiredOnClient"
+ServerReady""
+
+StringList
+Items (	RItems"5
+	IntString
+Key_ (RKey
+Value_ (	RValue"Í
+ServerLevelInitialize(
+ServerChunkSize (RServerChunkSize.
+ServerMapChunkSize (RServerMapChunkSize0
+ServerMapRegionSize (RServerMapRegionSize(
+MaxViewDistance (RMaxViewDistance"÷
+ServerAssets)
+Blocks (2.Packet.BlockTypeRBlocks&
+Items (2.Packet.ItemTypeRItems.
+Entities (2.Packet.EntityTypeREntities)
+Recipes (2.Packet.RecipesRRecipes9
+TagRegistries (2.Packet.TagRegistryRTagRegistries"M
+Recipes
+Code (	RCode
+Quantity (RQuantity
+Data (RData"M
+TagRegistry"
+RegistryName (	RRegistryName
+TagNames (	RTagNames"Õ
+WorldMetaData$
+SunBrightness (RSunBrightness*
+BlockLightlevels (RBlockLightlevels&
+SunLightlevels (RSunLightlevels.
+WorldConfiguration (RWorldConfiguration
+SeaLevel (RSeaLevel"n
+
+LandClaims/
+	Allclaims (2.Packet.LandClaimR	Allclaims/
+	Addclaims (2.Packet.LandClaimR	Addclaims"
+	LandClaim
+Data (RData"+
+Roles"
+Roles (2.Packet.RoleRRoles"B
+Role
+Code (	RCode&
+PrivilegeLevel (RPrivilegeLevel"
+ServerLevelProgress(
+PercentComplete (RPercentComplete
+Status (	RStatus6
+PercentCompleteSubitem (RPercentCompleteSubitem"
+ServerLevelFinalize"X
+ServerSetBlock
+X (RX
+Y (RY
+Z (RZ
+	BlockType (R	BlockType"]
+ServerExchangeBlock
+X (RX
+Y (RY
+Z (RZ
+	BlockType (R	BlockType";
+PlayerGroups+
+Groups (2.Packet.PlayerGroupRGroups"Ý
+PlayerGroup
+Uid (RUid
+Owneruid (	ROwneruid
+Name (	RName2
+Chathistory (2.Packet.ChatLineRChathistory8
+Createdbyprivatemessage (RCreatedbyprivatemessage
+
+Membership (R
+Membership"n
+ChatLine
+Message (	RMessage
+Groupid (RGroupid
+ChatType (RChatType
+Data (	RData"D
+ServerDisconnectPlayer*
+DisconnectReason (	RDisconnectReason"­
+ServerSound
+Name (	RName
+X (RX
+Y (RY
+Z (RZ
+Pitch (RPitch
+Range (RRange
+Volume (RVolume
+	SoundType (R	SoundType"Û
+ServerQueryAnswer
+Name (	RName
+MOTD (	RMOTD 
+PlayerCount (RPlayerCount
+
+MaxPlayers (R
+MaxPlayers
+GameMode (	RGameMode
+Password (RPassword$
+ServerVersion (	RServerVersion"8
+ServerRedirect
+Name (	RName
+Host (	RHost"r
+SpawnParticlesL
+!ParticlePropertyProviderClassName (	R!ParticlePropertyProviderClassName
+Data (RData"¥
+NetworkChannels
+
+ChannelIds (R
+ChannelIds"
+ChannelNames (	RChannelNames$
+ChannelUdpIds (RChannelUdpIds(
+ChannelUdpNames (	RChannelUdpNames"n
+BlockEntityMessage
+X (RX
+Y (RY
+Z (RZ
+PacketId (RPacketId
+Data (RData"5
+ServerEntityDrawBlock
+	BlockType (R	BlockType";
+ServerChunks+
+Chunks (2.Packet.ServerChunkRChunks"°
+ServerChunk
+Blocks (RBlocks
+Light (RLight
+LightSat (RLightSat
+Liquids (RLiquids&
+LightPositions	 (RLightPositions
+X (RX
+Y (RY
+Z (RZ*
+Entities (2.Packet.EntityREntities9
+BlockEntities (2.Packet.BlockEntityRBlockEntities
+Moddata
+ (RModdata
+Empty (REmpty
+	DecorsPos (R	DecorsPos
+	DecorsIds (R	DecorsIds
+Compver (RCompver"=
+UnloadServerChunk
+X (RX
+Y (RY
+Z (RZ"à
+ServerMapChunk
+ChunkX (RChunkX
+ChunkZ (RChunkZ
+Ymax (RYmax$
+RainHeightMap (RRainHeightMap*
+TerrainHeightMap (RTerrainHeightMap
+
+Structures (R
+Structures
+Moddata (RModdata"¥
+	MapRegion
+RegionX (RRegionX
+RegionZ (RRegionZ0
+LandformMap (2.Packet.IntMapRLandformMap,
+	ForestMap (2.Packet.IntMapR	ForestMap.
+
+ClimateMap (2.Packet.IntMapR
+ClimateMap@
+GeologicProvinceMap (2.Packet.IntMapRGeologicProvinceMapL
+GeneratedStructures (2.Packet.GeneratedStructureRGeneratedStructures
+Moddata (RModdata*
+OceanMap	 (2.Packet.IntMapROceanMap"E
+UnloadMapRegion
+RegionX (RRegionX
+RegionZ (RRegionZ"ž
+GeneratedStructure
+X1 (RX1
+Y1 (RY1
+Z1 (RZ1
+X2 (RX2
+Y2 (RY2
+Z2 (RZ2
+Code (	RCode
+Group (	RGroup"ˆ
+IntMap
+Data (RData
+Size (RSize&
+TopLeftPadding (RTopLeftPadding.
+BottomRightPadding (RBottomRightPadding"†
+ServerCalendar"
+TotalSeconds (RTotalSeconds6
+TimeSpeedModifierNames (	RTimeSpeedModifierNames8
+TimeSpeedModifierSpeeds (RTimeSpeedModifierSpeeds$
+MoonOrbitDays (RMoonOrbitDays 
+HoursPerDay (RHoursPerDay
+Running (RRunning*
+CalendarSpeedMul (RCalendarSpeedMul"
+DaysPerMonth (RDaysPerMonth,
+TotalSecondsStart	 (RTotalSecondsStart"h
+ServerCalendarUpdate"
+TotalSeconds (RTotalSeconds,
+TotalSecondsStart (RTotalSecondsStart"
+
+ServerPing"F
+ServerPlayerPing
+	ClientIds (R	ClientIds
+Pings (RPings"¬
+InventoryContents
+ClientId (RClientId&
+InventoryClass (	RInventoryClass 
+InventoryId (	RInventoryId1
+
+Itemstacks (2.Packet.ItemStackR
+Itemstacks"
+	ItemStack
+	ItemClass (R	ItemClass
+ItemId (RItemId
+	StackSize (R	StackSize
+
+Attributes (R
+Attributes"F
+
+NotifySlot 
+InventoryId (	RInventoryId
+SlotId (RSlotId"˜
+InventoryUpdate
+ClientId (RClientId 
+InventoryId (	RInventoryId
+SlotId (RSlotId/
+	ItemStack (2.Packet.ItemStackR	ItemStack"•
+InventoryDoubleUpdate
+ClientId (RClientId"
+InventoryId1 (	RInventoryId1"
+InventoryId2 (	RInventoryId2
+SlotId1 (RSlotId1
+SlotId2 (RSlotId21
+
+ItemStack1 (2.Packet.ItemStackR
+ItemStack11
+
+ItemStack2 (2.Packet.ItemStackR
+ItemStack2"6
+Entities*
+Entities (2.Packet.EntityREntities"L
+BlockEntities;
+BlockEntitites (2.Packet.BlockEntityRBlockEntitites"/
+ServerSetBlocks
+	SetBlocks (R	SetBlocks"/
+ServerSetDecors
+	SetDecors (R	SetDecors"™
+HighlightBlocks
+Mode (RMode
+Shape (RShape
+Blocks (RBlocks
+Colors (RColors
+Slotid (RSlotid
+Scale (RScale"{
+BlockEntity
+	Classname (	R	Classname
+PosX (RPosX
+PosY (RPosY
+PosZ (RPosZ
+Data (RData"‚
+Entity
+
+EntityType (	R
+EntityType
+EntityId (REntityId(
+SimulationRange (RSimulationRange
+Data (RData"5
+EntitySpawn&
+Entity (2.Packet.EntityREntity"Ÿ
+EntityDespawn
+EntityId (REntityId$
+DespawnReason (RDespawnReason,
+DeathDamageSource (RDeathDamageSource
+
+ByEntityId (R
+ByEntityId"U
+EntityBoundingBox
+SizeX (RSizeX
+SizeY (RSizeY
+SizeZ (RSizeZ"ö
+EntityPosition
+EntityId (REntityId
+X (RX
+Y (RY
+Z (RZ
+Yaw (RYaw
+Pitch (RPitch
+Roll (RRoll
+HeadYaw (RHeadYaw
+	HeadPitch	 (R	HeadPitch
+BodyYaw
+ (RBodyYaw
+Controls (RControls
+Tick (RTick(
+PositionVersion (RPositionVersion
+MotionX (RMotionX
+MotionY (RMotionY
+MotionZ (RMotionZ
+Teleport (RTeleport&
+Tags (2.Packet.TagSetFastRTags$
+MountControls (RMountControls"V
+BulkEntityPosition@
+EntityPositions (2.Packet.EntityPositionREntityPositions"™
+BulkEntityAttributes:
+FullUpdates (2.Packet.EntityAttributesRFullUpdatesE
+PartialUpdates (2.Packet.EntityAttributeUpdateRPartialUpdates"W
+BulkEntityDebugAttributes:
+FullUpdates (2.Packet.EntityAttributesRFullUpdates"B
+EntityAttributes
+EntityId (REntityId
+Data (RData"m
+EntityAttributeUpdate
+EntityId (REntityId8
+
+Attributes (2.Packet.PartialAttributeR
+Attributes":
+PartialAttribute
+Path (	RPath
+Data (RData"G
+PlayerDeath
+ClientId (RClientId
+	LivesLeft (R	LivesLeft"
+
+PlayerData
+ClientId (RClientId
+EntityId (REntityId
+GameMode (RGameMode
+	MoveSpeed (R	MoveSpeed
+FreeMove (RFreeMove
+NoClip (RNoClipG
+InventoryContents (2.Packet.InventoryContentsRInventoryContents
+	PlayerUID (	R	PlayerUID"
+PickingRange	 (RPickingRange,
+FreeMovePlaneLock
+ (RFreeMovePlaneLock,
+AreaSelectionMode (RAreaSelectionMode
+
+Privileges (	R
+Privileges
+
+PlayerName (	R
+PlayerName"
+Entitlements (	REntitlements"
+HotbarSlotId (RHotbarSlotId
+Deaths (RDeaths
+Spawnx (RSpawnx
+Spawny (RSpawny
+Spawnz (RSpawnz
+RoleCode (	RRoleCode"~
+Cube
+Minx (RMinx
+Miny (RMiny
+Minz (RMinz
+Maxx (RMaxx
+Maxy (RMaxy
+Maxz (RMaxz"d
+
+TagSetFast
+Part1 (RPart1
+Part2 (RPart2
+Part3 (RPart3
+Part4 (RPart4"À
+
+EntityType
+Code (	RCode
+Class (	RClass&
+Tags% (2.Packet.TagSetFastRTags
+Renderer (	RRenderer
+Habitat (RHabitat
+Drops (RDrops,
+Shape (2.Packet.CompositeShapeRShape.
+	Behaviors (2.Packet.BehaviorR	Behaviors.
+CollisionBoxLength (RCollisionBoxLength.
+CollisionBoxHeight (RCollisionBoxHeight6
+DeadCollisionBoxLength (RDeadCollisionBoxLength6
+DeadCollisionBoxHeight (RDeadCollisionBoxHeight.
+SelectionBoxLength  (RSelectionBoxLength.
+SelectionBoxHeight! (RSelectionBoxHeight6
+DeadSelectionBoxLength" (RDeadSelectionBoxLength6
+DeadSelectionBoxHeight# (RDeadSelectionBoxHeight
+
+Attributes (	R
+Attributes
+	SoundKeys	 (	R	SoundKeysA
+SoundAttributes
+ (2.Packet.SoundAttributesRSoundAttributes(
+IdleSoundChance (RIdleSoundChance"
+TextureCodes (	RTextureCodesF
+CompositeTextures (2.Packet.CompositeTextureRCompositeTextures
+Size (RSize
+	EyeHeight (R	EyeHeight,
+SwimmingEyeHeight$ (RSwimmingEyeHeight
+Weight (RWeight
+CanClimb (RCanClimb,
+AnimationMetaData (RAnimationMetaData0
+KnockbackResistance (RKnockbackResistance
+	GlowLevel (R	GlowLevel*
+CanClimbAnywhere (RCanClimbAnywhere.
+ClimbTouchDistance (RClimbTouchDistance.
+RotateModelOnClimb (RRotateModelOnClimb
+
+FallDamage (R
+FallDamage2
+FallDamageMultiplier' (RFallDamageMultiplier-
+Variant (2.Packet.VariantPartRVariant*
+SizeGrowthFactor (RSizeGrowthFactor
+	PitchStep (R	PitchStep
+Color& (	RColor"·
+	UdpPacket
+Id (RId>
+EntityPosition (2.Packet.EntityPositionREntityPosition@
+BulkPositions (2.Packet.BulkEntityPositionRBulkPositions:
+ChannelPacket (2.Packet.CustomPacketRChannelPacketD
+ConnectionPacket (2.Packet.ConnectionPacketRConnectionPacket
+Length (RLength"2
+ConnectionPacket
+
+LoginToken (	R
+LoginToken*Ã
+ClientId
+ClientId_LoginTokenQuery!!
+ClientId_PlayerIdentification
+ClientId_PingReply
+ClientId_BlockPlaceOrBreak
+ClientId_ChatLine"
+ClientId_ActivateInventorySlot
+ClientId_MoveItemstack
+ClientId_FlipItemstacks	
+ClientId_CreateItemstack
+
+ClientId_RequestJoin
+ClientId_SpecialKey
+ClientId_SelectedHotbarSlot
+ClientId_Leave
+ClientId_ServerQuery
+ClientId_EntityInteraction
+ClientId_RequestModeChange
+ClientId_MoveKeyChange
+ClientId_BlockEntityPacket
+ClientId_EntityPacket
+ClientId_CustomPacket
+ClientId_HandInteraction
+ClientId_ClientLoaded
+ClientId_SetToolMode
+ClientId_BlockDamage
+ClientId_ClientPlaying
+ClientId_InvOpenClose
+ClientId_RuntimeSetting 
+ClientId_RequestPositionTCP"
+ClientId_UdpPacket#*[
+BlockSetMode
+BlockSetMode_Break 
+BlockSetMode_Place
+BlockSetMode_BreakDecor*Š
+MoveKey
+MoveKey_Forward 
+MoveKey_Backward
+MoveKey_Left
+MoveKey_Right
+MoveKey_Jump
+MoveKey_Sneak
+MoveKey_Down
+MoveKey_Sprint
+MoveKey_Sitting
+MoveKey_FloorSitting	
+MoveKey_LeftMouseDown
+
+MoveKey_RightMouseDown*;
+LeaveReason
+LeaveReason_Leave 
+LeaveReason_Crash*v
+
+SpecialKey
+SpecialKey_Respawn 
+SpecialKey_SetSpawn
+SpecialKey_TabPlayerList
+SpecialKey_SelectTeam*i
+MatterState
+MatterState_Gas 
+MatterState_Liquid
+MatterState_Solid
+MatterState_Plasma*Œ
+ServerId
+ServerId_TokenAnswerM!
+ServerId_ServerIdentification
+ServerId_Ping
+ServerId_PlayerPing
+ServerId_LevelInitialize
+ServerId_LevelDataChunk
+ServerId_LevelFinalize
+ServerId_SetBlock
+ServerId_ChatLine
+ServerId_DisconnectPlayer	
+ServerId_Chunks
+
+ServerId_UnloadServerChunk
+ServerId_Inventory
+ServerId_Calendar
+ServerId_MapChunk
+ServerId_Sound
+ServerId_ServerAssets
+ServerId_WorldMetaData
+ServerId_BlockType
+ServerId_QueryAnswer
+ServerId_ServerRedirect
+ServerId_InventoryContents
+ServerId_InventoryUpdate"
+ServerId_InventoryDoubleUpdate 
+ServerId_Entity!
+ServerId_EntitySpawn"
+ServerId_EntityDespawn$
+ServerId_EntityAttributes%"
+ServerId_EntityAttributeUpdate&
+ServerId_EntityPacketC
+ServerId_Entities(
+ServerId_PlayerData)
+ServerId_MapRegion*
+ServerId_BlockEntityMessage,
+ServerId_PlayerDeath-
+ServerId_ModeChange.
+ServerId_SetBlocks/
+ServerId_BlockEntities0
+ServerId_PlayerGroups1
+ServerId_PlayerGroup2
+ServerId_SpawnPosition3
+ServerId_HighlightBlocks4
+ServerId_SelectedHotbarSlot5
+ServerId_CustomPacket7
+ServerId_NetworkChannels8
+ServerId_GotoGroup9
+ServerId_ExchangeBlock:
+ServerId_StopMovement;!
+ServerId_EntityBulkAttributes<
+ServerId_SpawnParticles=&
+"ServerId_EntityBulkDebugAttributes>
+ServerId_SetBlocksNoRelight?
+ServerId_BlockDamage@
+ServerId_AmbientA
+ServerId_NotifySlotB
+ServerId_IngameErrorD
+ServerId_IngameDiscoveryE
+ServerId_SetBlocksMinimalF
+ServerId_SetDecorsG
+ServerId_RemoveBlockLightH
+ServerId_ServerReadyI
+ServerId_UnloadMapRegionJ
+ServerId_LandClaimsK
+ServerId_RolesL
+ServerId_RequestPositionTCPN
+ServerId_UdpPacketO 
+ServerId_EntitySpawnPositionP
+ServerId_DidReceiveUdpQ
+ServerId_QueueR
+ServerId_CalendarUpdateS*4
+	ItemClass
+ItemClass_Block 
+ItemClass_Item*Þ
+UdpPacketId
+UdpPacketId_Connect
+UdpPacketId_Position
+UdpPacketId_MountPosition 
+UdpPacketId_ClientBulkPacket"
+UdpPacketId_ClientSinglePacket
+UdpPacketId_CustomPacket
+UdpPacketId_KeepAlive

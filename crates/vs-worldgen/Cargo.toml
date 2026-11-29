@@ -1,0 +1,13 @@
+[package]
+name = "vs-worldgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Vanilla Vintage Story 1.22.7 world generation port"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+json5 = "0.4"
+vs-treeattr = { path = "../vs-treeattr" }
