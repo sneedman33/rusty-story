@@ -1700,6 +1700,36 @@ mod tests {
     }
 
     #[test]
+    fn network_channels_use_unpacked_channel_ids() {
+        // The official Cito serializer writes one tag-8 varint per channel id.
+        // Prost defaults repeated int32 to packed tag-10, which the 1.22.7
+        // client ignores; that breaks custom channels such as charselection.
+        let packet = network_channels(proto::NetworkChannels {
+            channel_ids: vec![1, 13, 21],
+            channel_names: vec![
+                "EntityAnims".to_string(),
+                "charselection".to_string(),
+                "beamplacer".to_string(),
+            ],
+            channel_udp_ids: vec![4, 13],
+            channel_udp_names: vec!["weather".to_string(), "charselection".to_string()],
+        });
+        let bytes = packet.encode_to_vec();
+        assert!(
+            bytes.windows(2).any(|pair| pair == [0x08, 0x0d]),
+            "channel id 13 must be encoded as an unpacked tag-8 varint"
+        );
+        assert!(
+            bytes.windows(2).any(|pair| pair == [0x18, 0x0d]),
+            "UDP channel id 13 must be encoded as an unpacked tag-24 varint"
+        );
+        assert!(
+            !bytes.windows(2).any(|pair| pair == [0x0a, 0x0d]),
+            "channel ids must not be packed"
+        );
+    }
+
+    #[test]
     fn chunks_frame_accepts_pre_encoded_fields() {
         let chunk = crate::flatworld::build_flat_chunk(3, 4, 5, 100, 42);
         let field = std::sync::Arc::<[u8]>::from(chunk_field(&chunk));

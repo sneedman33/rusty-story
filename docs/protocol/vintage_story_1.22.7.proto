@@ -1163,9 +1163,9 @@ message SpawnParticles {
 
 // Packet_NetworkChannels (4 wire fields)
 message NetworkChannels {
-  repeated int32 ChannelIds = 1;
+  repeated int32 ChannelIds = 1 [packed = false];
   repeated string ChannelNames = 2;
-  repeated int32 ChannelUdpIds = 3;
+  repeated int32 ChannelUdpIds = 3 [packed = false];
   repeated string ChannelUdpNames = 4;
   // non-wire: ChannelIdsCount, ChannelIdsLength, ChannelNamesCount, ChannelNamesLength, ChannelUdpIdsCount, ChannelUdpIdsLength, ChannelUdpNamesCount, ChannelUdpNamesLength, size
 }
