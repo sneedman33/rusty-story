@@ -176,9 +176,19 @@ deterministic rain/storm state used by wetness), `/allowlan`, `/moddb`, `/macro`
 ## Server console
 
 When the server runs in a terminal, stdin is an interactive command console
-with a `vs>` prompt. Every line is a command with full privileges; commands do
-not need the leading slash. Type `/help` or `help` to list commands, and
+with a fixed status line and a `vs>` input line at the bottom. The status line
+updates in place; logs and command replies scroll above it, so printing stats
+never erases a command you are typing.
+
+Input supports left/right, Home/End, Backspace/Delete, Ctrl-U and command
+history with Up/Down. Every line is a command with full privileges; commands
+do not need the leading slash. Type `/help` or `help` to list commands, and
 `/stop` to save the world and live entities and stop the server.
+
+The footer is enabled when stdin and stdout are terminals. Use
+`--no-tui`/`VS_NO_TUI=true` for plain line-oriented output. Full periodic
+metrics are still written to the log file at `stats_interval`; the footer shows
+the compact live status.
 
 ## Examples
 

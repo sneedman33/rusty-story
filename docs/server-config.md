@@ -70,6 +70,8 @@ resource-based shutdown guards.
 | `pass_time_when_empty` / `PassTimeWhenEmpty` | bool | `false` | Keep the calendar running with no ready players |
 | `chat_rate_limit_ms` / `ChatRateLimitMs` | integer | `1000` | Minimum interval between chat messages per client |
 | `startup_commands` / `StartupCommands` | string | empty | Newline-separated console commands run once after startup |
+| `log_file` / `VS_LOG_FILE` | path | unset | Append logs to this file as well as the terminal |
+| `no_tui` / `VS_NO_TUI` | bool | `false` | Disable the interactive footer console and use plain log lines |
 | `max_clients_in_queue` / `MaxClientsInQueue` | integer | `0` | Identified clients allowed to wait in the join queue |
 | `client_connection_timeout_secs` / `ClientConnectionTimeout` | integer | `150` | Idle TCP timeout in seconds; `0` disables |
 | `login_flood_protection` / `LoginFloodProtection` | bool | `false` | Reject login-token queries more often than twice per second |
@@ -153,7 +155,7 @@ sunlight in the original strict serial order (useful for fixture comparisons).
 | `snapshot_workers` | integer | `0` | Visibility threads; 0 = 3/4 of available cores (1..32) |
 | `heartbeat_ticks` | integer | `150` | Ticks between idle position refreshes |
 | `pin_cores` | bool | `false` | Pin visibility workers to CPUs |
-| `stats_interval` | integer | `5` | Seconds between metrics lines; 0 disables |
+| `stats_interval` | integer | `5` | Seconds between full metrics lines in the log; 0 disables metrics. The footer status refreshes every second |
 
 `new_world` forces native worldgen and ignores `save_file`, `world/world.vcdbs`
 and the automatic `Saves/`/working-directory lookup. Use it with `seed` to

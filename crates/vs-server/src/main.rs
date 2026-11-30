@@ -9,6 +9,7 @@ mod climate;
 mod collision;
 mod commands;
 mod config;
+mod console_ui;
 mod crafting;
 mod creative;
 mod fixtures;
@@ -66,7 +67,6 @@ use clap::Parser;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpListener;
 use tracing::{debug, info, warn};
-use tracing_subscriber::EnvFilter;
 use vs_assets::AssetRegistry;
 
 use crate::config::Config;
@@ -101,12 +101,8 @@ fn main() -> Result<()> {
         }
     };
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("vs_server=info,info")),
-        )
-        .init();
+    let config = Config::parse();
+    console_ui::init(config.log_file.as_deref(), config.no_tui);
 
     match &loaded.path {
         Some(path) => info!(
@@ -120,7 +116,6 @@ fn main() -> Result<()> {
         warn!("config: {warning}");
     }
 
-    let config = Config::parse();
     let (soft_fds, hard_fds) = raise_fd_limit();
     let needed_fds = config.max_clients as u64
         + config.max_clients_in_queue as u64
@@ -134,7 +129,9 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(run(config))
+    let result = runtime.block_on(run(config));
+    console_ui::restore();
+    result
 }
 
 /// Raise the soft file descriptor limit to the hard limit.
@@ -291,6 +288,21 @@ pub(crate) async fn save_vanilla_state(state: Arc<ServerState>) {
             warn!("vanilla save task failed: {err}");
             world.set_player_json_enabled(true);
         }
+    }
+}
+
+/// Save world and entity state before a console or shutdown exit.
+async fn save_before_exit(state: Arc<ServerState>) {
+    let save_state = Arc::clone(&state);
+    if let Ok(Err(err)) =
+        tokio::task::spawn_blocking(move || persistence::save_state(&save_state)).await
+    {
+        warn!("entity save on shutdown failed: {err:#}");
+    }
+    save_vanilla_state(Arc::clone(&state)).await;
+    let world = Arc::clone(&state.world);
+    if let Ok(Err(err)) = tokio::task::spawn_blocking(move || world.save()).await {
+        warn!("world save on shutdown failed: {err:#}");
     }
 }
 
@@ -1046,13 +1058,9 @@ async fn run(mut config: Config) -> Result<()> {
             }
             if let Some(code) = outcome.shutdown {
                 if !outcome.hard {
-                    let save_state = Arc::clone(&state);
-                    let _ =
-                        tokio::task::spawn_blocking(move || persistence::save_state(&save_state))
-                            .await;
-                    save_vanilla_state(Arc::clone(&state)).await;
-                    let _ = world.save();
+                    save_before_exit(Arc::clone(&state)).await;
                 }
+                console_ui::restore();
                 std::process::exit(code);
             }
         }
@@ -1066,61 +1074,79 @@ async fn run(mut config: Config) -> Result<()> {
     );
 
     // Server console: every stdin line is a command with full privileges.
-    let interactive_console =
-        unsafe { libc::isatty(libc::STDIN_FILENO) == 1 && libc::isatty(libc::STDOUT_FILENO) == 1 };
     info!("stdin command console ready: type /help (commands do not need a slash)");
     let console_state = Arc::clone(&state);
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(tokio::io::stdin()).lines();
-        if interactive_console {
-            print!("vs> ");
-            let _ = std::io::stdout().flush();
-        }
-        loop {
-            let line = match lines.next_line().await {
-                Ok(Some(line)) => line,
-                Ok(None) => break,
-                Err(err) => {
-                    warn!("console input failed: {err}");
-                    break;
+    if console_ui::is_active() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _ = console_ui::spawn_input(tx);
+        tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                let line = match event {
+                    console_ui::InputEvent::Line(line) => line,
+                    console_ui::InputEvent::Eof => break,
+                };
+                let line = line.trim().trim_start_matches('/').to_string();
+                if line.is_empty() {
+                    continue;
                 }
+                let outcome = commands::execute_console(&console_state, &line).await;
+                for reply in &outcome.replies {
+                    console_ui::log_line(reply);
+                }
+                if let Some(code) = outcome.shutdown {
+                    if !outcome.hard {
+                        save_before_exit(Arc::clone(&console_state)).await;
+                    }
+                    console_ui::restore();
+                    std::process::exit(code);
+                }
+            }
+        });
+    } else {
+        tokio::spawn(async move {
+            let interactive_console = unsafe {
+                libc::isatty(libc::STDIN_FILENO) == 1 && libc::isatty(libc::STDOUT_FILENO) == 1
             };
-            let line = line.trim().trim_start_matches('/').to_string();
-            if line.is_empty() {
-                if interactive_console {
-                    print!("vs> ");
-                    let _ = std::io::stdout().flush();
-                }
-                continue;
-            }
-            let outcome = commands::execute_console(&console_state, &line).await;
-            for reply in &outcome.replies {
-                println!("{reply}");
-            }
-            if let Some(code) = outcome.shutdown {
-                if !outcome.hard {
-                    let save_console_state = Arc::clone(&console_state);
-                    if let Ok(Err(err)) = tokio::task::spawn_blocking(move || {
-                        persistence::save_state(&save_console_state)
-                    })
-                    .await
-                    {
-                        warn!("entity save on shutdown failed: {err:#}");
-                    }
-                    save_vanilla_state(Arc::clone(&console_state)).await;
-                    let world = Arc::clone(&console_state.world);
-                    if let Ok(Err(err)) = tokio::task::spawn_blocking(move || world.save()).await {
-                        warn!("world save on shutdown failed: {err:#}");
-                    }
-                }
-                std::process::exit(code);
-            }
+            let mut lines = BufReader::new(tokio::io::stdin()).lines();
             if interactive_console {
                 print!("vs> ");
                 let _ = std::io::stdout().flush();
             }
-        }
-    });
+            loop {
+                let line = match lines.next_line().await {
+                    Ok(Some(line)) => line,
+                    Ok(None) => break,
+                    Err(err) => {
+                        warn!("console input failed: {err}");
+                        break;
+                    }
+                };
+                let line = line.trim().trim_start_matches('/').to_string();
+                if line.is_empty() {
+                    if interactive_console {
+                        print!("vs> ");
+                        let _ = std::io::stdout().flush();
+                    }
+                    continue;
+                }
+                let outcome = commands::execute_console(&console_state, &line).await;
+                for reply in &outcome.replies {
+                    println!("{reply}");
+                }
+                if let Some(code) = outcome.shutdown {
+                    if !outcome.hard {
+                        save_before_exit(Arc::clone(&console_state)).await;
+                    }
+                    console_ui::restore();
+                    std::process::exit(code);
+                }
+                if interactive_console {
+                    print!("vs> ");
+                    let _ = std::io::stdout().flush();
+                }
+            }
+        });
+    }
 
     // Ground-item simulation and pickup. Runs at 10 Hz, which is plenty for
     // slow falling item stacks and keeps the entity path off the hot player
@@ -1905,6 +1931,7 @@ async fn run(mut config: Config) -> Result<()> {
             Ok(Err(err)) => warn!("world save on shutdown failed: {err:#}"),
             Err(err) => warn!("world save task on shutdown failed: {err}"),
         }
+        console_ui::restore();
         std::process::exit(0);
     });
 

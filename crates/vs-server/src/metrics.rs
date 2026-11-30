@@ -47,6 +47,10 @@ pub struct Metrics {
     pub item_pickups: AtomicU64,
 }
 
+/// Tracing target for the periodic full metrics line. The interactive console
+/// filters this target from the footer and shows a compact status instead.
+pub const METRICS_TARGET: &str = "vs_server::metrics_report";
+
 /// Start the periodic `metrics:` terminal line.
 ///
 /// `interval_secs == 0` disables the report.
@@ -56,11 +60,15 @@ pub fn spawn_reporter(state: Arc<ServerState>, interval_secs: u64) {
         return;
     }
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
+        // The status footer refreshes once a second; the full detailed line is
+        // written to the log file at the configured interval.
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         // The first tick is immediate; consume it so the first line covers a
         // real interval instead of a few microseconds.
         interval.tick().await;
+        let log_every = Duration::from_secs(interval_secs);
+        let mut last_log = Instant::now();
         let mut previous_bytes_read = 0u64;
         let mut previous_bytes_written = 0u64;
         let mut previous_snapshots = 0u64;
@@ -144,8 +152,33 @@ pub fn spawn_reporter(state: Arc<ServerState>, interval_secs: u64) {
             let fds = open_fd_count();
             let fd_limit = soft_fd_limit();
 
-            info!(
-                "players={} ready={} mobs={} conn={}/{} | cpu={:.2}cores rss={:.0}MiB fds={}/{} | net in={} out={} | workers={} snaps={:.0}/s moved={:.0}/s bulk={:.0}/s entries={:.0}/s spawn={:.1}/s despawn={:.1}/s visdrop={:.1}/s | udp={} in={:.0}/s out={:.0}/s items={} hits={} deaths={} picks={} | queues={}KiB peak={}KiB drops={} overflow={} | chunks={}",
+            let status = format!(
+                "players {}/{} | ready {} | mobs {} | cpu {:.2} | rss {:.0}M | net {}/{} | udp {} | items {} | chunks {} | queues {}K | {:.0}Hz",
+                players.len(),
+                state.config.max_clients,
+                ready,
+                state.mobs.count(),
+                cpu_cores,
+                rss_mib,
+                human_rate(read_rate),
+                human_rate(write_rate),
+                state
+                    .udp
+                    .as_ref()
+                    .map(|udp| udp.connected_clients())
+                    .unwrap_or(0),
+                state.entities.item_count(),
+                state.chunks.chunk_count(),
+                queued / 1024,
+                snapshot_rate,
+            );
+            crate::console_ui::set_status(&status);
+
+            if last_log.elapsed() >= log_every {
+                last_log = now;
+                info!(
+                    target: METRICS_TARGET,
+                    "players={} ready={} mobs={} conn={}/{} | cpu={:.2}cores rss={:.0}MiB fds={}/{} | net in={} out={} | workers={} snaps={:.0}/s moved={:.0}/s bulk={:.0}/s entries={:.0}/s spawn={:.1}/s despawn={:.1}/s visdrop={:.1}/s | udp={} in={:.0}/s out={:.0}/s items={} hits={} deaths={} picks={} | queues={}KiB peak={}KiB drops={} overflow={} | chunks={}",
                 players.len(),
                 ready,
                 state.mobs.count(),
@@ -179,9 +212,10 @@ pub fn spawn_reporter(state: Arc<ServerState>, interval_secs: u64) {
                 queued / 1024,
                 peak / 1024,
                 dropped_snapshots,
-                overflows,
-                state.chunks.chunk_count(),
-            );
+                    overflows,
+                    state.chunks.chunk_count(),
+                );
+            }
         }
     });
 }

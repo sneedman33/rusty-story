@@ -132,6 +132,14 @@ pub struct Config {
     #[arg(long, env = "VS_STARTUP_COMMANDS", default_value = "")]
     pub startup_commands: String,
 
+    /// Append server logs to this file in addition to the terminal.
+    #[arg(long, env = "VS_LOG_FILE")]
+    pub log_file: Option<PathBuf>,
+
+    /// Disable the interactive footer console and use plain log lines.
+    #[arg(long, env = "VS_NO_TUI", default_value_t = false)]
+    pub no_tui: bool,
+
     /// Minimum milliseconds between chat messages from one client.
     #[arg(long, env = "VS_CHAT_RATE_LIMIT_MS", default_value_t = 1000)]
     pub chat_rate_limit_ms: u64,
@@ -505,7 +513,7 @@ pub struct Config {
     #[arg(long, env = "VS_PIN_CORES", default_value_t = false)]
     pub pin_cores: bool,
 
-    /// Seconds between server metric lines in the terminal. 0 disables.
+    /// Seconds between full metric lines in the log. 0 disables metrics.
     #[arg(long, env = "VS_STATS_INTERVAL", default_value_t = 5)]
     pub stats_interval: u64,
 
@@ -653,6 +661,8 @@ pub fn apply_file() -> Result<LoadedConfig> {
         &file.chat_rate_limit_ms,
     ));
     applied += usize::from(apply_value("VS_STARTUP_COMMANDS", &file.startup_commands));
+    applied += usize::from(apply_path("VS_LOG_FILE", &file.log_file));
+    applied += usize::from(apply_value("VS_NO_TUI", &file.no_tui));
     applied += usize::from(apply_value("VS_MAX_CLIENTS", &file.max_clients));
     applied += usize::from(apply_value(
         "VS_MAX_CLIENTS_IN_QUEUE",
@@ -1207,6 +1217,10 @@ struct FileConfig {
     readme: Option<serde_json::Value>,
     #[serde(default)]
     log: Option<String>,
+    #[serde(default)]
+    log_file: Option<PathBuf>,
+    #[serde(default)]
+    no_tui: Option<bool>,
     #[serde(default, alias = "Ip")]
     bind: Option<String>,
     #[serde(default, alias = "Port")]
@@ -1472,6 +1486,8 @@ mod tests {
                 "chunk_radius": 6,
                 "save_file": "saves/world.vcdbs",
                 "new_world": true,
+                "log_file": "test.log",
+                "no_tui": true,
                 "pin_cores": false
             }"#,
         )
@@ -1485,6 +1501,11 @@ mod tests {
             Some(std::path::Path::new("saves/world.vcdbs"))
         );
         assert_eq!(file.new_world, Some(true));
+        assert_eq!(
+            file.log_file.as_deref(),
+            Some(std::path::Path::new("test.log"))
+        );
+        assert_eq!(file.no_tui, Some(true));
         assert_eq!(file.pin_cores, Some(false));
         assert_eq!(file.max_clients, None);
     }

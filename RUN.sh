@@ -19,6 +19,8 @@
 #   VS_BIND=0.0.0.0 VS_PORT=42420 VS_FLAT_RADIUS=2 VS_CHUNK_RADIUS=4 RUST_LOG=debug ./RUN.sh
 #   VS_WORLD_DIR=world-seed-12345 VS_SEED=12345 ./RUN.sh fresh
 #   VS_NEW_WORLD=true ./RUN.sh        # ignore any existing save
+#   VS_LOG=server.log VS_NO_TUI=true ./RUN.sh   # plain output, no footer console
+#   VS_STATS_INTERVAL=1 ./RUN.sh      # full metric log lines every second
 
 set -euo pipefail
 
@@ -92,6 +94,12 @@ if [[ -f "$CONFIG" ]]; then
   ARGS+=(--config "$CONFIG")
 else
   echo "No config file at $CONFIG; using built-in defaults" >&2
+fi
+
+# The server owns the log file so the terminal stays a real TTY for the
+# interactive footer console. Do not pipe stdout through `tee`.
+if [[ -n "$LOG" ]]; then
+  ARGS+=(--log-file "$LOG")
 fi
 
 # Only override bind/port when the environment explicitly requests it;
@@ -251,6 +259,4 @@ echo "  console:     interactive stdin (vs> prompt)"
 echo "  load test:   ./LOADTEST.sh attach 300 60"
 echo
 
-# Keep the console output and a persistent log.
-exec > >(tee -a "$LOG") 2>&1
 exec "$BIN" "${ARGS[@]}"

@@ -114,7 +114,12 @@ every accepted-but-unimplemented key. Use
 `./target/release/vs-server --config other.json` for a different file.
 
 `RUN.sh` builds the release binary if needed, checks the fixture and full
-asset frame, writes `server.log`, and forwards Ctrl-C to the server.
+asset frame, and writes `server.log` from inside the server process. In a real
+terminal it also enables the interactive footer: a live status line above a
+`vs>` command prompt, with logs scrolling above both. The status line updates in
+place and never clears a command that is being typed. Command history and
+cursor editing are available with the arrow keys. Pass `--no-tui` or set
+`VS_NO_TUI=true` for plain log output.
 Use `RUST_LOG=debug ./RUN.sh replay` for detailed packet logs.
 See [docs/scalability.md](docs/scalability.md) for load-test options.
 
