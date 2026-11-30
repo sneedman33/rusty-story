@@ -225,6 +225,11 @@ pub struct Config {
     #[arg(long, env = "VS_SEED", default_value_t = 1921699228)]
     pub seed: i32,
 
+    /// Generate a random seed for a new world and persist it in
+    /// `world_dir/world.seed`. Ignored when an official save supplies a seed.
+    #[arg(long, env = "VS_RANDOM_SEED", default_value_t = false)]
+    pub random_seed: bool,
+
     /// Generate missing chunks with the native Vintage Story worldgen port.
     ///
     /// When enabled, chunks absent from the loaded official save are generated
@@ -741,6 +746,7 @@ pub fn apply_file() -> Result<LoadedConfig> {
     }
     applied += usize::from(apply_value("VS_SEED", &file.seed));
     applied += usize::from(apply_value("VS_WORLDGEN", &file.worldgen));
+    applied += usize::from(apply_value("VS_RANDOM_SEED", &file.random_seed));
     applied += usize::from(apply_path("VS_WORLDGEN_ASSETS", &file.worldgen_assets));
     applied += usize::from(apply_value("VS_WORLDGEN_HALO", &file.worldgen_halo));
     applied += usize::from(apply_value("VS_SEA_LEVEL", &file.sea_level));
@@ -1274,6 +1280,8 @@ struct FileConfig {
     #[serde(default)]
     seed: Option<i32>,
     #[serde(default)]
+    random_seed: Option<bool>,
+    #[serde(default)]
     worldgen: Option<bool>,
     #[serde(default)]
     worldgen_assets: Option<PathBuf>,
@@ -1488,6 +1496,7 @@ mod tests {
                 "new_world": true,
                 "log_file": "test.log",
                 "no_tui": true,
+                "random_seed": true,
                 "pin_cores": false
             }"#,
         )
@@ -1506,6 +1515,7 @@ mod tests {
             Some(std::path::Path::new("test.log"))
         );
         assert_eq!(file.no_tui, Some(true));
+        assert_eq!(file.random_seed, Some(true));
         assert_eq!(file.pin_cores, Some(false));
         assert_eq!(file.max_clients, None);
     }

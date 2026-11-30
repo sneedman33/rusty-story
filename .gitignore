@@ -22,6 +22,8 @@ data/*.bin
 server.log
 server.pid
 world/
+world.old.*
+world.seed
 
 # Official Vintage Story saves (large, user data)
 *.vcdbs

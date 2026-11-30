@@ -92,6 +92,7 @@ resource-based shutdown guards.
 | `view_distance` | integer | `384` | View distance advertised in LevelInitialize |
 | `MaxChunkRadius` | integer | unset | Vanilla alias: `view_distance = MaxChunkRadius * 32` when explicit view_distance is absent |
 | `seed` | integer | `1921699228` | Seed advertised in ServerIdentification |
+| `random_seed` | bool | `false` | Use the saved random seed in `world_dir/world.seed`, generating one when the file is absent |
 | `no_compress` | bool | `false` | Disable outbound compression |
 | `CompressPackets` | bool | unset | Vanilla inverse alias for `no_compress` |
 | `udp` | bool | `true` | Enable the UDP movement and entity-position channel (same port as TCP) |
@@ -124,6 +125,11 @@ remote server, forward both `42420/tcp` and `42420/udp`.
 | `worldgen` | bool | `false` | Generate missing chunks with native worldgen |
 | `worldgen_assets` | path | `extracted/assets` | Extracted 1.22.7 asset tree for worldgen |
 | `worldgen_halo` | integer | `1` | Chunk neighbourhood for cross-chunk passes; set `3` for strict fixture parity |
+
+For generated worlds, the server writes `world_dir/world.seed` whenever a
+random or explicitly supplied seed is used. Later starts reuse that file so the
+terrain does not change; delete it or pass another `--seed` to choose a new
+seed. Official `.vcdbs` saves always keep their own seed.
 
 Native worldgen is initialized only when a missing chunk or map region needs
 generation. Its schematic caches are released after `VS_WORLDGEN_IDLE_SECS`

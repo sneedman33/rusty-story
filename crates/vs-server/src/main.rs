@@ -92,6 +92,12 @@ fn configure_allocator() {
 
 fn main() -> Result<()> {
     configure_allocator();
+    // Capture whether the seed was explicitly chosen before `apply_file`
+    // populates VS_SEED from serverconfig.json.
+    let seed_explicit = std::env::var_os("VS_SEED").is_some()
+        || std::env::args()
+            .skip(1)
+            .any(|arg| arg == "--seed" || arg.starts_with("--seed="));
     // Apply the optional JSON config before tracing/runtime startup so
     // environment updates happen while the process is still single-threaded.
     let loaded = match config::apply_file() {
@@ -130,7 +136,7 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(run(config));
+    let result = runtime.block_on(run(config, seed_explicit));
     console_ui::restore();
     result
 }
@@ -307,7 +313,105 @@ async fn save_before_exit(state: Arc<ServerState>) {
     }
 }
 
-async fn run(mut config: Config) -> Result<()> {
+fn random_world_seed() -> i32 {
+    use std::io::Read;
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+        let mut bytes = [0u8; 4];
+        if file.read_exact(&mut bytes).is_ok() {
+            let value = u32::from_ne_bytes(bytes) as i32;
+            if value != 0 {
+                return value;
+            }
+        }
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut value = nanos ^ ((std::process::id() as u64) << 32) ^ 0x9e37_79b9_7f4a_7c15;
+    value ^= value >> 30;
+    value = value.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value ^= value >> 27;
+    value = value.wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^= value >> 31;
+    let seed = value as i32;
+    if seed == 0 {
+        1
+    } else {
+        seed
+    }
+}
+
+fn read_world_seed(path: &std::path::Path) -> Option<i32> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+}
+
+fn write_world_seed(path: &std::path::Path, seed: i32) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create world dir {}", parent.display()))?;
+    }
+    std::fs::write(path, format!("{seed}\n"))
+        .with_context(|| format!("write world seed {}", path.display()))?;
+    Ok(())
+}
+
+fn resolve_world_seed(config: &mut Config, official: bool, seed_explicit: bool) {
+    if official {
+        if config.random_seed {
+            warn!(
+                "random seed ignored: the official save supplies world seed {}",
+                config.seed
+            );
+        }
+        return;
+    }
+    let seed_path = config.world_dir.join("world.seed");
+    if config.random_seed {
+        if let Some(seed) = read_world_seed(&seed_path) {
+            config.seed = seed;
+            info!(
+                "using saved random world seed {} from {}",
+                seed,
+                seed_path.display()
+            );
+            return;
+        }
+        config.seed = random_world_seed();
+        match write_world_seed(&seed_path, config.seed) {
+            Ok(()) => info!(
+                "generated random world seed {} (saved to {})",
+                config.seed,
+                seed_path.display()
+            ),
+            Err(err) => warn!("generated random world seed {}: {err:#}", config.seed),
+        }
+        return;
+    }
+    if seed_explicit {
+        match write_world_seed(&seed_path, config.seed) {
+            Ok(()) => info!(
+                "using explicit world seed {} (saved to {})",
+                config.seed,
+                seed_path.display()
+            ),
+            Err(err) => warn!("using explicit world seed {}: {err:#}", config.seed),
+        }
+        return;
+    }
+    if let Some(seed) = read_world_seed(&seed_path) {
+        config.seed = seed;
+        info!(
+            "using saved world seed {} from {}",
+            seed,
+            seed_path.display()
+        );
+    }
+}
+
+async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
     if config.new_world {
         // `--new-world` always means native worldgen, with no save file loaded
         // and no flat/replay placeholder terrain.
@@ -412,6 +516,7 @@ async fn run(mut config: Config) -> Result<()> {
             config.seed
         );
     }
+    resolve_world_seed(&mut config, official.is_some(), seed_explicit);
     info!(
         "world mode: flat={} replay={} spawn={}/{}/{}",
         config.flat_world, config.replay_world, config.spawn_x, config.spawn_y, config.spawn_z

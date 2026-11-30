@@ -62,6 +62,7 @@ make assets
 
 ./RUN.sh                  # official: your .vcdbs if present, else a new generated world
 ./RUN.sh fresh 12345      # new generated world with seed 12345
+./RUN.sh fresh random     # new generated world with a server-chosen seed
 ./RUN.sh flat             # generated flat world, radius 2
 ./RUN.sh flat 3           # generated flat world, radius 3
 ./RUN.sh official /saves/MyWorld.vcdbs   # official save
@@ -72,7 +73,10 @@ make assets
 `./RUN.sh` uses an existing official save when it finds one and otherwise
 generates a new world from the seed in `serverconfig.json`. Pass a numeric seed
 directly (`./RUN.sh fresh 12345`, `./RUN.sh official 12345` or `VS_SEED=12345`)
-to choose one. Generated chunks are deterministic from the seed, while block
+to choose one. `./RUN.sh fresh random` lets the server pick a random seed,
+saves it to `<world_dir>/world.seed` (`world/world.seed` by default), and
+reuses it on later starts; the previous world directory is kept as a
+timestamped backup. Generated chunks are deterministic from the seed, while block
 edits, players and world state persist in the world directory. Use
 `VS_WORLD_DIR=world-seed-12345` to keep multiple generated worlds separate.
 
