@@ -1438,15 +1438,18 @@ fn cmd_list(ctx: &mut Ctx<'_>, args: &[String]) {
         None | Some("clients") | Some("c") => {
             let mut players = ctx.state.world.players();
             players.sort_by(|a, b| a.name.cmp(&b.name));
+            let now_ms = ctx.state.started.elapsed().as_millis() as u64;
             ctx.reply(format!("Online players: {}", players.len()));
             for player in players {
+                let inactive = now_ms.saturating_sub(player.last_activity_ms()) / 1000;
                 ctx.reply(format!(
-                    "  {} | client {} | entity {} | {} | {}",
+                    "  {} | client {} | entity {} | {} | {} | {}s inactive",
                     player.name,
                     player.client_id,
                     player.entity_id,
                     player.role(),
-                    mode_name(player.game_mode())
+                    mode_name(player.game_mode()),
+                    inactive
                 ));
             }
         }

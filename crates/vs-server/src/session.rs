@@ -4523,7 +4523,9 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 };
                 let key = change.key.unwrap_or(-1);
                 let down = change.down.unwrap_or(0) > 0;
-                handle.set_move_key(key, down);
+                if handle.set_move_key(key, down) {
+                    handle.mark_activity(state.started.elapsed().as_millis() as u64);
+                }
                 if key == 5 && down {
                     if state.generic.mounted_boat(client_id).is_some() {
                         state.generic.dismount_boat(client_id, &handle, &state);
@@ -6385,6 +6387,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 };
                 handle.subscribe_chunks(sent_chunks);
                 handle.mark_ready();
+                handle.mark_activity(state.started.elapsed().as_millis() as u64);
                 // Vanilla `SystemTemporalStability.Event_PlayerJoin` sends the
                 // current storm runtime data immediately after the channel is
                 // available.
@@ -6651,8 +6654,11 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
         state.world.set_survival_state(&handle.uid, survival);
         let frame: Arc<[u8]> = packets::player_data_deletion_frame(&handle.uid).into();
         state.world.broadcast_shared_frame(frame, None);
+        let leave_message = handle
+            .take_leave_message()
+            .unwrap_or_else(|| format!("{} left the game", handle.name));
         state.world.broadcast(
-            &packets::chat_line(&format!("{} left the game", handle.name), 0, 7),
+            &packets::chat_line(&leave_message, 0, 7),
             None,
         );
     }
@@ -25233,6 +25239,93 @@ pub(crate) fn tick_auctions(state: &ServerState) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AfkAction {
+    /// Inactivity is below the warning threshold, or AFK checking is off.
+    Active,
+    /// The warn threshold was reached and this session has not warned yet.
+    Warn,
+    /// Already warned and not yet kicked.
+    AlreadyWarned,
+    /// The kick threshold was reached.
+    Kick,
+}
+
+/// Vanilla `ServerSystemKickAfkPlayers.OnServerTick` decision. Inactivity is
+/// measured in whole seconds from `LastActivityTotalMs`, which only tracks
+/// `PlayerReady` and movement-key changes.
+pub(crate) fn afk_action(
+    inactive_seconds: u64,
+    warn_after: u64,
+    kick_after: u64,
+    warned: bool,
+) -> AfkAction {
+    if kick_after == 0 {
+        return AfkAction::Active;
+    }
+    if inactive_seconds >= kick_after {
+        return AfkAction::Kick;
+    }
+    if warn_after > 0 && inactive_seconds >= warn_after {
+        if warned {
+            AfkAction::AlreadyWarned
+        } else {
+            AfkAction::Warn
+        }
+    } else {
+        AfkAction::Active
+    }
+}
+
+/// One-second vanilla `ServerSystemKickAfkPlayers` tick.
+pub(crate) fn tick_afk(state: &ServerState) {
+    let kick_after = state.config.kick_clients_after_afk_seconds;
+    if kick_after == 0 {
+        return;
+    }
+    let warn_after = state.config.warn_clients_after_afk_seconds;
+    let now_ms = state.started.elapsed().as_millis() as u64;
+    let compress = state.config.compress_packets();
+    for player in state.world.players() {
+        if !player.is_ready() || player.outbound.is_closed() {
+            continue;
+        }
+        let inactive = now_ms.saturating_sub(player.last_activity_ms()) / 1000;
+        match afk_action(inactive, warn_after, kick_after, player.afk_warned()) {
+            AfkAction::Active => player.set_afk_warned(false),
+            AfkAction::AlreadyWarned => {}
+            AfkAction::Warn => {
+                player.set_afk_warned(true);
+                let message = format!(
+                    "You have been inactive for {inactive} seconds. You will be kicked after {kick_after} seconds of inactivity."
+                );
+                let frame: Arc<[u8]> =
+                    packets::frame(&packets::chat_line(&message, -2, 4), compress).into();
+                player.outbound.push(Outbound::Frame(frame));
+            }
+            AfkAction::Kick => {
+                info!(
+                    "Kicking player {} for being inactive for {} seconds",
+                    player.name, inactive
+                );
+                player.set_leave_message(format!(
+                    "Player {0} got removed. Reason: {0} has been kicked for being inactive for too long",
+                    player.name
+                ));
+                let frame: Arc<[u8]> = packets::frame(
+                    &packets::disconnect(
+                        "You have been kicked for being inactive for too long.",
+                    ),
+                    compress,
+                )
+                .into();
+                player.outbound.push(Outbound::Frame(frame));
+                player.outbound.close();
+            }
+        }
+    }
+}
+
 fn handle_auction_slot_activate(
     state: &ServerState,
     player: &PlayerHandle,
@@ -34293,6 +34386,21 @@ mod tests {
         }
         assert!(blocked);
         assert!(guard.is_blocked(ip));
+    }
+
+    #[test]
+    fn afk_timer_warns_once_then_kicks() {
+        assert_eq!(afk_action(0, 60, 900, false), AfkAction::Active);
+        assert_eq!(afk_action(59, 60, 900, false), AfkAction::Active);
+        assert_eq!(afk_action(60, 60, 900, false), AfkAction::Warn);
+        assert_eq!(afk_action(60, 60, 900, true), AfkAction::AlreadyWarned);
+        assert_eq!(afk_action(899, 60, 900, true), AfkAction::AlreadyWarned);
+        assert_eq!(afk_action(900, 60, 900, true), AfkAction::Kick);
+        assert_eq!(afk_action(900, 0, 900, false), AfkAction::Kick);
+        // KickClientsAfterAfkSeconds <= 0 disables all AFK tracking.
+        assert_eq!(afk_action(10_000, 60, 0, false), AfkAction::Active);
+        // Falling below the warning threshold clears the warning.
+        assert_eq!(afk_action(30, 60, 900, true), AfkAction::Active);
     }
 
     #[test]

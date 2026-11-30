@@ -508,6 +508,14 @@ pub struct PlayerHandle {
     render_meta_blocks: AtomicI32,
     item_collect_mode: AtomicI32,
     move_keys: AtomicU64,
+    /// Server uptime in milliseconds of the last vanilla `LastActivityTotalMs`
+    /// update: `PlayerReady` or a changed movement key.
+    last_activity_ms: AtomicU64,
+    /// `ServerSystemKickAfkPlayers.warnedClients` membership.
+    afk_warned: AtomicBool,
+    /// Custom leave broadcast, used to report AFK kicks like vanilla
+    /// `DisconnectPlayer(client, othersKickmessage, hisKickMessage)`.
+    leave_message: Mutex<Option<String>>,
     /// Shift modifier bit from the client entity controls.
     shift_key: AtomicBool,
     /// Ctrl modifier bit from the client entity controls.
@@ -605,6 +613,9 @@ impl PlayerHandle {
             render_meta_blocks: AtomicI32::new(0),
             item_collect_mode: AtomicI32::new(0),
             move_keys: AtomicU64::new(0),
+            last_activity_ms: AtomicU64::new(0),
+            afk_warned: AtomicBool::new(false),
+            leave_message: Mutex::new(None),
             shift_key: AtomicBool::new(false),
             ctrl_key: AtomicBool::new(false),
             controls: AtomicU32::new(0),
@@ -1079,16 +1090,17 @@ impl PlayerHandle {
         self.controls.load(Ordering::Relaxed)
     }
 
-    pub fn set_move_key(&self, key: i32, down: bool) {
+    pub fn set_move_key(&self, key: i32, down: bool) -> bool {
         if !(0..64).contains(&key) {
-            return;
+            return false;
         }
         let bit = 1u64 << key;
-        if down {
-            self.move_keys.fetch_or(bit, Ordering::Relaxed);
+        let previous = if down {
+            self.move_keys.fetch_or(bit, Ordering::Relaxed)
         } else {
-            self.move_keys.fetch_and(!bit, Ordering::Relaxed);
-        }
+            self.move_keys.fetch_and(!bit, Ordering::Relaxed)
+        };
+        (previous & bit != 0) != down
     }
 
     pub fn move_key(&self, key: i32) -> bool {
@@ -1497,6 +1509,39 @@ impl PlayerHandle {
 
     pub fn mark_ready(&self) {
         self.ready.store(true, Ordering::Release);
+    }
+
+    /// Vanilla `ConnectedClient.LastActivityTotalMs`: `PlayerReady` and
+    /// changed movement keys count as activity. Being active also clears the
+    /// AFK warning on the next check.
+    pub fn mark_activity(&self, now_ms: u64) {
+        self.last_activity_ms.store(now_ms, Ordering::Relaxed);
+        self.afk_warned.store(false, Ordering::Relaxed);
+    }
+
+    pub fn last_activity_ms(&self) -> u64 {
+        self.last_activity_ms.load(Ordering::Relaxed)
+    }
+
+    pub fn afk_warned(&self) -> bool {
+        self.afk_warned.load(Ordering::Relaxed)
+    }
+
+    pub fn set_afk_warned(&self, warned: bool) {
+        self.afk_warned.store(warned, Ordering::Relaxed);
+    }
+
+    /// Use a custom "left the game" line on disconnect, matching vanilla's
+    /// `DisconnectPlayer(..., othersKickmessage, ...)`.
+    pub fn set_leave_message(&self, message: String) {
+        *self.leave_message.lock().expect("leave message lock") = Some(message);
+    }
+
+    pub fn take_leave_message(&self) -> Option<String> {
+        self.leave_message
+            .lock()
+            .expect("leave message lock")
+            .take()
     }
 
     #[allow(dead_code)]
@@ -5187,10 +5232,19 @@ mod tests {
             false,
         );
         assert!(!handle.sneak());
-        handle.set_move_key(5, true);
+        assert!(handle.set_move_key(5, true));
         assert!(handle.sneak());
-        handle.set_move_key(5, false);
+        assert!(!handle.set_move_key(5, true));
+        assert!(handle.set_move_key(5, false));
         assert!(!handle.sneak());
+
+        handle.set_afk_warned(true);
+        handle.mark_activity(1234);
+        assert_eq!(handle.last_activity_ms(), 1234);
+        assert!(!handle.afk_warned());
+        handle.set_leave_message("gone".to_string());
+        assert_eq!(handle.take_leave_message().as_deref(), Some("gone"));
+        assert_eq!(handle.take_leave_message(), None);
 
         handle.set_item_collect_mode(1);
         assert_eq!(handle.item_collect_mode(), 1);

@@ -14,7 +14,8 @@
     "Vanilla serverconfig.json keys are accepted too (ServerName, Ip, Port, MaxClients, CompressPackets, WhitelistMode, MaxChunkRadius, AllowPvP, PassTimeWhenEmpty, ChatRateLimitMs, StartupCommands, DefaultRoleCode, PlayerHealthPoints, MapSizeX/Y/Z, WorldConfig.SaveFileLocation/Seed/GameMode/WorldConfiguration). See docs/missing-features.md for every accepted-but-unimplemented key.",
     "PassTimeWhenEmpty is true in this sample to keep the calendar running when the server is empty; the vanilla default is false.",
     "UPnP is off by default. Set Upnp/upnp true to request TCP and UDP port mappings from your router; UpnpInfiniteLifetime/upnp_infinite_lifetime selects an infinite lease instead of the vanilla 600-second lease. /upnp on|off toggles it at runtime.",
-    "Connection handling: MaxClientsInQueue/max_clients_in_queue queues identified players when full; ClientConnectionTimeout/client_connection_timeout_secs disconnects idle TCP clients; LoginFloodProtection/login_flood_protection and TemporaryIpBlockList/temporary_ip_block_list guard login-token floods; client_bandwidth_bytes_per_sec applies a per-client outbound token bucket (0 = unlimited)."
+    "Connection handling: MaxClientsInQueue/max_clients_in_queue queues identified players when full; ClientConnectionTimeout/client_connection_timeout_secs disconnects idle TCP clients; LoginFloodProtection/login_flood_protection and TemporaryIpBlockList/temporary_ip_block_list guard login-token floods; client_bandwidth_bytes_per_sec applies a per-client outbound token bucket (0 = unlimited).",
+    "AFK handling: WarnClientsAfterAfkSeconds/warn_clients_after_afk_seconds warns a player once, KickClientsAfterAfkSeconds/kick_clients_after_afk_seconds kicks after the timeout. Both default to 0 (disabled); only PlayerReady and movement-key changes count as activity, matching vanilla."
   ],
 
   "log": "vs_server=info,info",
@@ -30,6 +31,8 @@
   "LoginFloodProtection": false,
   "TemporaryIpBlockList": false,
   "client_bandwidth_bytes_per_sec": 0,
+  "WarnClientsAfterAfkSeconds": 0,
+  "KickClientsAfterAfkSeconds": 0,
   "MaxChunkRadius": 12,
   "AllowPvP": true,
   "PassTimeWhenEmpty": true,

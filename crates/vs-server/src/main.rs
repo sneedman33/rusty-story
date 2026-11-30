@@ -1252,6 +1252,18 @@ async fn run(mut config: Config) -> Result<()> {
         }
     });
 
+    // Vanilla `ServerSystemKickAfkPlayers` ticks every second and only counts
+    // `PlayerReady` plus movement-key changes as activity.
+    let afk_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            crate::session::tick_afk(&afk_state);
+        }
+    });
+
     // Hunger, body temperature, wetness, temporal stability and class stats.
     // One-second cadence keeps attribute traffic small while matching the
     // vanilla HUD update rate.

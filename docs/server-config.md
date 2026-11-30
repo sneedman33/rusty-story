@@ -38,16 +38,17 @@ as the lower-case keys above. Mapped vanilla keys include `ServerName`,
 `WhitelistMode`, `MaxChunkRadius`, `AllowPvP`, `PassTimeWhenEmpty`,
 `ChatRateLimitMs`, `StartupCommands`, `DefaultRoleCode`, `Upnp`,
 `UpnpInfiniteLifetime`, `MaxClientsInQueue`, `ClientConnectionTimeout`,
-`LoginFloodProtection`, `TemporaryIpBlockList`, `PlayerHealthPoints`,
-`MapSizeX/Y/Z`, and the nested `WorldConfig` fields
+`LoginFloodProtection`, `TemporaryIpBlockList`, `WarnClientsAfterAfkSeconds`,
+`KickClientsAfterAfkSeconds`, `PlayerHealthPoints`, `MapSizeX/Y/Z`, and the
+nested `WorldConfig` fields
 `SaveFileLocation`, `Seed`, `GameMode`, `MapSizeY`, and supported
 `WorldConfiguration` values (including `classExclusiveRecipes`).
 
 All other vanilla keys are accepted so an existing file parses. They are
 reported once at startup and every one is explained in
 [missing-features.md](missing-features.md). Examples include
-`AdvertiseServer`, AFK timers, mod paths, block-tick settings, custom `Roles`,
-and resource-based shutdown guards.
+`AdvertiseServer`, mod paths, block-tick settings, custom `Roles`, and
+resource-based shutdown guards.
 
 ## Keys
 
@@ -72,6 +73,8 @@ and resource-based shutdown guards.
 | `login_flood_protection` / `LoginFloodProtection` | bool | `false` | Reject login-token queries more often than twice per second |
 | `temporary_ip_block_list` / `TemporaryIpBlockList` | bool | `false` | Temporarily block IPs that repeatedly trip login flood protection |
 | `client_bandwidth_bytes_per_sec` | integer | `0` | Per-client outbound bandwidth budget; `0` is unlimited |
+| `warn_clients_after_afk_seconds` / `WarnClientsAfterAfkSeconds` | integer | `0` | Warn once after this many seconds without movement-key activity; `0` disables |
+| `kick_clients_after_afk_seconds` / `KickClientsAfterAfkSeconds` | integer | `0` | Kick after this many seconds without movement-key activity; `0` disables AFK tracking |
 | `upnp` / `Upnp` | bool | `false` | Request UPnP IGD port mappings for TCP and UDP on startup |
 | `upnp_infinite_lifetime` / `UpnpInfiniteLifetime` | bool | `false` | Use an infinite UPnP lease instead of 600 seconds |
 | `max_clients` / `MaxClients` | integer | `1024` | Maximum admitted connections |

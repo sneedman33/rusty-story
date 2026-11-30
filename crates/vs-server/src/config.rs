@@ -161,6 +161,16 @@ pub struct Config {
     #[arg(long, env = "VS_CLIENT_BANDWIDTH_BYTES_PER_SEC", default_value_t = 0)]
     pub client_bandwidth_bytes_per_sec: usize,
 
+    /// Warn players after this many seconds without movement-key activity.
+    /// 0 disables the warning.
+    #[arg(long, env = "VS_WARN_CLIENTS_AFTER_AFK_SECONDS", default_value_t = 0)]
+    pub warn_clients_after_afk_seconds: u64,
+
+    /// Kick players after this many seconds without movement-key activity.
+    /// 0 disables AFK tracking entirely, matching vanilla.
+    #[arg(long, env = "VS_KICK_CLIENTS_AFTER_AFK_SECONDS", default_value_t = 0)]
+    pub kick_clients_after_afk_seconds: u64,
+
     /// Vanilla `GroupChatHistorySize`: lines kept per player group.
     #[arg(long, env = "VS_GROUP_CHAT_HISTORY_SIZE", default_value_t = 20)]
     pub group_chat_history_size: usize,
@@ -658,6 +668,14 @@ pub fn apply_file() -> Result<LoadedConfig> {
     applied += usize::from(apply_value(
         "VS_CLIENT_BANDWIDTH_BYTES_PER_SEC",
         &file.client_bandwidth_bytes_per_sec,
+    ));
+    applied += usize::from(apply_value(
+        "VS_WARN_CLIENTS_AFTER_AFK_SECONDS",
+        &file.warn_clients_after_afk_seconds,
+    ));
+    applied += usize::from(apply_value(
+        "VS_KICK_CLIENTS_AFTER_AFK_SECONDS",
+        &file.kick_clients_after_afk_seconds,
     ));
     applied += usize::from(apply_value(
         "VS_GROUP_CHAT_HISTORY_SIZE",
@@ -1207,6 +1225,10 @@ struct FileConfig {
     temporary_ip_block_list: Option<bool>,
     #[serde(default)]
     client_bandwidth_bytes_per_sec: Option<usize>,
+    #[serde(default, alias = "WarnClientsAfterAfkSeconds")]
+    warn_clients_after_afk_seconds: Option<u64>,
+    #[serde(default, alias = "KickClientsAfterAfkSeconds")]
+    kick_clients_after_afk_seconds: Option<u64>,
     #[serde(default, alias = "GroupChatHistorySize")]
     group_chat_history_size: Option<usize>,
     #[serde(default, alias = "MaxOwnedGroupChannelsPerUser")]
@@ -1480,6 +1502,8 @@ mod tests {
                 "LoginFloodProtection": true,
                 "TemporaryIpBlockList": true,
                 "client_bandwidth_bytes_per_sec": 524288,
+                "WarnClientsAfterAfkSeconds": 60,
+                "KickClientsAfterAfkSeconds": 900,
                 "VerifyPlayerAuth": true,
                 "CompressPackets": false,
                 "WhitelistMode": "On",
@@ -1521,6 +1545,8 @@ mod tests {
         assert_eq!(file.login_flood_protection, Some(true));
         assert_eq!(file.temporary_ip_block_list, Some(true));
         assert_eq!(file.client_bandwidth_bytes_per_sec, Some(524288));
+        assert_eq!(file.warn_clients_after_afk_seconds, Some(60));
+        assert_eq!(file.kick_clients_after_afk_seconds, Some(900));
         assert_eq!(file.compress_packets, Some(false));
         assert_eq!(file.max_chunk_radius, Some(6));
         assert_eq!(file.allow_pvp, Some(false));

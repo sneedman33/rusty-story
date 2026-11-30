@@ -59,6 +59,7 @@ reported once at startup and listed below.
 | `MaxClientsInQueue` | `max_clients_in_queue`; identified clients wait in a join queue and receive `Packet_QueuePacket` positions |
 | `ClientConnectionTimeout` | `client_connection_timeout_secs`; idle TCP connections are disconnected after this many seconds (`0` disables) |
 | `LoginFloodProtection`, `TemporaryIpBlockList` | `login_flood_protection`, `temporary_ip_block_list`; rapid login-token queries are rejected and repeat offenders can be temporarily blocked |
+| `WarnClientsAfterAfkSeconds`, `KickClientsAfterAfkSeconds` | `warn_clients_after_afk_seconds`, `kick_clients_after_afk_seconds`; one-time AFK warning and kick, counting only `PlayerReady` and movement-key changes as activity |
 | `Upnp`, `UpnpInfiniteLifetime` | `upnp`, `upnp_infinite_lifetime`; UPnP IGD TCP/UDP mapping with a 600 s lease (renewed every 540 s) or an infinite lease. NAT-PMP is not implemented. |
 
 ### Accepted but not implemented
@@ -69,7 +70,6 @@ startup warning; the comment explains the missing subsystem.
 | Vanilla key | Comment |
 | --- | --- |
 | `AdvertiseServer` | No master-server heartbeat/list registration. The query answer still works for direct queries. |
-| `WarnClientsAfterAfkSeconds`, `KickClientsAfterAfkSeconds` | No AFK tracker or kick timer. |
 | `EntityDebugMode` | No debug entity metadata stream. |
 | `TickTime` | Simulation ticks are fixed by the Rust loops (10–60 Hz depending on subsystem). |
 | `SpawnCapPlayerScaling` | The vanilla default (0.5) is used by the spawner; `mob_cap` remains a hard safety bound. |
@@ -1011,7 +1011,7 @@ startup warning; the comment explains the missing subsystem.
   `Packet_Client{Id=35}`/`Server{Id=79}` TCP fallback and UDP channel
   advertisement in `NetworkChannels`. Entity animations remain on the TCP
   `EntityAnims` channel because that is what the 1.22.7 client registers.
-- **Admission queue/per-client bandwidth budget** — implemented: `MaxClientsInQueue` queues identified clients with `Packet_QueuePacket` positions, `ClientConnectionTimeout` enforces idle TCP timeouts, and `client_bandwidth_bytes_per_sec` applies a per-client outbound token bucket (default unlimited). AFK warning/kick timers remain unimplemented.
+- **Admission queue/per-client bandwidth budget** — implemented: `MaxClientsInQueue` queues identified clients with `Packet_QueuePacket` positions, `ClientConnectionTimeout` enforces idle TCP timeouts, `client_bandwidth_bytes_per_sec` applies a per-client outbound token bucket (default unlimited), and `WarnClientsAfterAfkSeconds`/`KickClientsAfterAfkSeconds` provide the vanilla AFK warning and kick timers.
 - **Zone actors, cross-zone handoff, multi-node placement** — single process.
 - **1k-player/256-visible production validation** — not yet demonstrated at
   production load.
