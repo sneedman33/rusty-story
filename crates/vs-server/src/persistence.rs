@@ -286,6 +286,17 @@ pub struct SavedMobBehavior {
     /// `personality`, used by the client's trader voice/animation manager.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personality: Option<String>,
+    /// Server-generated `EntityDressedHumanoid` outfit. `outfit_generated`
+    /// distinguishes a deliberately empty outfit from a save written before
+    /// outfit synchronisation existed.
+    #[serde(default)]
+    pub outfit_generated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outfit_slots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outfit_codes: Vec<String>,
+    #[serde(default)]
+    pub outfit_version: i32,
     /// `tradingPlayerUID` while a player has the trade window open. Vanilla
     /// removes it when the entity loads, so it is never written to disk.
     #[serde(default, skip_serializing)]
@@ -856,6 +867,25 @@ fn saved_trader_inventory(tree: &treeattr::Tree) -> Option<SavedTraderInventory>
     Some(out)
 }
 
+fn string_array_path(tree: &treeattr::Tree, path: &str) -> Option<Vec<String>> {
+    let mut current = tree;
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let (_, value) = current.iter().find(|(key, _)| key == part)?;
+        if parts.peek().is_none() {
+            return match value {
+                treeattr::Attr::StringArray(values) => Some(values.clone()),
+                _ => None,
+            };
+        }
+        let treeattr::Attr::Tree(next) = value else {
+            return None;
+        };
+        current = next;
+    }
+    None
+}
+
 pub(crate) fn saved_behavior_from_official(entity: &ImportedEntity) -> SavedMobBehavior {
     let Some(data) = entity.attributes.as_deref() else {
         return SavedMobBehavior::default();
@@ -969,8 +999,14 @@ pub(crate) fn saved_behavior_from_official(entity: &ImportedEntity) -> SavedMobB
         trader_last_refresh_days: treeattr::get_float_path(&tree, "lastRefreshTotalDays")
             .unwrap_or(0.0) as f64,
         personality: treeattr::get_string_path(&tree, "personality"),
+        outfit_codes: string_array_path(&tree, "outfitcodes").unwrap_or_default(),
+        outfit_slots: string_array_path(&tree, "outfitslots").unwrap_or_default(),
+        outfit_version: treeattr::get_float_path(&tree, "outfitversion").unwrap_or(0.0) as i32,
+        outfit_generated: string_array_path(&tree, "outfitcodes").is_some()
+            && string_array_path(&tree, "outfitslots").is_some(),
         // Vanilla removes `tradingPlayerUID` in `OnEntityLoaded`.
         trading_player_uid: None,
+        ..SavedMobBehavior::default()
     }
 }
 

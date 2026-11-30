@@ -1244,6 +1244,15 @@ impl MobManager {
                 }
             }
         }
+        if crate::outfits::is_dressed_humanoid(def) {
+            let mut rng = self.rng.lock().expect("mob rng lock");
+            if let Some(outfit) = crate::outfits::generate(def, || next_f64(&mut rng)) {
+                behavior.outfit_generated = true;
+                behavior.outfit_slots = outfit.slots;
+                behavior.outfit_codes = outfit.codes;
+                behavior.outfit_version = outfit.version;
+            }
+        }
         let multiply_config = def
             .behavior("multiply")
             .or_else(|| def.behavior("multiplybase"));
@@ -1613,6 +1622,12 @@ impl MobManager {
             if behavior.trader_inventory.is_some() && behavior.trader_last_refresh_days <= 0.0 {
                 behavior.trader_last_refresh_days = defaults.trader_last_refresh_days;
             }
+            if crate::outfits::is_dressed_humanoid(&def) && !behavior.outfit_generated {
+                behavior.outfit_generated = true;
+                behavior.outfit_slots = defaults.outfit_slots.clone();
+                behavior.outfit_codes = defaults.outfit_codes.clone();
+                behavior.outfit_version = defaults.outfit_version;
+            }
             if behavior.spawn_total_hours <= 0.0 {
                 behavior.spawn_total_hours = self.total_hours() - entry.age_seconds / 3600.0;
             }
@@ -1786,6 +1801,13 @@ impl MobManager {
         };
         let motion = (0.0, 0.0, 0.0);
         let mut behavior = prepared.unwrap_or_else(|| self.initial_behavior(&def));
+        if crate::outfits::is_dressed_humanoid(&def) && !behavior.outfit_generated {
+            let defaults = self.initial_behavior(&def);
+            behavior.outfit_generated = true;
+            behavior.outfit_slots = defaults.outfit_slots;
+            behavior.outfit_codes = defaults.outfit_codes;
+            behavior.outfit_version = defaults.outfit_version;
+        }
         if behavior.spawn_total_hours <= 0.0 {
             behavior.spawn_total_hours = self.total_hours();
         }
@@ -8361,6 +8383,22 @@ fn build_mob_data(
             ]),
         ));
     }
+    if crate::outfits::is_dressed_humanoid(def) {
+        // Always send both arrays. A missing/null `outfitcodes` makes the
+        // official client crash in HumanoidOutfits.Outfit2Shapes.
+        tree.push((
+            "outfitcodes".to_string(),
+            Attr::StringArray(behavior.outfit_codes.clone()),
+        ));
+        tree.push((
+            "outfitslots".to_string(),
+            Attr::StringArray(behavior.outfit_slots.clone()),
+        ));
+        tree.push((
+            "outfitversion".to_string(),
+            Attr::Int(behavior.outfit_version),
+        ));
+    }
     if let Some(inventory) = &behavior.trader_inventory {
         tree.push((
             "traderInventory".to_string(),
@@ -10363,6 +10401,65 @@ mod tests {
             tree.iter().any(|(key, _)| key == "traderInventory"),
             "entity blob carries traderInventory"
         );
+        let outfit_codes = tree.iter().find_map(|(key, value)| match (key.as_str(), value) {
+            ("outfitcodes", crate::treeattr::Attr::StringArray(values)) => Some(values),
+            _ => None,
+        });
+        let outfit_slots = tree.iter().find_map(|(key, value)| match (key.as_str(), value) {
+            ("outfitslots", crate::treeattr::Attr::StringArray(values)) => Some(values),
+            _ => None,
+        });
+        let codes = outfit_codes.expect("outfitcodes watched attribute");
+        let slots = outfit_slots.expect("outfitslots watched attribute");
+        assert!(!codes.is_empty(), "trader outfit must not be empty");
+        assert_eq!(codes.len(), slots.len());
+        assert!(tree.iter().any(|(key, value)| matches!(
+            (key.as_str(), value),
+            ("outfitversion", crate::treeattr::Attr::Int(1))
+        )));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn villager_spawn_has_outfit_attributes() {
+        let (manager, dir) = test_manager("villager-outfit");
+        let spawn = manager
+            .spawn(
+                "villager-nadiya-female-baker-beata",
+                Position {
+                    x: 0.5,
+                    y: 101.0,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+            )
+            .expect("spawn villager");
+        let data = manager
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&spawn.entity_id)
+            .expect("villager")
+            .data();
+        let (tree, _) = crate::treeattr::decode(&data[8..]).expect("entity tree");
+        let codes = tree
+            .iter()
+            .find_map(|(key, value)| match (key.as_str(), value) {
+                ("outfitcodes", crate::treeattr::Attr::StringArray(values)) => Some(values),
+                _ => None,
+            })
+            .expect("outfitcodes watched attribute");
+        let slots = tree
+            .iter()
+            .find_map(|(key, value)| match (key.as_str(), value) {
+                ("outfitslots", crate::treeattr::Attr::StringArray(values)) => Some(values),
+                _ => None,
+            })
+            .expect("outfitslots watched attribute");
+        assert!(!codes.is_empty());
+        assert_eq!(codes.len(), slots.len());
+        assert!(slots.iter().any(|slot| slot == "upperbody"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -28,6 +28,7 @@ mod mob_activities;
 mod mobs;
 mod official;
 mod outbound;
+mod outfits;
 mod packets;
 mod persistence;
 mod positions;

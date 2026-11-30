@@ -117,6 +117,10 @@ pub fn trade_properties(def: &MobDefinition) -> Option<Arc<TradeProperties>> {
         .map(Arc::new)
 }
 
+pub(crate) fn read_survival_config(relative: &str) -> Option<String> {
+    read_trade_file(relative)
+}
+
 fn read_trade_file(relative: &str) -> Option<String> {
     let relative = relative
         .strip_prefix("game:")
