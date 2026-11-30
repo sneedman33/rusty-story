@@ -36,14 +36,14 @@ as the lower-case keys above. Mapped vanilla keys include `ServerName`,
 `ServerDescription`, `ServerUrl`, `WelcomeMessage`, `Ip`, `Port`,
 `MaxClients`, `Password`, `VerifyPlayerAuth`, `CompressPackets`,
 `WhitelistMode`, `MaxChunkRadius`, `AllowPvP`, `PassTimeWhenEmpty`,
-`ChatRateLimitMs`, `StartupCommands`, `DefaultRoleCode`,
-`PlayerHealthPoints`, `MapSizeX/Y/Z`, and the nested `WorldConfig` fields
+`ChatRateLimitMs`, `StartupCommands`, `DefaultRoleCode`, `Upnp`,
+`UpnpInfiniteLifetime`, `PlayerHealthPoints`, `MapSizeX/Y/Z`, and the nested `WorldConfig` fields
 `SaveFileLocation`, `Seed`, `GameMode`, `MapSizeY`, and supported
 `WorldConfiguration` values (including `classExclusiveRecipes`).
 
 All other vanilla keys are accepted so an existing file parses. They are
 reported once at startup and every one is explained in
-[missing-features.md](missing-features.md). Examples include `Upnp`,
+[missing-features.md](missing-features.md). Examples include
 `AdvertiseServer`, `MaxClientsInQueue`, AFK timers, mod paths, block-tick
 settings, custom `Roles`, and resource-based shutdown guards.
 
@@ -65,6 +65,8 @@ settings, custom `Roles`, and resource-based shutdown guards.
 | `pass_time_when_empty` / `PassTimeWhenEmpty` | bool | `false` | Keep the calendar running with no ready players |
 | `chat_rate_limit_ms` / `ChatRateLimitMs` | integer | `1000` | Minimum interval between chat messages per client |
 | `startup_commands` / `StartupCommands` | string | empty | Newline-separated console commands run once after startup |
+| `upnp` / `Upnp` | bool | `false` | Request UPnP IGD port mappings for TCP and UDP on startup |
+| `upnp_infinite_lifetime` / `UpnpInfiniteLifetime` | bool | `false` | Use an infinite UPnP lease instead of 600 seconds |
 | `max_clients` / `MaxClients` | integer | `1024` | Maximum admitted connections |
 | `verify_player_auth` / `VerifyPlayerAuth` | bool | `false` | Validate MpToken with the auth server |
 | `ignore_bad_packets` | bool | `true` | Ignore malformed client packets |

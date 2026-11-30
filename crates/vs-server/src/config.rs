@@ -268,6 +268,14 @@ pub struct Config {
     #[arg(long, env = "VS_UDP_TIMEOUT", default_value_t = 600)]
     pub udp_timeout_secs: u64,
 
+    /// Try UPnP IGD port forwarding for TCP and UDP on startup.
+    #[arg(long, env = "VS_UPNP", default_value_t = false)]
+    pub upnp: bool,
+
+    /// Use an infinite UPnP lease instead of the vanilla 600-second lease.
+    #[arg(long, env = "VS_UPNP_INFINITE_LIFETIME", default_value_t = false)]
+    pub upnp_infinite_lifetime: bool,
+
     /// Spawn block drops as ground item entities instead of adding them
     /// directly to the breaker's inventory.
     #[arg(long, env = "VS_ITEM_DROPS", default_value_t = true)]
@@ -694,6 +702,11 @@ pub fn apply_file() -> Result<LoadedConfig> {
     }
     applied += usize::from(apply_value("VS_UDP", &file.udp));
     applied += usize::from(apply_value("VS_UDP_TIMEOUT", &file.udp_timeout_secs));
+    applied += usize::from(apply_value("VS_UPNP", &file.upnp));
+    applied += usize::from(apply_value(
+        "VS_UPNP_INFINITE_LIFETIME",
+        &file.upnp_infinite_lifetime,
+    ));
     applied += usize::from(apply_value("VS_ITEM_DROPS", &file.item_drops));
     applied += usize::from(apply_path("VS_ENTITY_AI_FILE", &file.entity_ai_file));
     applied += usize::from(apply_path(
@@ -1203,6 +1216,10 @@ struct FileConfig {
     udp: Option<bool>,
     #[serde(default)]
     udp_timeout_secs: Option<u64>,
+    #[serde(default, alias = "Upnp")]
+    upnp: Option<bool>,
+    #[serde(default, alias = "UpnpInfiniteLifetime")]
+    upnp_infinite_lifetime: Option<bool>,
     #[serde(default)]
     item_drops: Option<bool>,
     #[serde(default)]
@@ -1420,6 +1437,7 @@ mod tests {
                 "MapSizeY": 192,
                 "MapSizeZ": 512000,
                 "Upnp": true,
+                "UpnpInfiniteLifetime": true,
                 "WorldConfig": {
                     "SaveFileLocation": "saves/vanilla.vcdbs",
                     "Seed": "12345",
@@ -1449,7 +1467,10 @@ mod tests {
         assert_eq!(file.chat_rate_limit_ms, Some(500));
         assert_eq!(file.default_role_code.as_deref(), Some("crplayer"));
         assert_eq!(file.map_size_y, Some(192));
-        assert!(file.extra.contains_key("Upnp"));
+        assert_eq!(file.upnp, Some(true));
+        assert_eq!(file.upnp_infinite_lifetime, Some(true));
+        assert!(!file.extra.contains_key("Upnp"));
+        assert!(!file.extra.contains_key("UpnpInfiniteLifetime"));
         assert!(file.extra.contains_key("ConfigVersion"));
         let world = file.world_config.unwrap();
         assert_eq!(

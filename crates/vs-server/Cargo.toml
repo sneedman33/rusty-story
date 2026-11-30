@@ -12,6 +12,7 @@ ciborium.workspace = true
 json5 = "0.4"
 libc = "0.2"
 prost.workspace = true
+quick-xml = "0.41"
 reqwest.workspace = true
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde.workspace = true

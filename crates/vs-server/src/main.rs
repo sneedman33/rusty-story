@@ -47,6 +47,7 @@ mod treeattr {
     pub use vs_treeattr::*;
 }
 mod udp;
+mod upnp;
 mod vcdb;
 mod visibility;
 mod waypoints;
@@ -643,6 +644,7 @@ async fn run(mut config: Config) -> Result<()> {
         metrics,
         udp.clone(),
     ));
+    state.upnp.attach_state(&state);
     state.mobs.set_item_entities(Arc::clone(&state.entities));
     {
         // Vanilla AI climate (`GetClimateAt(..., ForSuppliedDate_TemperatureOnly)`)
@@ -1836,10 +1838,15 @@ async fn run(mut config: Config) -> Result<()> {
         }
     });
 
+    if state.config.upnp {
+        state.upnp.start();
+    }
+
     // Save on Ctrl-C / SIGTERM because RUN.sh execs this process directly.
     let ctrl_state = Arc::clone(&state);
     tokio::spawn(async move {
         wait_for_shutdown().await;
+        ctrl_state.upnp.shutdown().await;
         let save_ctrl_state = Arc::clone(&ctrl_state);
         if let Ok(Err(err)) =
             tokio::task::spawn_blocking(move || persistence::save_state(&save_ctrl_state)).await

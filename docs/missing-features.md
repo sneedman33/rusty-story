@@ -56,6 +56,7 @@ reported once at startup and listed below.
 | `WorldConfig.WorldConfiguration.allowMap` | `allow_map` |
 | `WorldConfig.WorldConfiguration.allowDeathwaypointing` | `allow_deathwaypointing` |
 | `WorldConfig.WorldConfiguration.propickNodeSearchRadius` | `propick_node_search_radius`; `0` disables node-search mode |
+| `Upnp`, `UpnpInfiniteLifetime` | `upnp`, `upnp_infinite_lifetime`; UPnP IGD TCP/UDP mapping with a 600 s lease (renewed every 540 s) or an infinite lease. NAT-PMP is not implemented. |
 
 ### Accepted but not implemented
 
@@ -64,7 +65,6 @@ startup warning; the comment explains the missing subsystem.
 
 | Vanilla key | Comment |
 | --- | --- |
-| `Upnp`, `UpnpInfiniteLifetime` | No UPnP/NAT-PMP implementation. Forward TCP and UDP manually. |
 | `AdvertiseServer` | No master-server heartbeat/list registration. The query answer still works for direct queries. |
 | `MaxClientsInQueue` | No admission queue; excess connections are rejected immediately. |
 | `WarnClientsAfterAfkSeconds`, `KickClientsAfterAfkSeconds` | No AFK tracker or kick timer. |
@@ -1039,7 +1039,7 @@ startup warning; the comment explains the missing subsystem.
   stage spawns `boat-sailed-<wood>`. The launch animation itself is not
   replayed. Classes with dedicated item/projectile payloads use their existing
   managers; agent entities use `/spawnmob`.
-- **UPnP/LAN discovery/mod database/macros** — command stubs only.
+- **LAN discovery/mod database/macros** — command stubs only. UPnP IGD port mapping is implemented (`/upnp`); NAT-PMP is not.
 - **`/chunk forceload`, `/wgen`** — stubs only.
 - **`/weather`** — reports the active region pattern, transition blend, wind,
   event and precipitation; supports `setprecip`, `setprecipa`, `cloudypos`,
@@ -1052,7 +1052,7 @@ These commands are registered so `/help` is honest about the surface, but the
 underlying system does not exist. Each has a `missing feature:` comment near its
 handler in `crates/vs-server/src/commands.rs`.
 
-- `/allowlan`, `/upnp` — no LAN discovery or port mapping.
+- `/allowlan` — no LAN discovery. `/upnp` is implemented, not a stub.
 - `/moddb`, `/macro` — no mod installation or command macros.
 - `/npc`, `/npcs` — use `/spawnmob` instead.
 - `/land` — implemented (`new/start/end/add/save/cancel/list/info/load/free/grant/revoke/grantgroup/revokegroup/protection/allowuse/allowtraverse/grow/shrink`).

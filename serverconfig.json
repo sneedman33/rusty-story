@@ -12,7 +12,8 @@
     "Survival: survival_enabled turns hunger, body temperature, wetness and temporal stability on. hunger_rate and health_regen_speed are multipliers; body_temp_resistance is the ambient temperature (C) at which an unclothed player starts cooling. temporal_storms accepts off, veryrare, rare, sometimes, often or veryoften. Character classes and traits load from character_classes_file.",
     "Land claims: land_claims enables the /land system and claim protection (vanilla worldconfig key allowLandClaiming). land_claim_allowance is the maximum volume in m3 per player, land_claim_max_areas is the separate-claim limit and land_claim_min_size is the minimum cuboid edge. Simulation: allow_fire_spread and allow_falling_blocks gate fire/gravity, while block_tick_chunk_range and random_block_ticks_per_chunk control random block ticks.",
     "Vanilla serverconfig.json keys are accepted too (ServerName, Ip, Port, MaxClients, CompressPackets, WhitelistMode, MaxChunkRadius, AllowPvP, PassTimeWhenEmpty, ChatRateLimitMs, StartupCommands, DefaultRoleCode, PlayerHealthPoints, MapSizeX/Y/Z, WorldConfig.SaveFileLocation/Seed/GameMode/WorldConfiguration). See docs/missing-features.md for every accepted-but-unimplemented key.",
-    "PassTimeWhenEmpty is true in this sample to keep the calendar running when the server is empty; the vanilla default is false."
+    "PassTimeWhenEmpty is true in this sample to keep the calendar running when the server is empty; the vanilla default is false.",
+    "UPnP is off by default. Set Upnp/upnp true to request TCP and UDP port mappings from your router; UpnpInfiniteLifetime/upnp_infinite_lifetime selects an infinite lease instead of the vanilla 600-second lease. /upnp on|off toggles it at runtime."
   ],
 
   "log": "vs_server=info,info",
@@ -52,6 +53,8 @@
   "seed": 1921699228,
   "udp": true,
   "udp_timeout_secs": 600,
+  "upnp": false,
+  "upnp_infinite_lifetime": false,
   "item_drops": true,
 
   "assets_frame": "data/serverassets.frame",

@@ -3,7 +3,7 @@
 //! The command surface intentionally mirrors the vanilla server where the Rust
 //! implementation has the underlying system (players, inventory, world time,
 //! blocks, roles, bans, whitelist). Commands for systems that do not exist yet
-//! (land claims, mob AI, mod database, macros, UPnP) are still registered so
+//! (land claims, mob AI, mod database, macros) are still registered so
 //! `/help` is complete, and return a clear explanation instead of an unknown
 //! command.
 
@@ -638,8 +638,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "upnp",
         aliases: &[],
-        usage: "/upnp",
-        description: "Not applicable",
+        usage: "/upnp [on|off]",
+        description: "Show or toggle UPnP port mapping",
         privilege: Some("controlserver"),
     },
     CommandSpec {
@@ -906,8 +906,7 @@ async fn dispatch(ctx: &mut Ctx<'_>, line: &str) -> CommandOutcome {
         "hardstop" => cmd_stop(ctx, rest, true),
         // missing feature: no LAN discovery/state. See docs/missing-features.md.
         "allowlan" => ctx.reply("This server binds directly and has no LAN-toggle state to change."),
-        // missing feature: no UPnP/NAT-PMP. Forward TCP and UDP manually.
-        "upnp" => ctx.reply("UPnP is not implemented; forward TCP and UDP manually."),
+        "upnp" => cmd_upnp(ctx, rest),
         // missing feature: no mod loader/mod database. See docs/missing-features.md.
         "moddb" => ctx.reply("moddb is not implemented: this server does not install mods."),
         // missing feature: no command macro system.
@@ -2675,6 +2674,25 @@ async fn cmd_tpwp(ctx: &mut Ctx<'_>, args: &[String]) {
         },
     );
     ctx.reply(format!("Ok teleported you to waypoint {}.", waypoint.title));
+}
+
+fn cmd_upnp(ctx: &mut Ctx<'_>, args: &[String]) {
+    let arg = args
+        .first()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match arg.as_str() {
+        "" | "status" => ctx.reply(ctx.state.upnp.status()),
+        "on" | "true" | "1" => {
+            ctx.state.upnp.start();
+            ctx.reply("Upnp mode now on");
+        }
+        "off" | "false" | "0" => {
+            ctx.state.upnp.stop();
+            ctx.reply("Upnp mode now off");
+        }
+        _ => ctx.error("Usage: /upnp [on|off]"),
+    }
 }
 
 fn cmd_sleep(ctx: &mut Ctx<'_>) {

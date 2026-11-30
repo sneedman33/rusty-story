@@ -133,6 +133,7 @@ caller.
 | `/chunk` | Current chunk and cache statistics |
 | `/worldconfig [list\|get <key>\|set <key> <value>]` | Read configuration; `timeScale` and `timePaused` are live-editable |
 | `/serverconfig [list\|get <key>]` | Read server configuration; startup settings require a restart |
+| `/upnp [on\|off]` | Show, create or delete UPnP TCP/UDP port mappings |
 
 ## Moderation and administration
 
@@ -167,7 +168,7 @@ underlying system does not exist in this server build. They return an
 explanation instead of silently failing:
 
 `/weather` precipitation visuals and weather events (the command reports the
-deterministic rain/storm state used by wetness), `/allowlan`, `/upnp`, `/moddb`, `/macro`,
+deterministic rain/storm state used by wetness), `/allowlan`, `/moddb`, `/macro`,
 `/npc`, `/npcs`, `/land`, `/group`, `/groupinvite`,
 `/wgen`, `/chunk forceload`, generic `/entity spawn`.
 

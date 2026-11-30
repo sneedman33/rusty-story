@@ -2497,6 +2497,8 @@ pub struct ServerState {
     pub rifts: Arc<crate::rifts::RiftSystem>,
     /// Vanilla auction house listings, debt and per-player staging slots.
     pub auctions: Arc<crate::auction::AuctionSystem>,
+    /// UPnP IGD port mapping (TCP + UDP).
+    pub upnp: Arc<crate::upnp::UpnpManager>,
     /// Prospecting pick readings, ore map layer and `oremap` channel state.
     pub prospecting: Arc<crate::prospecting::ProspectingWorkspace>,
     /// Vanilla calendar-time climate (seasons, day/night, weather rainfall).
@@ -2664,6 +2666,10 @@ impl ServerState {
                 crate::auction::AuctionConfig::from_world_config(official.world_config())
             })
             .unwrap_or_default();
+        let upnp = Arc::new(crate::upnp::UpnpManager::new(
+            config.port,
+            config.upnp_infinite_lifetime,
+        ));
         let auctions = Arc::new(crate::auction::AuctionSystem::new(
             official_for_auction
                 .as_deref()
@@ -2702,6 +2708,7 @@ impl ServerState {
             storms,
             rifts,
             auctions,
+            upnp,
             prospecting,
             climate,
             snow,
