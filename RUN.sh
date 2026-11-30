@@ -62,6 +62,30 @@ case "$MODE" in
   new|scratch|generate|worldgen) MODE=fresh ;;
 esac
 
+# Refuse to start a second server on the same TCP port. Running two servers
+# against the same world directory can move/overwrite the world and makes
+# class/chunk saves appear to vanish.
+EFFECTIVE_PORT="${PORT:-}"
+if [[ -z "$EFFECTIVE_PORT" && -f "$CONFIG" ]] && command -v python3 >/dev/null 2>&1; then
+  EFFECTIVE_PORT="$(
+    python3 -c 'import json,sys
+try:
+    data=json.load(open(sys.argv[1]))
+except Exception:
+    data={}
+port=data.get("Port", data.get("port", ""))
+print(port if isinstance(port, int) or (isinstance(port, str) and port.isdigit()) else "")' "$CONFIG" 2>/dev/null || true
+  )"
+fi
+if [[ -n "$EFFECTIVE_PORT" ]] && command -v ss >/dev/null 2>&1; then
+  if ss -H -ltn "sport = :$EFFECTIVE_PORT" 2>/dev/null | grep -q .; then
+    echo "A server is already listening on TCP port $EFFECTIVE_PORT." >&2
+    echo "Stop the existing server before starting another one; otherwise it can overwrite" >&2
+    echo "the same world directory and make saved classes/chunks appear to disappear." >&2
+    exit 1
+  fi
+fi
+
 if [[ "${VS_NO_BUILD:-0}" != 1 ]]; then
   # Cargo is fast when the binary is current; always building avoids running
   # an old binary after source changes.
