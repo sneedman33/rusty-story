@@ -3287,6 +3287,9 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
     let mut login_token: Option<String> = None;
     let mut player: Option<PlayerInfo> = None;
     let mut inventory = PlayerInventory::new();
+    // The survival client can send its character selection before
+    // ClientPlaying creates the player handle. Keep it until packet 29.
+    let mut pending_character_selection: Option<CharacterSelection> = None;
     let mut _admission_guard: Option<AdmissionGuard> = None;
     let idle_timeout = state.config.client_connection_timeout_secs;
 
@@ -4604,12 +4607,51 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 }
             }
             23 => {
-                // Custom network-channel packet. The only channel implemented
-                // so far is the survival character selection.
-                let Some(handle) = state.world.player(client_id) else {
+                // Custom network-channel packet.
+                let Some(custom) = client.custom_packet.as_ref() else {
                     continue;
                 };
-                let Some(custom) = client.custom_packet.as_ref() else {
+                if state.world.player(client_id).is_none()
+                    && custom.channel_id == Some(CHAR_SELECTION_CHANNEL)
+                    && (CHAR_SELECTION_PACKET..=2).contains(&custom.message_id.unwrap_or(-1))
+                {
+                    if let Some(selection) = custom
+                        .data
+                        .as_ref()
+                        .and_then(|data| decode_character_selection(data))
+                    {
+                        if selection.did_select {
+                            if let Some(player) = player.as_ref() {
+                                let mut selected_class = selection
+                                    .character_class
+                                    .clone()
+                                    .unwrap_or_else(|| state.classes.default_code().to_string());
+                                if state.classes.class(&selected_class).is_none() {
+                                    selected_class = state.classes.default_code().to_string();
+                                }
+                                state.world.set_character(
+                                    &player.uid,
+                                    SavedCharacter {
+                                        skin_parts: selection.skin_parts.clone(),
+                                        character_class: Some(selected_class),
+                                        voice_type: selection.voice_type.clone(),
+                                        voice_pitch: selection.voice_pitch.clone(),
+                                    },
+                                );
+                                debug!(
+                                    "client {client_id} selected a character before ClientPlaying; \
+                                     acknowledged and deferring gear until the player is created"
+                                );
+                                // Acknowledge immediately: the client may wait
+                                // for this state before sending ClientPlaying.
+                                send_character_selected_state(&tx, &state, true).await?;
+                                pending_character_selection = Some(selection);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let Some(handle) = state.world.player(client_id) else {
                     continue;
                 };
                 if custom.channel_id == Some(23) && custom.message_id == Some(2) {
@@ -6342,6 +6384,30 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 survival.base_max_health = state.config.player_health_points.max(1.0);
                 let saved_health = survival.health;
                 handle.set_survival_state(survival);
+                let pending_character = pending_character_selection.take();
+                let pending_class_selected = pending_character.is_some();
+                if let Some(selection) = pending_character {
+                    let mut selected_class = selection
+                        .character_class
+                        .clone()
+                        .unwrap_or_else(|| state.classes.default_code().to_string());
+                    if state.classes.class(&selected_class).is_none() {
+                        selected_class = state.classes.default_code().to_string();
+                    }
+                    state.world.set_character(
+                        &player.uid,
+                        SavedCharacter {
+                            skin_parts: selection.skin_parts,
+                            character_class: Some(selected_class),
+                            voice_type: selection.voice_type,
+                            voice_pitch: selection.voice_pitch,
+                        },
+                    );
+                    info!(
+                        "client {client_id} applied deferred character selection for {}",
+                        player.uid
+                    );
+                }
                 let stored_character = state.world.character(&player.uid);
                 let mut class_code = stored_character
                     .as_ref()
@@ -6362,7 +6428,15 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     // character dialog completes.
                     handle.set_skin(&[], Some(&class_code), None, None);
                 }
-                crate::survival::apply_character_class(&state, &handle, &class_code, false);
+                crate::survival::apply_character_class(
+                    &state,
+                    &handle,
+                    &class_code,
+                    pending_class_selected,
+                );
+                if pending_class_selected {
+                    send_character_selected_state(&tx, &state, true).await?;
+                }
                 if let Some(health) = saved_health.filter(|value| value.is_finite() && *value > 0.0)
                 {
                     // Restore the health captured on logout after the class and
@@ -6392,6 +6466,16 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 handle.subscribe_chunks(sent_chunks);
                 handle.mark_ready();
                 handle.mark_activity(state.started.elapsed().as_millis() as u64);
+                if pending_class_selected {
+                    // The client selected its class before ClientPlaying, so
+                    // the normal join inventory was built before the class
+                    // gear was applied. Send the updated slots now.
+                    persist_inventory(&state, &handle);
+                    for kind in ["hotbar", "character"] {
+                        sync_inventory_kinds(&tx, &state, &handle, &[kind]).await?;
+                    }
+                    sync_inventory_kinds(&tx, &state, &handle, &["craftinggrid"]).await?;
+                }
                 // Vanilla `SystemTemporalStability.Event_PlayerJoin` sends the
                 // current storm runtime data immediately after the channel is
                 // available.

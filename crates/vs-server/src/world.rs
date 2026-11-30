@@ -5328,6 +5328,29 @@ mod tests {
     }
 
     #[test]
+    fn characters_survive_new_world_save_and_load() {
+        let dir = temp_dir("character-save");
+        let world = World::load_new(&dir, false);
+        world.set_character(
+            "uid-character",
+            SavedCharacter {
+                skin_parts: vec![("hair".to_string(), "hair-1".to_string())],
+                character_class: Some("hunter".to_string()),
+                voice_type: Some("altoflute".to_string()),
+                voice_pitch: Some("low".to_string()),
+            },
+        );
+        world.save().unwrap();
+        drop(world);
+
+        let loaded = World::load_new(&dir, false);
+        let character = loaded.character("uid-character").expect("saved character");
+        assert_eq!(character.character_class.as_deref(), Some("hunter"));
+        assert_eq!(character.skin_parts.len(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn rift_weather_and_rifts_survive_save_load() {
         let dir = temp_dir("rifts");
         let world = World::load(&dir, false);
