@@ -53,6 +53,12 @@ pub fn path_for_world(world_dir: &Path) -> PathBuf {
     }
 }
 
+/// State store for `--new-world`: always the development store, even when a
+/// `.vcdbs` save exists in the directory. The save is left untouched.
+pub fn path_for_new_world(world_dir: &Path) -> PathBuf {
+    world_dir.join("vsstate.db")
+}
+
 fn connect_existing(path: &Path) -> Result<Connection> {
     let connection = Connection::open_with_flags(
         path,

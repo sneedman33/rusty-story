@@ -412,6 +412,11 @@ pub struct Config {
     #[arg(long, env = "VS_SAVE_FILE")]
     pub save_file: Option<PathBuf>,
 
+    /// Ignore every existing `.vcdbs` save and start a new native-worldgen
+    /// world. The seed comes from `--seed`/`VS_SEED` or the world config.
+    #[arg(long, env = "VS_NEW_WORLD", default_value_t = false)]
+    pub new_world: bool,
+
     /// Replay captured MapRegion/Chunks frames after ClientPlaying.
     ///
     /// This is a development snapshot mode: it lets a real client render the
@@ -811,6 +816,7 @@ pub fn apply_file() -> Result<LoadedConfig> {
     applied += usize::from(apply_value("VS_SPAWN_Z", &file.spawn_z));
     applied += usize::from(apply_value("VS_GAME_MODE", &file.game_mode));
     applied += usize::from(apply_path("VS_SAVE_FILE", &file.save_file));
+    applied += usize::from(apply_value("VS_NEW_WORLD", &file.new_world));
     applied += usize::from(apply_path("VS_WORLD_DIR", &file.world_dir));
     applied += usize::from(apply_value("VS_TIME_SCALE", &file.time_scale));
     applied += usize::from(apply_value("VS_SAVE_INTERVAL", &file.save_interval));
@@ -1336,6 +1342,8 @@ struct FileConfig {
     #[serde(default)]
     save_file: Option<PathBuf>,
     #[serde(default)]
+    new_world: Option<bool>,
+    #[serde(default)]
     replay_world: Option<bool>,
     #[serde(default)]
     spawn_x: Option<i32>,
@@ -1463,6 +1471,7 @@ mod tests {
                 "flat_world": true,
                 "chunk_radius": 6,
                 "save_file": "saves/world.vcdbs",
+                "new_world": true,
                 "pin_cores": false
             }"#,
         )
@@ -1475,6 +1484,7 @@ mod tests {
             file.save_file.as_deref(),
             Some(std::path::Path::new("saves/world.vcdbs"))
         );
+        assert_eq!(file.new_world, Some(true));
         assert_eq!(file.pin_cores, Some(false));
         assert_eq!(file.max_clients, None);
     }

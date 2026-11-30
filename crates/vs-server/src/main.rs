@@ -295,8 +295,29 @@ pub(crate) async fn save_vanilla_state(state: Arc<ServerState>) {
 }
 
 async fn run(mut config: Config) -> Result<()> {
-    let source_save = find_official_save(&config);
-    let official_path = prepare_vanilla_save(&config, source_save)?;
+    if config.new_world {
+        // `--new-world` always means native worldgen, with no save file loaded
+        // and no flat/replay placeholder terrain.
+        config.worldgen = true;
+        config.flat_world = false;
+        config.replay_world = false;
+    }
+    if config.flat_world || config.replay_world {
+        // Flat and replay modes ship their own terrain; never start native
+        // worldgen from a config that also enables it.
+        config.worldgen = false;
+    }
+    let source_save = if config.new_world {
+        None
+    } else {
+        find_official_save(&config)
+    };
+    let official_path = if config.new_world {
+        info!("starting a new world; existing .vcdbs saves are ignored");
+        None
+    } else {
+        prepare_vanilla_save(&config, source_save)?
+    };
     let mut fixtures = Fixtures::load(config.fixture_dir.as_deref())?;
 
     // Prefer the standalone asset frame; fall back to the capture.
@@ -383,7 +404,16 @@ async fn run(mut config: Config) -> Result<()> {
         config.flat_world, config.replay_world, config.spawn_x, config.spawn_y, config.spawn_z
     );
 
-    let world = Arc::new(World::load(&config.world_dir, config.compress_packets()));
+    let store_path = if config.new_world {
+        crate::server_store::path_for_new_world(&config.world_dir)
+    } else {
+        crate::server_store::path_for_world(&config.world_dir)
+    };
+    let world = Arc::new(if config.new_world {
+        World::load_new(&config.world_dir, config.compress_packets())
+    } else {
+        World::load(&config.world_dir, config.compress_packets())
+    });
     // Older builds wrote player rows into world.json before the vanilla save
     // succeeded. Remember whether the loaded legacy state still carries them
     // so the first save can write a compact world blob.
@@ -723,7 +753,8 @@ async fn run(mut config: Config) -> Result<()> {
     if let Some(save) = vanilla_save {
         *state.vanilla_save.write().expect("vanilla save lock") = Some(save);
     }
-    let saved_entities_path = crate::server_store::path_for_world(&config.world_dir);
+    let saved_entities_path = store_path.clone();
+    let legacy_entities_dir = (!config.new_world).then_some(config.world_dir.as_path());
     let saved_entities = if native_persistence {
         official
             .as_ref()
@@ -734,11 +765,11 @@ async fn run(mut config: Config) -> Result<()> {
                 if saved.is_some() {
                     Ok(saved)
                 } else {
-                    persistence::load_from_world_dir(&config.world_dir)
+                    persistence::load_from_store(&store_path, legacy_entities_dir)
                 }
             })
     } else {
-        persistence::load_from_world_dir(&config.world_dir)
+        persistence::load_from_store(&store_path, legacy_entities_dir)
     };
     match saved_entities {
         Ok(Some(saved)) => {

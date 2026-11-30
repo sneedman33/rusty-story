@@ -53,17 +53,35 @@ pub struct SnowAccum {
     path: PathBuf,
     /// Official `.vcdbs` (or non-JSON development store).
     store: PathBuf,
+    /// Import/remove the legacy `snow.bin`. False for `--new-world`.
+    legacy: bool,
 }
 
 impl SnowAccum {
     pub fn new(world_dir: &Path) -> Self {
+        Self::new_with_store(
+            world_dir,
+            crate::server_store::path_for_world(world_dir),
+            true,
+        )
+    }
+
+    /// `--new-world`: use `vsstate.db` and leave legacy `snow.bin` alone.
+    pub fn new_for_new_world(world_dir: &Path) -> Self {
+        Self::new_with_store(
+            world_dir,
+            crate::server_store::path_for_new_world(world_dir),
+            false,
+        )
+    }
+
+    fn new_with_store(world_dir: &Path, store: PathBuf, legacy: bool) -> Self {
         let path = world_dir.join("snow.bin");
-        let store = crate::server_store::path_for_world(world_dir);
         let chunks = crate::server_store::read(&store, crate::server_store::SNOW_KEY)
             .ok()
             .flatten()
             .and_then(|raw| decode_chunks(&raw).ok())
-            .or_else(|| load_chunks(&path).ok())
+            .or_else(|| legacy.then(|| load_chunks(&path).ok()).flatten())
             .unwrap_or_default();
         Self {
             chunks: Mutex::new(chunks),
@@ -71,6 +89,7 @@ impl SnowAccum {
             region_hour_cache: Mutex::new(HashMap::new()),
             path,
             store,
+            legacy,
         }
     }
 
@@ -370,7 +389,7 @@ impl SnowAccum {
             &self.store,
             &[(crate::server_store::SNOW_KEY, &raw)],
         )?;
-        if self.path.exists() {
+        if self.legacy && self.path.exists() {
             if let Err(err) = fs::remove_file(&self.path) {
                 tracing::warn!("could not remove migrated {}: {err}", self.path.display());
             }

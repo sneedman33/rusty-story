@@ -2179,6 +2179,8 @@ pub struct World {
     dir: PathBuf,
     /// Writable official save (or `vsstate.db` for non-official worlds).
     path: PathBuf,
+    /// `--new-world`: never migrate legacy JSON sidecars, even if present.
+    fresh: bool,
     compress: bool,
 }
 
@@ -2187,7 +2189,27 @@ impl World {
     /// captured official time. The writable `.vcdbs` is canonical; a legacy
     /// `world.json` is read once and migrated on the next save.
     pub fn load(dir: &Path, compress: bool) -> Self {
-        let path = crate::server_store::path_for_world(dir);
+        Self::load_inner(
+            dir,
+            crate::server_store::path_for_world(dir),
+            compress,
+            false,
+        )
+    }
+
+    /// Load a new world with `--new-world`: state uses `vsstate.db` and
+    /// legacy `world.json` is neither imported nor removed. Any `.vcdbs` in
+    /// the directory is left untouched.
+    pub fn load_new(dir: &Path, compress: bool) -> Self {
+        Self::load_inner(
+            dir,
+            crate::server_store::path_for_new_world(dir),
+            compress,
+            true,
+        )
+    }
+
+    fn load_inner(dir: &Path, path: PathBuf, compress: bool, fresh: bool) -> Self {
         let world = Self {
             players: RwLock::new(HashMap::new()),
             players_by_entity: RwLock::new(HashMap::new()),
@@ -2246,6 +2268,7 @@ impl World {
             save_lock: Mutex::new(()),
             dir: dir.to_path_buf(),
             path,
+            fresh,
             compress,
         };
         match world.read_save() {
@@ -2462,6 +2485,9 @@ impl World {
                 "could not read server state from {} ({err:#}); checking legacy world.json",
                 self.path.display()
             ),
+        }
+        if self.fresh {
+            return Ok(None);
         }
         let legacy = self.dir.join("world.json");
         let bytes = match fs::read(&legacy) {
@@ -4974,6 +5000,10 @@ impl World {
         crate::server_store::write(&self.path, &[(crate::server_store::WORLD_KEY, &bytes)])?;
         // Remove the old JSON mirror only after the save contains the same
         // state. A failed write leaves the legacy file in place for recovery.
+        // A fresh `--new-world` never owned those sidecars, so leave them.
+        if self.fresh {
+            return Ok(());
+        }
         let legacy = self.dir.join("world.json");
         if legacy.exists() {
             if let Err(err) = fs::remove_file(&legacy) {
@@ -5276,6 +5306,24 @@ mod tests {
         assert_eq!(loaded.block_at_or((10, 100, 20), 7), 0);
         assert_eq!(loaded.block_at_or((11, 100, 20), 7), 42);
         assert_eq!(loaded.block_at_or((12, 100, 20), 7), 7);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn new_world_uses_vsstate_and_leaves_existing_save_untouched() {
+        let dir = temp_dir("new-world-store");
+        let save = dir.join("world.vcdbs");
+        fs::write(&save, b"existing save bytes").unwrap();
+        let world = World::load_new(&dir, false);
+        assert_eq!(world.path(), dir.join("vsstate.db"));
+        world.set_block((10, 100, 20), 42);
+        world.save_if_dirty().unwrap();
+        assert_eq!(fs::read(&save).unwrap(), b"existing save bytes");
+        drop(world);
+
+        let loaded = World::load_new(&dir, false);
+        assert_eq!(loaded.block_at_or((10, 100, 20), 7), 42);
+        assert_eq!(fs::read(&save).unwrap(), b"existing save bytes");
         fs::remove_dir_all(dir).unwrap();
     }
 

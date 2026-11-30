@@ -523,7 +523,16 @@ pub struct SavedEntities {
 /// legacy `entities.json` once during migration.
 pub fn load_from_world_dir(dir: &std::path::Path) -> Result<Option<SavedEntities>> {
     let store = crate::server_store::path_for_world(dir);
-    match crate::server_store::read(&store, crate::server_store::ENTITIES_KEY) {
+    load_from_store(&store, Some(dir))
+}
+
+/// Load a snapshot from an explicit store. `legacy_dir` is `None` for
+/// `--new-world`, which must not import another world's `entities.json`.
+pub fn load_from_store(
+    store: &std::path::Path,
+    legacy_dir: Option<&std::path::Path>,
+) -> Result<Option<SavedEntities>> {
+    match crate::server_store::read(store, crate::server_store::ENTITIES_KEY) {
         Ok(Some(bytes)) => {
             let snapshot = crate::server_store::decode_state(&bytes)
                 .with_context(|| format!("parse entity state in {}", store.display()))?;
@@ -537,6 +546,9 @@ pub fn load_from_world_dir(dir: &std::path::Path) -> Result<Option<SavedEntities
             );
         }
     }
+    let Some(dir) = legacy_dir else {
+        return Ok(None);
+    };
     let legacy = dir.join("entities.json");
     if !legacy.is_file() {
         return Ok(None);
@@ -647,11 +659,12 @@ pub fn snapshot(state: &ServerState) -> SavedEntities {
 pub fn save_state(state: &ServerState) -> Result<()> {
     // Official saves carry entities in `vsEntityState` gamedata and snow in
     // native mapchunk rows; `VanillaSave` writes both atomically. Keep the
-    // development-store path for flat/replay worlds.
+    // development-store path for flat/replay/new worlds.
     if state.world.official().is_some() {
         return Ok(());
     }
-    snapshot(state).save_to_world_dir(&state.config.world_dir)?;
+    let legacy = (!state.config.new_world).then_some(state.config.world_dir.as_path());
+    snapshot(state).save_to_store(state.world.path(), legacy)?;
     state.snow.save()
 }
 
@@ -1123,8 +1136,17 @@ impl SavedEntities {
     /// removed only after the compressed blob is committed.
     pub fn save_to_world_dir(&self, dir: &Path) -> Result<()> {
         let store = crate::server_store::path_for_world(dir);
+        self.save_to_store(&store, Some(dir))
+    }
+
+    /// Write into an explicit store. `legacy_dir` is `None` for
+    /// `--new-world`, which must leave another world's `entities.json` alone.
+    pub fn save_to_store(&self, store: &Path, legacy_dir: Option<&Path>) -> Result<()> {
         let bytes = crate::server_store::encode_state(self)?;
-        crate::server_store::write(&store, &[(crate::server_store::ENTITIES_KEY, &bytes)])?;
+        crate::server_store::write(store, &[(crate::server_store::ENTITIES_KEY, &bytes)])?;
+        let Some(dir) = legacy_dir else {
+            return Ok(());
+        };
         let legacy = dir.join("entities.json");
         if legacy.exists() {
             if let Err(err) = std::fs::remove_file(&legacy) {

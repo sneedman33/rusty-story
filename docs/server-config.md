@@ -25,9 +25,11 @@ compatibility, reported once at startup, and documented in
 [missing-features.md](missing-features.md). `_readme` is ignored and can hold
 free-form notes.
 
-`RUN.sh` passes an explicit `--replay-world` or `--flat-world` for its
-`replay`/`flat` modes. Those flags win over `flat_world`/`replay_world` in the
-file so both modes keep working.
+`RUN.sh` passes explicit mode flags: `--replay-world` for `replay`,
+`--flat-world` for `flat`, and `--new-world --worldgen` for `fresh` or when
+`official` has no save to load. Those flags win over
+`flat_world`/`replay_world`/`new_world` in the file so every mode keeps
+working.
 
 ## Vanilla compatibility
 
@@ -135,6 +137,7 @@ sunlight in the original strict serial order (useful for fixture comparisons).
 | `landcover`, `oceanscale`, `upheavel_commonness`, `landform_scale`, `polar_equator_distance`, `global_temperature`, `geologic_activity` | number | 1.22.7 defaults | Worldgen map parameters |
 | `replay_world` | bool | `false` | Replay the captured world |
 | `save_file` | path | unset | Official `.vcdbs` save to load read-only |
+| `new_world` | bool | `false` | Ignore existing saves and generate a new native-worldgen world |
 | `spawn_x` | integer | `512000` | Spawn X |
 | `spawn_y` | integer | `116` | Spawn Y |
 | `spawn_z` | integer | `512000` | Spawn Z |
@@ -151,6 +154,11 @@ sunlight in the original strict serial order (useful for fixture comparisons).
 | `heartbeat_ticks` | integer | `150` | Ticks between idle position refreshes |
 | `pin_cores` | bool | `false` | Pin visibility workers to CPUs |
 | `stats_interval` | integer | `5` | Seconds between metrics lines; 0 disables |
+
+`new_world` forces native worldgen and ignores `save_file`, `world/world.vcdbs`
+and the automatic `Saves/`/working-directory lookup. Use it with `seed` to
+create a repeatable new world; block edits and player state still live in
+`world_dir`.
 
 If `save_file` is unset, the server looks for `world/world.vcdbs`, then the
 only `.vcdbs` in the world directory, `Saves/`, or the working directory.

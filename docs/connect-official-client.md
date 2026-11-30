@@ -29,7 +29,8 @@ unless you only want the flat-world bootstrap; the full frame is safer.
 ./RUN.sh flat                         # generated flat test world
 ./RUN.sh replay                       # captured replay world
 ./RUN.sh official /saves/MyWorld.vcdbs  # official save
-./RUN.sh                              # auto: your .vcdbs if present, else replay
+./RUN.sh fresh 12345                  # new generated official world
+./RUN.sh                              # official save if present, else new world
 ```
 
 The script builds if needed and writes `server.log`. For packet-level logs:

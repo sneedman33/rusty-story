@@ -2829,7 +2829,11 @@ impl ServerState {
         let mechanical = Arc::new(crate::mechanical::MechanicalManager::new());
         let weather = Arc::new(crate::weather::WeatherSystem::new(i64::from(config.seed)));
         let climate = crate::climate::WorldClimate::new(&config, world.official().as_deref());
-        let snow = Arc::new(crate::snow::SnowAccum::new(&config.world_dir));
+        let snow = Arc::new(if config.new_world {
+            crate::snow::SnowAccum::new_for_new_world(&config.world_dir)
+        } else {
+            crate::snow::SnowAccum::new(&config.world_dir)
+        });
         let storms = Arc::new(crate::storms::StormSystem::new(
             &config.temporal_storms,
             world

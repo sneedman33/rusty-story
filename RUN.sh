@@ -2,14 +2,23 @@
 # Launch the Rust Vintage Story 1.22.7 server.
 #
 # Usage:
-#   ./RUN.sh              # auto: your .vcdbs if present, otherwise the replay capture
-#   ./RUN.sh flat         # generated flat world
-#   ./RUN.sh flat 3       # generated flat world, radius 3
-#   ./RUN.sh official     # official .vcdbs save (auto-detect world/, Saves/, or cwd)
+#   ./RUN.sh                 # official world: existing save, else a new generated world
+#   ./RUN.sh official        # same as above
+#   ./RUN.sh official 12345  # new generated world with seed 12345
+#   ./RUN.sh fresh           # force a new generated world (alias: new, scratch)
+#   ./RUN.sh fresh 12345     # new generated world with seed 12345
 #   ./RUN.sh official /saves/MyWorld.vcdbs  # explicit official save
+#   ./RUN.sh flat            # generated flat test world
+#   ./RUN.sh flat 3          # generated flat world, radius 3
+#   ./RUN.sh replay          # replay the captured fixture world
+#
+# The seed can also be supplied with VS_SEED. It only applies when a new world
+# is generated; an existing .vcdbs keeps its own seed.
 #
 # Environment overrides:
-#   VS_BIND=0.0.0.0 VS_PORT=42420 VS_FLAT_RADIUS=2 VS_CHUNK_RADIUS=4 RUST_LOG=debug ./RUN.sh flat
+#   VS_BIND=0.0.0.0 VS_PORT=42420 VS_FLAT_RADIUS=2 VS_CHUNK_RADIUS=4 RUST_LOG=debug ./RUN.sh
+#   VS_WORLD_DIR=world-seed-12345 VS_SEED=12345 ./RUN.sh fresh
+#   VS_NEW_WORLD=true ./RUN.sh        # ignore any existing save
 
 set -euo pipefail
 
@@ -19,8 +28,9 @@ cd "$(dirname "$0")"
 # of 1024 is too small for a 1k-connection load test.
 ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
 
-MODE="${1:-auto}"
-FLAT_RADIUS="${2:-${VS_FLAT_RADIUS:-2}}"
+MODE="${1:-official}"
+POSITIONAL="${2:-}"
+FLAT_RADIUS="${VS_FLAT_RADIUS:-2}"
 BIND="${VS_BIND:-}"
 PORT="${VS_PORT:-}"
 FIXTURE_DIR="${VS_FIXTURE_DIR:-fixtures/1.22.7-playing}"
@@ -29,6 +39,19 @@ LOG="${VS_LOG:-server.log}"
 WORLD_DIR="${VS_WORLD_DIR:-world}"
 GAME_MODE="${VS_GAME_MODE:-survival}"
 CONFIG="${VS_CONFIG:-serverconfig.json}"
+SEED="${VS_SEED:-}"
+SAVE_FILE="${VS_SAVE_FILE:-}"
+NEW_WORLD="${VS_NEW_WORLD:-0}"
+
+case "${NEW_WORLD,,}" in
+  1|true|yes|on|y) NEW_WORLD=1 ;;
+  *) NEW_WORLD=0 ;;
+esac
+
+case "$MODE" in
+  auto) MODE=official ;;
+  new|scratch|generate|worldgen) MODE=fresh ;;
+esac
 
 if [[ "${VS_NO_BUILD:-0}" != 1 ]]; then
   # Cargo is fast when the binary is current; always building avoids running
@@ -80,27 +103,104 @@ if [[ -n "$PORT" ]]; then
   ARGS+=(--port "$PORT")
 fi
 
-# With no explicit mode, prefer the user's official save when exactly one is
-# present. This keeps `./RUN.sh` from silently replaying the capture after a
-# world has been copied next to the server.
-if [[ "$MODE" == "auto" ]]; then
-  CANDIDATES=()
-  if [[ -n "${VS_SAVE_FILE:-}" ]]; then
-    MODE=official
-  elif [[ -f world/world.vcdbs ]]; then
-    MODE=official
-    VS_SAVE_FILE="world/world.vcdbs"
-  else
-    while IFS= read -r -d '' file; do
-      CANDIDATES+=("$file")
-    done < <(find Saves . -maxdepth 1 -type f -name '*.vcdbs' -print0 2>/dev/null)
-    if [[ ${#CANDIDATES[@]} -eq 1 ]]; then
-      MODE=official
-      VS_SAVE_FILE="${CANDIDATES[0]}"
-    else
-      MODE=replay
+# Resolve the world source. Official mode uses an existing .vcdbs when it can
+# find one and otherwise generates a new world; `fresh` always generates one.
+case "$MODE" in
+  official)
+    if [[ -n "$POSITIONAL" ]]; then
+      if [[ "$POSITIONAL" =~ ^-?[0-9]+$ ]]; then
+        SEED="$POSITIONAL"
+        NEW_WORLD=1
+      elif [[ -e "$POSITIONAL" || "$POSITIONAL" == *.vcdbs ]]; then
+        SAVE_FILE="$POSITIONAL"
+      else
+        echo "Expected a .vcdbs save or a numeric seed, got: $POSITIONAL" >&2
+        exit 2
+      fi
     fi
+    if [[ "$NEW_WORLD" == 1 ]]; then
+      SAVE_FILE=""
+    elif [[ -n "$SAVE_FILE" ]]; then
+      :
+    elif [[ -f "$WORLD_DIR/world.vcdbs" ]]; then
+      SAVE_FILE="$WORLD_DIR/world.vcdbs"
+    else
+      CANDIDATES=()
+      while IFS= read -r -d '' file; do
+        CANDIDATES+=("$file")
+      done < <(find Saves . -maxdepth 1 -type f -name '*.vcdbs' -print0 2>/dev/null)
+      if [[ ${#CANDIDATES[@]} -eq 1 ]]; then
+        SAVE_FILE="${CANDIDATES[0]}"
+      fi
+    fi
+    if [[ -z "$SAVE_FILE" && "$NEW_WORLD" != 1 ]]; then
+      NEW_WORLD=1
+    fi
+    ;;
+  fresh)
+    if [[ -n "$POSITIONAL" ]]; then
+      if [[ ! "$POSITIONAL" =~ ^-?[0-9]+$ ]]; then
+        echo "Expected a numeric seed for fresh mode, got: $POSITIONAL" >&2
+        exit 2
+      fi
+      SEED="$POSITIONAL"
+    fi
+    if [[ -n "$SAVE_FILE" ]]; then
+      echo "fresh mode ignores VS_SAVE_FILE=$SAVE_FILE" >&2
+      SAVE_FILE=""
+    fi
+    NEW_WORLD=1
+    ;;
+  flat)
+    if [[ -n "$POSITIONAL" ]]; then
+      FLAT_RADIUS="$POSITIONAL"
+    fi
+    # A flat test world must not hand chunk generation to native worldgen.
+    NEW_WORLD=0
+    export VS_WORLDGEN=false
+    ;;
+  replay)
+    # The capture already contains terrain; do not start native worldgen.
+    NEW_WORLD=0
+    export VS_WORLDGEN=false
+    ;;
+  *)
+    echo "Usage: $0 [official|fresh|flat|replay] [seed|save-file|radius]" >&2
+    exit 2
+    ;;
+esac
+
+if [[ "$NEW_WORLD" == 1 ]]; then
+  # Native worldgen reads the extracted 1.22.7 asset tree. Resolve the same
+  # precedence the server uses: environment, server config, then default.
+  WORLDGEN_ASSETS="${VS_WORLDGEN_ASSETS:-}"
+  if [[ -z "$WORLDGEN_ASSETS" && -f "$CONFIG" ]] && command -v python3 >/dev/null 2>&1; then
+    WORLDGEN_ASSETS="$(
+      python3 -c 'import json,sys
+try:
+    data = json.load(open(sys.argv[1]))
+except Exception:
+    data = {}
+value = data.get("worldgen_assets")
+print(value if isinstance(value, str) and value else "")' "$CONFIG" 2>/dev/null || true
+    )"
   fi
+  WORLDGEN_ASSETS="${WORLDGEN_ASSETS:-extracted/assets}"
+  if [[ ! -d "$WORLDGEN_ASSETS" ]]; then
+    echo "Cannot generate a new world: native worldgen assets are missing." >&2
+    echo "  expected: $WORLDGEN_ASSETS" >&2
+    echo "Unpack the Vintage Story 1.22.7 server assets there, set worldgen_assets" >&2
+    echo "in $CONFIG, or use VS_WORLDGEN_ASSETS=/path/to/assets." >&2
+    echo "Other modes: ./RUN.sh flat, ./RUN.sh replay, or ./RUN.sh official <save.vcdbs>" >&2
+    exit 1
+  fi
+  ARGS+=(--new-world --worldgen)
+  if [[ -n "$SEED" ]]; then
+    ARGS+=(--seed "$SEED")
+  fi
+elif [[ -n "$SEED" && "$MODE" == official ]]; then
+  echo "Ignoring VS_SEED=$SEED because an existing save is being loaded." >&2
+  echo "Use ./RUN.sh fresh $SEED (or VS_WORLD_DIR=... ./RUN.sh fresh $SEED) for a new world." >&2
 fi
 
 case "$MODE" in
@@ -110,15 +210,10 @@ case "$MODE" in
   flat)
     ARGS+=(--flat-world --flat-radius "$FLAT_RADIUS")
     ;;
-  official)
-    SAVE_FILE="${2:-${VS_SAVE_FILE:-}}"
-    if [[ -n "$SAVE_FILE" ]]; then
+  official|fresh)
+    if [[ "$NEW_WORLD" != 1 ]]; then
       ARGS+=(--save-file "$SAVE_FILE")
     fi
-    ;;
-  *)
-    echo "Usage: $0 [auto|replay|flat|official] [flat-radius|save-file]" >&2
-    exit 2
     ;;
 esac
 
@@ -130,8 +225,20 @@ if [[ -n "${RUST_LOG:-}" ]]; then
   export RUST_LOG
 fi
 
+MODE_LABEL="$MODE"
+if [[ "$NEW_WORLD" == 1 && "$MODE" == official ]]; then
+  MODE_LABEL="official (new world)"
+fi
+
 echo "Starting Vintage Story server"
-echo "  mode:        $MODE${VS_SAVE_FILE:+ ($VS_SAVE_FILE)}"
+if [[ "$NEW_WORLD" == 1 ]]; then
+  echo "  mode:        $MODE_LABEL"
+  echo "  seed:        ${SEED:-<serverconfig>}"
+elif [[ -n "$SAVE_FILE" ]]; then
+  echo "  mode:        $MODE ($SAVE_FILE)"
+else
+  echo "  mode:        $MODE"
+fi
 echo "  listening:   ${BIND:-<serverconfig>}:${PORT:-<serverconfig>}"
 echo "  fixture:     $FIXTURE_DIR"
 echo "  config:      $CONFIG"

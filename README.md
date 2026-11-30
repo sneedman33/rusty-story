@@ -59,13 +59,21 @@ Read [docs/protocol/README.md](docs/protocol/README.md), then:
 # One-time local asset extraction. The generated frame is not committed.
 make assets
 
-./RUN.sh          # auto: your .vcdbs if present, else the replay capture
-./RUN.sh flat     # generated flat world, radius 2
-./RUN.sh flat 3   # generated flat world, radius 3
+./RUN.sh                  # official: your .vcdbs if present, else a new generated world
+./RUN.sh fresh 12345      # new generated world with seed 12345
+./RUN.sh flat             # generated flat world, radius 2
+./RUN.sh flat 3           # generated flat world, radius 3
 ./RUN.sh official /saves/MyWorld.vcdbs   # official save
 ./LOADTEST.sh attach   # put 300 synthetic players on the running server
 ./BENCHMARK.sh --clients 200 --duration 120  # Rust vs vanilla CSV summary
 ```
+
+`./RUN.sh` uses an existing official save when it finds one and otherwise
+generates a new world from the seed in `serverconfig.json`. Pass a numeric seed
+directly (`./RUN.sh fresh 12345`, `./RUN.sh official 12345` or `VS_SEED=12345`)
+to choose one. Generated chunks are deterministic from the seed, while block
+edits, players and world state persist in the world directory. Use
+`VS_WORLD_DIR=world-seed-12345` to keep multiple generated worlds separate.
 
 To load a real official save, put `world.vcdbs` in `world/` (or make it the
 only `.vcdbs` in `Saves/` or the working directory) or set `"save_file"` in
