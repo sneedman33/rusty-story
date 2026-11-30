@@ -64,6 +64,67 @@ impl From<&SavedStack> for proto::ItemStack {
     }
 }
 
+/// One resolved entry of a trader's buy/sell slots (`ResolvedTradeItem`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedTradeItem {
+    /// A single trade batch (`TradeItem.Stack`).
+    pub stack: SavedStack,
+    /// Comma-separated attribute keys ignored while the trader buys this item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attributes_to_ignore: Option<String>,
+    pub price: i32,
+    pub stock: i32,
+    #[serde(default = "default_restock_hours")]
+    pub restock_hour_delay: f32,
+    #[serde(default = "default_restock_quantity")]
+    pub restock_quantity: f32,
+    #[serde(default = "default_supply_change")]
+    pub supply_demand_price_change_per_day: f32,
+    #[serde(default = "default_supply_change")]
+    pub supply_demand_price_change_per_purchase: f32,
+}
+
+fn default_restock_hours() -> f32 {
+    24.0
+}
+
+fn default_restock_quantity() -> f32 {
+    1.0
+}
+
+fn default_supply_change() -> f32 {
+    0.1
+}
+
+/// Persistent `InventoryTrader` state. Slots use the vanilla layout:
+/// 0..15 selling, 16..19 buying cart, 20..35 buying, 36..39 selling cart,
+/// 40 money.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SavedTraderInventory {
+    #[serde(default)]
+    pub slots: Vec<Option<SavedStack>>,
+    #[serde(default)]
+    pub trade_items: Vec<Option<SavedTradeItem>>,
+}
+
+impl SavedTraderInventory {
+    pub const SLOTS: usize = 41;
+
+    pub fn new_empty() -> Self {
+        Self {
+            slots: vec![None; Self::SLOTS],
+            trade_items: vec![None; Self::SLOTS],
+        }
+    }
+
+    pub fn normalize(&mut self) {
+        self.slots.resize(Self::SLOTS, None);
+        self.slots.truncate(Self::SLOTS);
+        self.trade_items.resize(Self::SLOTS, None);
+        self.trade_items.truncate(Self::SLOTS);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedMob {
     pub code: String,
@@ -216,6 +277,19 @@ pub struct SavedMobBehavior {
     pub revive_total_hours: f64,
     #[serde(default, skip_serializing_if = "is_false")]
     pub does_eat: bool,
+    /// `EntityTradingHumanoid.Inventory` (`traderInventory` watched tree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trader_inventory: Option<SavedTraderInventory>,
+    /// `lastRefreshTotalDays`; buy/sell lists restock every seven game days.
+    #[serde(default)]
+    pub trader_last_refresh_days: f64,
+    /// `personality`, used by the client's trader voice/animation manager.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personality: Option<String>,
+    /// `tradingPlayerUID` while a player has the trade window open. Vanilla
+    /// removes it when the entity loads, so it is never written to disk.
+    #[serde(default, skip_serializing)]
+    pub trading_player_uid: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -435,6 +509,10 @@ pub struct SavedEntities {
     /// Player groups and group chat history.
     #[serde(default)]
     pub groups: crate::groups::SavedGroups,
+    /// Auction listings and debt for flat/replay worlds that have no official
+    /// `auctionsData` StoreData entry.
+    #[serde(default)]
+    pub auctions: Option<crate::auction::AuctionData>,
     /// One-time migration marker: opaque official-save entities have been
     /// merged into this snapshot.
     #[serde(default)]
@@ -559,6 +637,7 @@ pub fn snapshot(state: &ServerState) -> SavedEntities {
             state.weather.snapshot_regions()
         },
         groups: state.groups.snapshot(),
+        auctions: Some(state.auctions.data_clone()),
         // Importing opaque entities happens at startup, before autosave.
         raw_entities_imported: true,
     }
@@ -708,6 +787,62 @@ fn saved_wearables(tree: &treeattr::Tree) -> Vec<Option<SavedStack>> {
     out
 }
 
+fn saved_trade_item(tree: &treeattr::Tree) -> Option<SavedTradeItem> {
+    let stack = tree
+        .iter()
+        .find(|(key, _)| key == "stack")
+        .and_then(|(_, value)| saved_stack_from_attr(value))?;
+    let float = |key: &str, default: f32| {
+        treeattr::get_float_path(tree, key).unwrap_or(default)
+    };
+    Some(SavedTradeItem {
+        stack,
+        attributes_to_ignore: treeattr::get_string_path(tree, "attributesToIgnore"),
+        price: treeattr::get_float_path(tree, "price").unwrap_or(0.0) as i32,
+        stock: treeattr::get_float_path(tree, "stock").unwrap_or(0.0) as i32,
+        restock_hour_delay: float("restockHourDelay", 24.0),
+        restock_quantity: float("restockQuantity", 1.0),
+        supply_demand_price_change_per_day: float("supplyDemandPriceChangePerDay", 0.1),
+        supply_demand_price_change_per_purchase: float(
+            "supplyDemandPriceChangePerPurchase",
+            0.1,
+        ),
+    })
+}
+
+fn saved_trader_inventory(tree: &treeattr::Tree) -> Option<SavedTraderInventory> {
+    let (_, inventory) = tree.iter().find(|(key, _)| key == "traderInventory")?;
+    let treeattr::Attr::Tree(inventory) = inventory else {
+        return None;
+    };
+    let mut out = SavedTraderInventory::new_empty();
+    if let Some((_, treeattr::Attr::Tree(slots))) =
+        inventory.iter().find(|(key, _)| key == "slots")
+    {
+        for (key, value) in slots {
+            if let Ok(index) = key.parse::<usize>() {
+                if index < out.slots.len() {
+                    out.slots[index] = saved_stack_from_attr(value);
+                }
+            }
+        }
+    }
+    if let Some((_, treeattr::Attr::Tree(trade_items))) =
+        inventory.iter().find(|(key, _)| key == "tradeItems")
+    {
+        for (key, value) in trade_items {
+            if let Ok(index) = key.parse::<usize>() {
+                if index < out.trade_items.len() {
+                    if let treeattr::Attr::Tree(trade_item) = value {
+                        out.trade_items[index] = saved_trade_item(trade_item);
+                    }
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 pub(crate) fn saved_behavior_from_official(entity: &ImportedEntity) -> SavedMobBehavior {
     let Some(data) = entity.attributes.as_deref() else {
         return SavedMobBehavior::default();
@@ -817,6 +952,12 @@ pub(crate) fn saved_behavior_from_official(entity: &ImportedEntity) -> SavedMobB
             .unwrap_or(0),
         revive_total_hours: 0.0,
         does_eat: bool_path("doesEat").unwrap_or(false),
+        trader_inventory: saved_trader_inventory(&tree),
+        trader_last_refresh_days: treeattr::get_float_path(&tree, "lastRefreshTotalDays")
+            .unwrap_or(0.0) as f64,
+        personality: treeattr::get_string_path(&tree, "personality"),
+        // Vanilla removes `tradingPlayerUID` in `OnEntityLoaded`.
+        trading_player_uid: None,
     }
 }
 
@@ -1230,6 +1371,7 @@ mod tests {
             stations: Vec::new(),
             weather: Vec::new(),
             groups: crate::groups::SavedGroups::default(),
+            auctions: None,
             raw_entities_imported: true,
         };
         snapshot.save_to_world_dir(&dir).unwrap();

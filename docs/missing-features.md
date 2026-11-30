@@ -795,9 +795,29 @@ startup warning; the comment explains the missing subsystem.
   kick, op/deop, admin add/remove, list/info and group chat. Groups persist in
   the `.vcdbs` server state; the vanilla `PlayerGroups`/`PlayerGroup` packets populate
   the client's group chat tabs and history.
-- **Trading/economy** — no trader/villager trade UI.
-- **NPC activities/dialogue** — villager/trader activity schedules and dialogue
-  triggers are implemented; the trade UI and uncommon activity actions such as
+- **Trading/economy** — the vanilla `EntityTradingHumanoid` buy/sell UI is
+  implemented for traders and villagers from the shipped
+  `config/tradelists/*` assets (also checked in under `data/tradelists` for a
+  source checkout). The 41-slot `InventoryTrader` layout, buying/selling cart
+  activation, stock and price `NatFloat` rolls, seven-day restock/wealth
+  simulation, currency (`gear-rusty`) asset counting and change, shift-click
+  cart moves, flips, close-time cart drops, dialogue `opentrade`,
+  `tradingPlayerUID` interaction range and the packet 1000/1001/1212 plus
+  packet 1234 inventory sync all mirror 1.22.7. `traderInventory` and
+  `lastRefreshTotalDays` are imported from and written back to official
+  `.vcdbs` entity blobs. The 1.22.7 auction-house tab
+  (`ModSystemAuction`) is implemented too: `auctionHouse` pricing/duration
+  config, enter/leave/purchase/retrieve/place, the one-slot staging inventory,
+  debt, five-second expiry, list/debt/response custom-channel packets and the
+  official `auctionsData` StoreData blob (with save-id remapping) are ported.
+  `ItemLocatorMap` treasure trades read official map-region generated
+  structures within 350 blocks, stamp `positionX/Y/Z` and `regionX/Z` on the
+  bought map and consume the location. Remaining approximation: consumed
+  locations are runtime-only rather than persisted in the map-region
+  `consumedStrucLocPos` moddata, and a region generated after startup may
+  offer the map before its generated structures are written to the save.
+- **NPC activities/dialogue** — villager/trader activity schedules, dialogue
+  triggers and the trade/auction UI are implemented; uncommon activity actions such as
   block activation, mount blocks and variable scopes remain simplified.
 - **Live auth-server validation** — the code path exists but has not been
   validated with a real account.

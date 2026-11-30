@@ -2222,6 +2222,21 @@ impl OfficialWorld {
         }
     }
 
+    /// Remap one item stack from save ids to the server's ServerAssets ids.
+    pub fn remap_item_stack_to_server(&self, stack: &mut treeattr::ItemStackAttr) {
+        self.remap_item_stack(stack);
+    }
+
+    /// Remap one item stack from ServerAssets ids back to the save's id table.
+    pub fn remap_item_stack_to_save(&self, stack: &mut treeattr::ItemStackAttr) {
+        stack.id = if stack.class == 0 {
+            self.block_remap.inverse(stack.id)
+        } else {
+            self.item_remap.inverse(stack.id)
+        };
+        remap_tree_to_save_with(&self.block_remap, &self.item_remap, &mut stack.attributes);
+    }
+
     fn remap_item_stack(&self, stack: &mut treeattr::ItemStackAttr) {
         stack.id = if stack.class == 0 {
             self.block_remap.map(stack.id)

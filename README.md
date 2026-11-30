@@ -17,8 +17,8 @@ Story 1.22.7 client against official `.vcdbs` saves.
   claims, waypoints and prospecting, core mobs and combat, persistence, metrics and
   load tooling.
 * **Partial:** native worldgen edge cases, dynamic lighting, scripted boss
-  phases, trading and uncommon villager actions, and large-scale production
-  validation.
+  phases, locator-map consumption persistence and uncommon villager actions,
+  and large-scale production validation.
 * **Pending:** mod support, additional dimensions and the 1k/256 and 5k/512
   production targets.
 

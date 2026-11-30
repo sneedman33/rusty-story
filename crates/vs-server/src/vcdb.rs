@@ -1681,6 +1681,11 @@ fn patch_gamedata(data: &[u8], state: &ServerState, official: &OfficialWorld) ->
     );
     replace_mod_data(
         &mut fields,
+        "auctionsData",
+        &state.auctions.encode_for_save(official),
+    );
+    replace_mod_data(
+        &mut fields,
         "playerMapMarkers_v2",
         &crate::waypoints::encode_list(&state.world.waypoints()),
     );

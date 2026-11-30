@@ -25,7 +25,9 @@ use crate::mob_activities::{
     Action as ActivityAction, ActivityCollection, Condition as ActivityCondition,
 };
 use crate::packets;
-use crate::persistence::{SavedMob, SavedMobBehavior, SavedNest, SavedStack};
+use crate::persistence::{
+    SavedMob, SavedMobBehavior, SavedNest, SavedStack, SavedTraderInventory,
+};
 use crate::treeattr::{self, Attr, Tree};
 use crate::world::{Position, World};
 
@@ -794,6 +796,9 @@ pub struct MobStep {
     pub projectiles: Vec<MobProjectile>,
     /// Full entity attribute updates for changed behavior state.
     pub attributes: Vec<(i64, Position, Vec<u8>)>,
+    /// Trade windows closed because the player left range or died.
+    /// `(trader entity id, client id)`.
+    pub trade_closed: Vec<(i64, i32)>,
 }
 
 /// A positioned hit on a mob (`DamageSource` fields used by
@@ -909,11 +914,17 @@ pub struct MobManager {
     cap: usize,
     per_player: usize,
     rng: Mutex<u64>,
+    /// Independent vanilla-`Random` stream for trader stock/prices so trade
+    /// generation does not perturb the AI/spawn RNG sequence.
+    trader_rng: Mutex<crate::ai::Rng>,
     item_entities: RwLock<Option<Arc<ItemEntityManager>>>,
     nests: Mutex<HashMap<(i32, i32, i32), NestState>>,
     ropes: Mutex<HashMap<i32, (i64, i32)>>,
     next_rope_id: AtomicI64,
     last_natural_spawn: Mutex<Instant>,
+    last_trader_tick: Mutex<Instant>,
+    /// `ModSystemStructureLocator` consumed locations for treasure maps.
+    consumed_structure_locations: Mutex<HashSet<(i32, i32, i32)>>,
     player_attack_cooldowns: Mutex<HashMap<(i32, i64), Instant>>,
     activity_cache: Mutex<HashMap<String, Option<Arc<ActivityCollection>>>>,
     pending_alarms: Mutex<Vec<(i64, Intent, Instant)>>,
@@ -970,11 +981,16 @@ impl MobManager {
             cap: config.mob_cap,
             per_player: config.mobs_per_player.max(1),
             rng: Mutex::new(0x9e37_79b9_7f4a_7c15),
+            trader_rng: Mutex::new(crate::ai::Rng::new(
+                config.seed as u64 ^ 0x7472_6164_6572_5253,
+            )),
             item_entities: RwLock::new(None),
             nests: Mutex::new(HashMap::new()),
             ropes: Mutex::new(HashMap::new()),
             next_rope_id: AtomicI64::new(1),
             last_natural_spawn: Mutex::new(Instant::now()),
+            last_trader_tick: Mutex::new(Instant::now()),
+            consumed_structure_locations: Mutex::new(HashSet::new()),
             player_attack_cooldowns: Mutex::new(HashMap::new()),
             activity_cache: Mutex::new(HashMap::new()),
             pending_alarms: Mutex::new(Vec::new()),
@@ -988,6 +1004,177 @@ impl MobManager {
 
     pub fn definition(&self, code: &str) -> Option<Arc<MobDefinition>> {
         self.definitions.get(code).cloned()
+    }
+
+    /// Whether this entity is a trader/villager with an `InventoryTrader`.
+    pub fn is_trading_entity(&self, entity_id: i64) -> bool {
+        let mobs = self.mobs.read().expect("mobs lock");
+        let Some(mob) = mobs.get(&entity_id) else {
+            return false;
+        };
+        crate::trading::is_trading_humanoid(&mob.def)
+            || mob
+                .runtime
+                .lock()
+                .expect("mob runtime lock")
+                .behavior
+                .trader_inventory
+                .is_some()
+    }
+
+    pub fn trader_inventory(&self, entity_id: i64) -> Option<SavedTraderInventory> {
+        let mobs = self.mobs.read().expect("mobs lock");
+        let mob = mobs.get(&entity_id)?;
+        let runtime = mob.runtime.lock().expect("mob runtime lock");
+        runtime.behavior.trader_inventory.clone()
+    }
+
+    /// Mutate a trader's inventory and return the rebuilt watched-attribute
+    /// blob so the caller can broadcast a full `EntityAttributes` update.
+    pub fn update_trader_inventory<R>(
+        &self,
+        entity_id: i64,
+        update: impl FnOnce(&mut SavedTraderInventory) -> R,
+    ) -> Option<(R, Vec<u8>)> {
+        let mobs = self.mobs.read().expect("mobs lock");
+        let mob = mobs.get(&entity_id)?;
+        let mut runtime = mob.runtime.lock().expect("mob runtime lock");
+        let inventory = runtime.behavior.trader_inventory.as_mut()?;
+        let result = update(inventory);
+        let data = build_mob_data(
+            mob.entity_id,
+            &mob.def,
+            mob.position(),
+            mob.motion(),
+            runtime.health,
+            runtime.alive,
+            runtime.harvested,
+            &runtime.harvest_inv,
+            &runtime.behavior,
+            self.total_hours(),
+        );
+        *mob.data.write().expect("mob data lock") = data.clone().into();
+        Some((result, data))
+    }
+
+    /// Set `tradingPlayerUID` (or clear it) and return the new entity blob.
+    pub fn set_trading_player(&self, entity_id: i64, uid: Option<String>) -> Option<Vec<u8>> {
+        let mobs = self.mobs.read().expect("mobs lock");
+        let mob = mobs.get(&entity_id)?;
+        let mut runtime = mob.runtime.lock().expect("mob runtime lock");
+        runtime.behavior.trading_player_uid = uid;
+        let data = build_mob_data(
+            mob.entity_id,
+            &mob.def,
+            mob.position(),
+            mob.motion(),
+            runtime.health,
+            runtime.alive,
+            runtime.harvested,
+            &runtime.harvest_inv,
+            &runtime.behavior,
+            self.total_hours(),
+        );
+        *mob.data.write().expect("mob data lock") = data.clone().into();
+        Some(data)
+    }
+
+    /// `ModSystemStructureLocator.FindFreshStructureLocation`: scan official
+    /// map-region generated structures within `range` and consume the first
+    /// unused match for a locator map.
+    pub fn take_structure_location(
+        &self,
+        code: &str,
+        near: Position,
+        range: i32,
+    ) -> Option<((i32, i32, i32), i32, i32)> {
+        let official = self.world.official()?;
+        let center_x = (near.x.floor() as i32).div_euclid(512);
+        let center_z = (near.z.floor() as i32).div_euclid(512);
+        let radius = (range / 512).max(1);
+        let mut consumed = self
+            .consumed_structure_locations
+            .lock()
+            .expect("structure locator lock");
+        for rx in (center_x - radius)..=(center_x + radius) {
+            for rz in (center_z - radius)..=(center_z + radius) {
+                let Some(generation) = official.region_generation(rx, rz) else {
+                    continue;
+                };
+                for structure in &generation.generated_structures {
+                    if !structure
+                        .code
+                        .split('/')
+                        .any(|part| part == code || part.ends_with(code))
+                    {
+                        continue;
+                    }
+                    if consumed.contains(&(structure.x1, structure.y1, structure.z1)) {
+                        continue;
+                    }
+                    let dx = near.x - (structure.x1 as f64);
+                    let dz = near.z - (structure.z1 as f64);
+                    // `Cuboid.ShortestDistanceFrom` in the horizontal plane
+                    // is enough for the 350-block treasure search range.
+                    let px = if near.x < structure.x1 as f64 {
+                        structure.x1 as f64 - near.x
+                    } else if near.x > structure.x2 as f64 {
+                        near.x - structure.x2 as f64
+                    } else {
+                        0.0
+                    };
+                    let pz = if near.z < structure.z1 as f64 {
+                        structure.z1 as f64 - near.z
+                    } else if near.z > structure.z2 as f64 {
+                        near.z - structure.z2 as f64
+                    } else {
+                        0.0
+                    };
+                    if px.hypot(pz) < range as f64 {
+                        let _ = (dx, dz);
+                        consumed.insert((structure.x1, structure.y1, structure.z1));
+                        return Some((
+                            (structure.x1, structure.y1, structure.z1),
+                            rx,
+                            rz,
+                        ));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn trading_entity_for_player(&self, uid: &str) -> Option<i64> {
+        let mobs = self.mobs.read().expect("mobs lock");
+        for mob in mobs.values() {
+            if !crate::trading::is_trading_humanoid(&mob.def) {
+                continue;
+            }
+            let runtime = mob.runtime.lock().expect("mob runtime lock");
+            if runtime.behavior.trading_player_uid.as_deref() == Some(uid) {
+                return Some(mob.entity_id);
+            }
+        }
+        None
+    }
+
+    pub fn trading_player_uid(&self, entity_id: i64) -> Option<String> {
+        let mobs = self.mobs.read().expect("mobs lock");
+        let mob = mobs.get(&entity_id)?;
+        let runtime = mob.runtime.lock().expect("mob runtime lock");
+        runtime.behavior.trading_player_uid.clone()
+    }
+
+    pub fn trader_position(&self, entity_id: i64) -> Option<Position> {
+        let mobs = self.mobs.read().expect("mobs lock");
+        mobs.get(&entity_id).map(|mob| mob.position())
+    }
+
+    pub fn trader_alive(&self, entity_id: i64) -> bool {
+        let mobs = self.mobs.read().expect("mobs lock");
+        mobs.get(&entity_id)
+            .is_some_and(|mob| mob.runtime.lock().expect("mob runtime lock").alive)
     }
 
     /// Install the ground-item manager after `ServerState` is constructed.
@@ -1040,6 +1227,23 @@ impl MobManager {
             does_eat: def.tasks.iter().any(|task| task.code == "seekfoodandeat"),
             ..SavedMobBehavior::default()
         };
+        if crate::trading::is_trading_humanoid(def) {
+            if let Some(assets) = self.assets.as_deref() {
+                let mut rng = self.trader_rng.lock().expect("trader rng lock");
+                if let Some(inventory) =
+                    crate::trading::create_initial_inventory(
+                        assets,
+                        def,
+                        &mut rng,
+                        self.world.official().is_some(),
+                    )
+                {
+                    behavior.trader_inventory = Some(inventory);
+                    behavior.trader_last_refresh_days =
+                        self.total_days() - rng.next_double() * 6.0;
+                }
+            }
+        }
         let multiply_config = def
             .behavior("multiply")
             .or_else(|| def.behavior("multiplybase"));
@@ -1401,6 +1605,14 @@ impl MobManager {
                 }
             }
             let defaults = self.initial_behavior(&def);
+            if crate::trading::is_trading_humanoid(&def)
+                && behavior.trader_inventory.is_none()
+            {
+                behavior.trader_inventory = defaults.trader_inventory.clone();
+            }
+            if behavior.trader_inventory.is_some() && behavior.trader_last_refresh_days <= 0.0 {
+                behavior.trader_last_refresh_days = defaults.trader_last_refresh_days;
+            }
             if behavior.spawn_total_hours <= 0.0 {
                 behavior.spawn_total_hours = self.total_hours() - entry.age_seconds / 3600.0;
             }
@@ -1579,6 +1791,15 @@ impl MobManager {
         }
         if behavior.oxygen <= 0.0 && def.has_behavior("breathe") {
             behavior.oxygen = 40_000.0;
+        }
+        if crate::trading::is_trading_humanoid(&def)
+            && behavior.trader_inventory.is_none()
+        {
+            let mut defaults = self.initial_behavior(&def);
+            behavior.trader_inventory = defaults.trader_inventory.take();
+            if behavior.trader_last_refresh_days <= 0.0 {
+                behavior.trader_last_refresh_days = defaults.trader_last_refresh_days;
+            }
         }
         let data: Arc<[u8]> = build_mob_data(
             entity_id,
@@ -2580,6 +2801,7 @@ impl MobManager {
             spawned: Vec::new(),
             projectiles: Vec::new(),
             attributes: Vec::new(),
+            trade_closed: Vec::new(),
         };
         let mobs: Vec<Arc<Mob>> = self
             .mobs
@@ -2588,6 +2810,7 @@ impl MobManager {
             .values()
             .cloned()
             .collect();
+        self.tick_traders(now, &mobs, &mut result);
         let players = self.world.players();
         let collision = Collision::from_parts(
             &self.world,
@@ -4815,6 +5038,198 @@ impl MobManager {
         );
     }
 
+    /// Close any open trade window belonging to `uid` and drop the selling
+    /// cart at the trader, matching `InventoryTrader.Close` on disconnect.
+    pub fn close_trades_for_player(&self, uid: &str) {
+        let mobs: Vec<Arc<Mob>> = self
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .values()
+            .cloned()
+            .collect();
+        for mob in mobs {
+            if !crate::trading::is_trading_humanoid(&mob.def) {
+                continue;
+            }
+            let dropped = {
+                let mut runtime = mob.runtime.lock().expect("mob runtime lock");
+                if runtime.behavior.trading_player_uid.as_deref() != Some(uid) {
+                    continue;
+                }
+                runtime.behavior.trading_player_uid = None;
+                let Some(inventory) = runtime.behavior.trader_inventory.as_mut() else {
+                    continue;
+                };
+                let dropped = crate::trading::close_carts(inventory);
+                let data = build_mob_data(
+                    mob.entity_id,
+                    &mob.def,
+                    mob.position(),
+                    mob.motion(),
+                    runtime.health,
+                    runtime.alive,
+                    runtime.harvested,
+                    &runtime.harvest_inv,
+                    &runtime.behavior,
+                    self.total_hours(),
+                );
+                *mob.data.write().expect("mob data lock") = data.into();
+                dropped
+            };
+            let position = mob.position();
+            for stack in dropped {
+                let Some(items) = self
+                    .item_entities
+                    .read()
+                    .expect("mob item entities lock")
+                    .clone()
+                else {
+                    break;
+                };
+                let outcome = items.spawn_item_unmerged(stack, position, (0.0, 0.1, 0.0));
+                if let Some(frame) = outcome.spawn_frame.or(outcome.update_frame) {
+                    self.world.broadcast_around(outcome.position, 64.0, frame, None);
+                }
+            }
+        }
+    }
+
+    /// `EntityTradingHumanoid.OnGameTick`: close stale trade windows and
+    /// restock/refresh buy/sell lists every seven in-game days.
+    fn tick_traders(&self, now: Instant, mobs: &[Arc<Mob>], result: &mut MobStep) {
+        let restock_due = {
+            let mut last = self.last_trader_tick.lock().expect("trader tick lock");
+            if now.saturating_duration_since(*last) < Duration::from_millis(6_667) {
+                false
+            } else {
+                *last = now;
+                true
+            }
+        };
+        let total_days = self.total_days();
+        for mob in mobs {
+            if !crate::trading::is_trading_humanoid(&mob.def) {
+                continue;
+            }
+            let mut runtime = mob.runtime.lock().expect("mob runtime lock");
+            let position = mob.position();
+            let mut changed = false;
+            if let Some(uid) = runtime.behavior.trading_player_uid.clone() {
+                let player = self.world.player_by_uid(&uid);
+                let close = match &player {
+                    Some(player) => {
+                        if !runtime.alive
+                            || !player.alive.load(Ordering::Acquire)
+                            || !player.is_ready()
+                        {
+                            true
+                        } else {
+                            let p = player.position();
+                            let dx = p.x - position.x;
+                            let dy = p.y - position.y;
+                            let dz = p.z - position.z;
+                            dx * dx + dy * dy + dz * dz > 5.0
+                        }
+                    }
+                    None => true,
+                };
+                if close {
+                    runtime.behavior.trading_player_uid = None;
+                    changed = true;
+                    if let Some(player) = player {
+                        result.trade_closed.push((mob.entity_id, player.client_id));
+                    }
+                }
+            }
+            if !runtime.alive {
+                if changed {
+                    let data = build_mob_data(
+                        mob.entity_id,
+                        &mob.def,
+                        position,
+                        mob.motion(),
+                        runtime.health,
+                        runtime.alive,
+                        runtime.harvested,
+                        &runtime.harvest_inv,
+                        &runtime.behavior,
+                        self.total_hours(),
+                    );
+                    *mob.data.write().expect("mob data lock") = data.clone().into();
+                    result.attributes.push((mob.entity_id, position, data));
+                }
+                continue;
+            }
+            if restock_due
+                && runtime.behavior.trading_player_uid.is_none()
+                && runtime.behavior.trader_inventory.is_some()
+            {
+                if let (Some(assets), Some(properties)) =
+                    (self.assets.as_deref(), crate::trading::trade_properties(&mob.def))
+                {
+                    let mut rng = self.trader_rng.lock().expect("trader rng lock");
+                    let mut refreshes = 0;
+                    while total_days - runtime.behavior.trader_last_refresh_days > 7.0
+                        && refreshes < 10
+                    {
+                        let inventory = runtime
+                            .behavior
+                            .trader_inventory
+                            .as_mut()
+                            .expect("trader inventory");
+                        let trader_assets =
+                            crate::trading::trader_assets(assets, inventory);
+                        let give_rel = 0.07 + rng.next_double() * 0.21;
+                        let mut money = properties.money;
+                        let now_wealth = money.next_float(1.0, &mut rng);
+                        let to_give = (f64::max(
+                            -3.0,
+                            f64::min(
+                                now_wealth as f64,
+                                trader_assets as f64
+                                    + give_rel * (now_wealth as i32) as f64,
+                            ) - trader_assets as f64,
+                        )) as i32;
+                        crate::trading::give_to_trader(assets, inventory, to_give);
+                        crate::trading::refresh_inventory(
+                            &properties,
+                            inventory,
+                            0.5,
+                            assets,
+                            &mut rng,
+                            self.world.official().is_some(),
+                        );
+                        runtime.behavior.trader_last_refresh_days += 7.0;
+                        refreshes += 1;
+                        changed = true;
+                    }
+                    if refreshes >= 10 {
+                        runtime.behavior.trader_last_refresh_days =
+                            total_days + 1.0 + rng.next_double() * 5.0;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                let data = build_mob_data(
+                    mob.entity_id,
+                    &mob.def,
+                    position,
+                    mob.motion(),
+                    runtime.health,
+                    runtime.alive,
+                    runtime.harvested,
+                    &runtime.harvest_inv,
+                    &runtime.behavior,
+                    self.total_hours(),
+                );
+                *mob.data.write().expect("mob data lock") = data.clone().into();
+                result.attributes.push((mob.entity_id, position, data));
+            }
+        }
+    }
+
     fn tick_nests(&self, days: f64, result: &mut MobStep) {
         let hens: Vec<Position> = self
             .mobs
@@ -5329,6 +5744,9 @@ impl MobManager {
         now: Instant,
         hours: f64,
     ) -> (Intent, Option<usize>, f64) {
+        if runtime.behavior.trading_player_uid.is_some() {
+            return (Intent::Idle, None, 0.0);
+        }
         let position = mob.position();
         let guarded = self.guarded_ref(runtime);
         let command_sit = runtime.behavior.command_sit;
@@ -6069,6 +6487,9 @@ impl MobManager {
         players: &[Arc<crate::world::PlayerHandle>],
     ) -> Vec<(Position, Position)> {
         if !mob.def.has_behavior("activitydriven") {
+            return Vec::new();
+        }
+        if runtime.behavior.trading_player_uid.is_some() {
             return Vec::new();
         }
         if runtime.last_hurt.elapsed() < Duration::from_secs(8) {
@@ -7939,6 +8360,22 @@ fn build_mob_data(
                 ("renderRange".to_string(), Attr::Int(999)),
             ]),
         ));
+    }
+    if let Some(inventory) = &behavior.trader_inventory {
+        tree.push((
+            "traderInventory".to_string(),
+            Attr::Tree(crate::trading::inventory_to_tree(inventory)),
+        ));
+        tree.push((
+            "lastRefreshTotalDays".to_string(),
+            Attr::Double(behavior.trader_last_refresh_days),
+        ));
+    }
+    if let Some(personality) = &behavior.personality {
+        tree.push(("personality".to_string(), Attr::Str(personality.clone())));
+    }
+    if let Some(uid) = &behavior.trading_player_uid {
+        tree.push(("tradingPlayerUID".to_string(), Attr::Str(uid.clone())));
     }
     if def.has_behavior("milkable") {
         tree.push((
@@ -9883,6 +10320,49 @@ mod tests {
         );
         drop(runtime);
         drop(mob);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn trader_spawn_gets_a_stocked_inventory() {
+        let (manager, dir) = test_manager("trader-stock");
+        let spawn = manager
+            .spawn(
+                "trader-female-commodities-temperate",
+                Position {
+                    x: 0.5,
+                    y: 101.0,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+            )
+            .expect("spawn trader");
+        let inventory = manager
+            .trader_inventory(spawn.entity_id)
+            .expect("trader inventory");
+        let stocked = inventory
+            .trade_items
+            .iter()
+            .filter(|trade| trade.as_ref().is_some_and(|trade| trade.stock > 0))
+            .count();
+        assert!(stocked > 0, "trader inventory should be stocked");
+        assert!(
+            inventory.slots[crate::trading::MONEY_SLOT].is_some(),
+            "trader starts with currency"
+        );
+        let data = manager
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&spawn.entity_id)
+            .expect("trader")
+            .data();
+        let (tree, _) = crate::treeattr::decode(&data[8..]).expect("entity tree");
+        assert!(
+            tree.iter().any(|(key, _)| key == "traderInventory"),
+            "entity blob carries traderInventory"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1,4 +1,5 @@
 mod ai;
+mod auction;
 mod aiming;
 mod binary;
 mod blocks;
@@ -41,6 +42,7 @@ mod stations;
 mod storms;
 mod support_beams;
 mod survival;
+mod trading;
 mod treeattr {
     pub use vs_treeattr::*;
 }
@@ -744,6 +746,11 @@ async fn run(mut config: Config) -> Result<()> {
             state.stations.restore(&saved.stations);
             state.weather.restore_regions(saved.weather.clone());
             state.groups.restore(saved.groups.clone());
+            if official.is_none() {
+                if let Some(auctions) = saved.auctions.clone() {
+                    state.auctions.restore_data(auctions);
+                }
+            }
             let year_hours = state.climate().days_per_year * state.climate().hours_per_day;
             state.weather.clamp_restored_snow(&state, year_hours);
             for pos in state.stations.all_positions() {
@@ -1230,6 +1237,17 @@ async fn run(mut config: Config) -> Result<()> {
         }
     });
 
+    // Auction house expiry tick (`ModSystemAuction.TickAuctions`, 5 s).
+    let auction_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            crate::session::tick_auctions(&auction_state);
+        }
+    });
+
     // Hunger, body temperature, wetness, temporal stability and class stats.
     // One-second cadence keeps attribute traffic small while matching the
     // vanilla HUD update rate.
@@ -1333,6 +1351,16 @@ async fn run(mut config: Config) -> Result<()> {
                 mob_state
                     .world
                     .broadcast_around(animation.position, 96.0, frame, None);
+            }
+            for (entity_id, client_id) in step.trade_closed {
+                if let Some(player) = mob_state.world.player(client_id) {
+                    let frame: Arc<[u8]> = packets::frame(
+                        &packets::entity_packet(entity_id, 1212, None),
+                        mob_state.config.compress_packets(),
+                    )
+                    .into();
+                    player.outbound.push(crate::outbound::Outbound::Frame(frame));
+                }
             }
             for (id, position, data) in step.attributes {
                 let frame: Arc<[u8]> = packets::frame(

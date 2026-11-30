@@ -2495,6 +2495,8 @@ pub struct ServerState {
     pub storms: Arc<crate::storms::StormSystem>,
     /// Vanilla temporal rift activity, rifts and client packets.
     pub rifts: Arc<crate::rifts::RiftSystem>,
+    /// Vanilla auction house listings, debt and per-player staging slots.
+    pub auctions: Arc<crate::auction::AuctionSystem>,
     /// Prospecting pick readings, ore map layer and `oremap` channel state.
     pub prospecting: Arc<crate::prospecting::ProspectingWorkspace>,
     /// Vanilla calendar-time climate (seasons, day/night, weather rainfall).
@@ -2655,6 +2657,23 @@ impl ServerState {
             config.compress_packets(),
         ));
         let rifts = Arc::new(crate::rifts::RiftSystem::new(&config));
+        let official_for_auction = world.official();
+        let auction_config = official_for_auction
+            .as_deref()
+            .map(|official| {
+                crate::auction::AuctionConfig::from_world_config(official.world_config())
+            })
+            .unwrap_or_default();
+        let auctions = Arc::new(crate::auction::AuctionSystem::new(
+            official_for_auction
+                .as_deref()
+                .and_then(|official| official.mod_data("auctionsData"))
+                .as_deref(),
+            auction_config,
+        ));
+        if let Some(official) = official_for_auction.as_deref() {
+            auctions.remap_to_server(official);
+        }
         let prospecting = Arc::new(crate::prospecting::ProspectingWorkspace::default());
         Self {
             config,
@@ -2682,6 +2701,7 @@ impl ServerState {
             weather,
             storms,
             rifts,
+            auctions,
             prospecting,
             climate,
             snow,
@@ -4262,6 +4282,16 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     }
                     continue;
                 }
+                if custom.channel_id == Some(crate::auction::AUCTION_CHANNEL) {
+                    handle_auction_packet(
+                        &tx,
+                        &state,
+                        &handle,
+                        custom.data.as_deref(),
+                    )
+                    .await?;
+                    continue;
+                }
                 if custom.channel_id == Some(crate::prospecting::OREMAP_CHANNEL) {
                     if custom.message_id == Some(crate::prospecting::DELETE_READING_MESSAGE) {
                         if let Some(index) = custom
@@ -5310,6 +5340,14 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     continue;
                 };
                 let uid = handle.uid.clone();
+                if activate
+                    .target_inventory_id
+                    .as_deref()
+                    .is_some_and(|id| auction_slot_uid(id, &uid))
+                {
+                    handle_auction_slot_activate(&state, &handle, activate);
+                    continue;
+                }
                 if let Some(entity_id) = harvest_inventory_target(
                     &state,
                     &handle,
@@ -5358,6 +5396,36 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     Some(kind) => {
                         let mut changed_kinds: Vec<&str> = vec![kind, "mouse"];
                         if shift {
+                            // A trader inventory is also an opened inventory
+                            // in vanilla `TryTransferAway`; its
+                            // `GetBestSuitedSlot` override accepts only the
+                            // four selling-cart slots.
+                            if kind != "mouse" && kind != "ground" {
+                                if let Some(entity_id) =
+                                    state.mobs.trading_entity_for_player(&handle.uid)
+                                {
+                                    let taken = handle.with_inventory(|inventory| {
+                                        take_slot(&state, inventory, kind, slot)
+                                    });
+                                    if let Some(stack) = taken {
+                                        if let Some(leftover) =
+                                            insert_stack_into_trader_cart(
+                                                &state, &handle, entity_id, stack,
+                                            )
+                                        {
+                                            handle.with_inventory(|inventory| {
+                                                set_slot(
+                                                    &state,
+                                                    inventory,
+                                                    kind,
+                                                    slot,
+                                                    Some(leftover),
+                                                );
+                                            });
+                                        }
+                                    }
+                                }
+                            }
                             let open_stations = state.open_station_positions(client_id);
                             let mut changed_stations = Vec::new();
                             let mut targets: Vec<&'static str> = Vec::new();
@@ -5454,6 +5522,18 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     continue;
                 };
                 let uid = handle.uid.clone();
+                if move_stack
+                    .source_inventory_id
+                    .as_deref()
+                    .is_some_and(|id| auction_slot_uid(id, &uid))
+                    || move_stack
+                        .target_inventory_id
+                        .as_deref()
+                        .is_some_and(|id| auction_slot_uid(id, &uid))
+                {
+                    handle_auction_slot_move(&state, &handle, move_stack);
+                    continue;
+                }
                 if let Some(entity_id) = harvest_packet_target(
                     &state,
                     &handle,
@@ -5577,6 +5657,18 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     continue;
                 };
                 let uid = handle.uid.clone();
+                if flip
+                    .source_inventory_id
+                    .as_deref()
+                    .is_some_and(|id| auction_slot_uid(id, &uid))
+                    || flip
+                        .target_inventory_id
+                        .as_deref()
+                        .is_some_and(|id| auction_slot_uid(id, &uid))
+                {
+                    handle_auction_slot_flip(&state, &handle, flip);
+                    continue;
+                }
                 if let Some(entity_id) = harvest_packet_target(
                     &state,
                     &handle,
@@ -5936,6 +6028,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 crate::groups::send_groups(&state, &handle);
                 crate::waypoints::send_to_player(&state, &handle);
                 state.prospecting.send_metadata(&state, &handle);
+                send_auction_join_summary(&state, &handle);
                 // The join data already carries this position, but a teleport
                 // packet makes the restored location authoritative even if
                 // the client ignored the spawn field or its UDP channel was
@@ -6155,6 +6248,10 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
         state.generic.dismount_boat(client_id, &player, &state);
     }
     if let Some(handle) = state.world.remove_player(client_id) {
+        state.mobs.close_trades_for_player(&handle.uid);
+        if let Some(stack) = state.auctions.leave(&handle.uid) {
+            spawn_player_drop(&state, &handle, stack);
+        }
         // Vanilla `ServerSystemInventory.secureMouseSlotContents`: move any
         // cursor stack back into the player inventory, then drop the rest, so
         // disconnecting while holding an item cannot delete it.
@@ -22625,6 +22722,19 @@ async fn handle_inv_open_close(
 ) -> Result<()> {
     let uid = player.uid.clone();
     let inventory_id = open.inventory_id.as_deref().unwrap_or_default();
+    if inventory_id.starts_with("auctionslot-") {
+        if !auction_slot_uid(inventory_id, &player.uid) {
+            return Ok(());
+        }
+        if open.opened.unwrap_or(0) > 0 {
+            send_auction_slot_contents(state, player, &player.uid);
+        } else {
+            // `InventoryGeneric.OnInventoryClosed` drops the staging stack but
+            // does not close the auction house; the Leave action does that.
+            drop_auction_slot_contents(state, player);
+        }
+        return Ok(());
+    }
     if let Some((pos, _)) = state.stations.resolve_inventory(inventory_id) {
         if !reinforcement_allows_interact(state, player, pos) {
             return Ok(());
@@ -22672,6 +22782,17 @@ async fn handle_inv_open_close(
         }
         return Ok(());
     }
+    if let Some(entity_id) = trader_entity_from_inventory(inventory_id) {
+        if !state.mobs.is_trading_entity(entity_id) {
+            return Ok(());
+        }
+        if open.opened.unwrap_or(0) > 0 {
+            handle_trader_open(state, player, entity_id);
+        } else {
+            close_trader_for_player(state, player, entity_id);
+        }
+        return Ok(());
+    }
     if let Some((pos, _)) = state
         .stations
         .resolve_inventory(open.inventory_id.as_deref().unwrap_or_default())
@@ -22715,6 +22836,33 @@ async fn handle_inv_open_close(
 fn handle_entity_packet(state: &ServerState, player: &PlayerHandle, packet: &proto::EntityPacket) {
     let entity_id = packet.entity_id.unwrap_or(0);
     let packet_id = packet.packetid.unwrap_or(0);
+    if state.mobs.is_trading_entity(entity_id) {
+        if packet_id == TRADER_STOPPED_INTERACTING {
+            handle_trader_stop(state, player, entity_id);
+            return;
+        }
+        if state.mobs.trader_alive(entity_id) {
+            match packet_id {
+                7..=9 => {
+                    if let Some(data) = packet.data.as_ref() {
+                        handle_trader_inventory_packet(
+                            state, player, entity_id, packet_id, data,
+                        );
+                    }
+                    return;
+                }
+                1000 => {
+                    handle_trader_transaction(state, player, entity_id);
+                    return;
+                }
+                1001 => {
+                    handle_trader_open(state, player, entity_id);
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
     // Entity inventories wrap a serialized `Packet_Client` and use the
     // vanilla inventory packet ids (7/8/9); see
     // `EntityBehaviorContainer.OnReceivedClientPacket`.
@@ -23058,6 +23206,2098 @@ fn handle_dialogue_packet(
             .or_else(|| dialogue_string(component, "thenJumpTo"));
     }
     true
+}
+
+const TRADER_STOPPED_INTERACTING: i32 = 1212;
+
+fn trader_inventory_id(entity_id: i64) -> String {
+    format!("traderInv-{entity_id}")
+}
+
+fn trader_entity_from_inventory(inventory_id: &str) -> Option<i64> {
+    inventory_id
+        .strip_prefix("traderInv-")?
+        .parse::<i64>()
+        .ok()
+}
+
+#[derive(Clone, Copy)]
+enum TraderSlotRef {
+    Trader(usize),
+    Player(&'static str, i32),
+}
+
+fn player_kind_static(kind: &str) -> Option<&'static str> {
+    match kind {
+        "hotbar" => Some("hotbar"),
+        "backpack" => Some("backpack"),
+        "character" => Some("character"),
+        "craftinggrid" => Some("craftinggrid"),
+        "ground" => Some("ground"),
+        "mouse" => Some("mouse"),
+        _ => None,
+    }
+}
+
+fn resolve_trader_slot(
+    uid: &str,
+    inventory_id: Option<&str>,
+    slot: i32,
+) -> Option<TraderSlotRef> {
+    let inventory_id = inventory_id?;
+    if trader_entity_from_inventory(inventory_id).is_some() {
+        return (0..SavedTraderSlots::COUNT as i32)
+            .contains(&slot)
+            .then_some(TraderSlotRef::Trader(slot as usize));
+    }
+    let kind = player_kind_static(inventory_kind(Some(inventory_id), uid)?)?;
+    (slot >= 0).then_some(TraderSlotRef::Player(kind, slot))
+}
+
+struct SavedTraderSlots;
+impl SavedTraderSlots {
+    const COUNT: usize = crate::persistence::SavedTraderInventory::SLOTS;
+}
+
+fn trader_slot_stack(
+    inventory: &crate::persistence::SavedTraderInventory,
+    slot: usize,
+) -> Option<proto::ItemStack> {
+    inventory
+        .slots
+        .get(slot)
+        .and_then(Option::as_ref)
+        .map(crate::trading::saved_stack_to_proto)
+}
+
+fn trader_slot_write(
+    inventory: &mut crate::persistence::SavedTraderInventory,
+    slot: usize,
+    stack: Option<proto::ItemStack>,
+) {
+    if slot >= inventory.slots.len() {
+        return;
+    }
+    inventory.slots[slot] = stack
+        .filter(|stack| !stack_is_empty(stack))
+        .map(|stack| crate::trading::proto_to_saved(&stack));
+    if inventory.slots[slot].is_none() {
+        // Cart slots lose their trade metadata when emptied; selling/buying
+        // list slots keep it so stock/price remain visible while out of stock.
+        if !(crate::trading::SELLING_SLOTS.contains(&slot)
+            || crate::trading::BUYING_SLOTS.contains(&slot))
+        {
+            inventory.trade_items[slot] = None;
+        }
+    }
+}
+
+fn trader_accepts(
+    state: &ServerState,
+    inventory: &crate::persistence::SavedTraderInventory,
+    stack: &proto::ItemStack,
+) -> bool {
+    if stack_is_empty(stack) {
+        return true;
+    }
+    let Some(assets) = state.assets.as_deref() else {
+        return false;
+    };
+    if item_storage_flags(state, stack) & SURVIVAL_STORAGE == 0 || !held_bag_is_empty(stack)
+    {
+        return false;
+    }
+    crate::trading::is_trader_interested_in(inventory, assets, stack)
+}
+
+fn queue_trader_contents(
+    state: &ServerState,
+    player: &PlayerHandle,
+    entity_id: i64,
+    inventory: &crate::persistence::SavedTraderInventory,
+) {
+    let contents = proto::InventoryContents {
+        client_id: Some(player.client_id),
+        inventory_class: Some("InventoryTrader".to_string()),
+        inventory_id: Some(trader_inventory_id(entity_id)),
+        itemstacks: inventory
+            .slots
+            .iter()
+            .map(|stack| {
+                stack
+                    .as_ref()
+                    .map(crate::trading::saved_stack_to_proto)
+                    .unwrap_or_else(empty_proto_stack)
+            })
+            .collect(),
+    };
+    let frame: Arc<[u8]> = packets::frame(
+        &packets::inventory_contents(contents),
+        state.config.compress_packets(),
+    )
+    .into();
+    player.outbound.push(Outbound::Frame(frame));
+}
+
+fn store_trader_inventory(
+    state: &ServerState,
+    entity_id: i64,
+    inventory: crate::persistence::SavedTraderInventory,
+) {
+    let _ = state
+        .mobs
+        .update_trader_inventory(entity_id, |current| *current = inventory);
+}
+
+fn broadcast_trader_inventory(
+    state: &ServerState,
+    entity_id: i64,
+    inventory: &crate::persistence::SavedTraderInventory,
+) {
+    let data = crate::treeattr::encode(&crate::trading::inventory_to_tree(inventory));
+    let Some(position) = state.mobs.trader_position(entity_id) else {
+        return;
+    };
+    let frame: Arc<[u8]> = packets::frame(
+        &packets::entity_packet(entity_id, 1234, Some(data)),
+        state.config.compress_packets(),
+    )
+    .into();
+    state
+        .world
+        .broadcast_around(position, 96.0, frame, None);
+}
+
+fn close_trader_for_player(state: &ServerState, player: &PlayerHandle, entity_id: i64) {
+    if let Some(uid) = state.mobs.trading_player_uid(entity_id) {
+        if uid != player.uid {
+            return;
+        }
+    }
+    let Some(mut inventory) = state.mobs.trader_inventory(entity_id) else {
+        return;
+    };
+    let dropped = crate::trading::close_carts(&mut inventory);
+    store_trader_inventory(state, entity_id, inventory);
+    if let Some(position) = state.mobs.trader_position(entity_id) {
+        for stack in dropped {
+            let outcome = state
+                .entities
+                .spawn_item_unmerged(stack, position, (0.0, 0.1, 0.0));
+            if let Some(frame) = outcome.spawn_frame.or(outcome.update_frame) {
+                state
+                    .world
+                    .broadcast_around(outcome.position, 64.0, frame, None);
+            }
+        }
+    }
+    let _ = state.mobs.set_trading_player(entity_id, None);
+}
+
+fn handle_trader_open(state: &ServerState, player: &PlayerHandle, entity_id: i64) {
+    if !state.mobs.trader_alive(entity_id) {
+        return;
+    }
+    let Some(position) = state.mobs.trader_position(entity_id) else {
+        return;
+    };
+    let block_pos = (
+        position.x.floor() as i32,
+        position.y.floor() as i32,
+        position.z.floor() as i32,
+    );
+    if !claim_allows(state, player, block_pos, crate::claims::USE) {
+        return;
+    }
+    let from = player.position();
+    let dx = from.x - position.x;
+    let dy = from.y - position.y;
+    let dz = from.z - position.z;
+    if dx * dx + dy * dy + dz * dz > 7.0 {
+        let frame: Arc<[u8]> = packets::frame(
+            &packets::entity_packet(entity_id, TRADER_STOPPED_INTERACTING, None),
+            state.config.compress_packets(),
+        )
+        .into();
+        player.outbound.push(Outbound::Frame(frame));
+        return;
+    }
+    if let Some(existing) = state.mobs.trading_player_uid(entity_id) {
+        if existing != player.uid {
+            // Another player owns the trade window.
+            let frame: Arc<[u8]> = packets::frame(
+                &packets::entity_packet(entity_id, TRADER_STOPPED_INTERACTING, None),
+                state.config.compress_packets(),
+            )
+            .into();
+            player.outbound.push(Outbound::Frame(frame));
+            return;
+        }
+    }
+    let _ = state
+        .mobs
+        .set_trading_player(entity_id, Some(player.uid.clone()));
+    if let Some(inventory) = state.mobs.trader_inventory(entity_id) {
+        queue_trader_contents(state, player, entity_id, &inventory);
+        // Vanilla `OpenInventory` marks the inventory accessible; the client
+        // already has the slot grid. Sending the complete inventory here also
+        // repairs a client that missed the last slot update.
+    }
+}
+
+fn handle_trader_stop(state: &ServerState, player: &PlayerHandle, entity_id: i64) {
+    if state.mobs.trading_player_uid(entity_id).as_deref() == Some(player.uid.as_str()) {
+        let _ = state.mobs.set_trading_player(entity_id, None);
+    }
+}
+
+fn handle_trader_activate(
+    state: &ServerState,
+    player: &PlayerHandle,
+    entity_id: i64,
+    activate: &proto::ActivateInventorySlot,
+) {
+    let Some(mut inventory) = state.mobs.trader_inventory(entity_id) else {
+        return;
+    };
+    let slot = activate.target_slot.unwrap_or(0).max(0) as usize;
+    if slot >= crate::persistence::SavedTraderInventory::SLOTS {
+        queue_trader_contents(state, player, entity_id, &inventory);
+        return;
+    }
+    let button = activate.mouse_button.unwrap_or(0);
+    let shift = (activate.modifiers.unwrap_or(0) & 2) != 0;
+    let wheel = activate.dir.unwrap_or(0);
+    let mut player_changed = false;
+    if crate::trading::SELLING_SLOTS.contains(&slot) {
+        if let Some(assets) = state.assets.as_deref() {
+            crate::trading::add_to_buying_cart(&mut inventory, assets, slot);
+        }
+    } else if crate::trading::BUYING_CART_SLOTS.contains(&slot) {
+        if button == 2 {
+            let batch = crate::trading::batch_size(&inventory, slot);
+            if let Some(stack) = &mut inventory.slots[slot] {
+                stack.stack_size -= batch;
+                if stack.stack_size <= 0 {
+                    inventory.slots[slot] = None;
+                    inventory.trade_items[slot] = None;
+                }
+            }
+        } else {
+            inventory.slots[slot] = None;
+            inventory.trade_items[slot] = None;
+        }
+    } else if crate::trading::SELLING_CART_SLOTS.contains(&slot) {
+        let mut mouse = player.inventory().mouse.get(0).cloned().flatten();
+        let mut target = trader_slot_stack(&inventory, slot);
+        if shift {
+            if let Some(stack) = target.take() {
+                let leftover =
+                    player.with_inventory(|inv| add_to_inventory(state, inv, stack));
+                target = leftover;
+            }
+        } else {
+            match button {
+                1 => {
+                    if player.game_mode() == 2 {
+                        if let Some(existing) = &target {
+                            mouse = Some(existing.clone());
+                        }
+                    }
+                }
+                2 => match (mouse.take(), target.take()) {
+                    (None, Some(mut existing)) => {
+                        let half = (existing.stack_size.unwrap_or(0) + 1) / 2;
+                        let mut taken = existing.clone();
+                        taken.stack_size = Some(half);
+                        mouse = Some(taken);
+                        let left = existing.stack_size.unwrap_or(0) - half;
+                        target = (left > 0).then(|| {
+                            existing.stack_size = Some(left);
+                            existing
+                        });
+                    }
+                    (Some(mut mouse_stack), None) => {
+                        let size = mouse_stack.stack_size.unwrap_or(0);
+                        let moved = size.min(1);
+                        if moved > 0 {
+                            let mut placed = mouse_stack.clone();
+                            placed.stack_size = Some(moved);
+                            target = Some(placed);
+                            mouse_stack.stack_size = Some(size - moved);
+                            mouse = (mouse_stack.stack_size.unwrap_or(0) > 0)
+                                .then_some(mouse_stack);
+                        } else {
+                            mouse = Some(mouse_stack);
+                        }
+                    }
+                    (Some(mut mouse_stack), Some(mut target_stack)) => {
+                        if same_stack(&mouse_stack, &target_stack) {
+                            let max = max_stack_size(state, &target_stack);
+                            let room = (max - target_stack.stack_size.unwrap_or(0)).max(0);
+                            let moved = room.min(1).min(mouse_stack.stack_size.unwrap_or(0));
+                            if moved > 0 {
+                                target_stack.stack_size =
+                                    Some(target_stack.stack_size.unwrap_or(0) + moved);
+                                mouse_stack.stack_size =
+                                    Some(mouse_stack.stack_size.unwrap_or(0) - moved);
+                            } else if trader_accepts(state, &inventory, &mouse_stack) {
+                                std::mem::swap(&mut mouse_stack, &mut target_stack);
+                            }
+                        } else if trader_accepts(state, &inventory, &mouse_stack) {
+                            std::mem::swap(&mut mouse_stack, &mut target_stack);
+                        }
+                        mouse = (mouse_stack.stack_size.unwrap_or(0) > 0).then_some(mouse_stack);
+                        target = Some(target_stack);
+                    }
+                    (maybe_mouse, maybe_target) => {
+                        mouse = maybe_mouse;
+                        target = maybe_target;
+                    }
+                },
+                13 if wheel > 0 => {
+                    if let Some(mut mouse_stack) = mouse.take() {
+                        let mut one = mouse_stack.clone();
+                        one.stack_size = Some(1);
+                        let leftover = merge_into_stack(state, &mut target, Some(one));
+                        let moved = 1 - leftover
+                            .as_ref()
+                            .and_then(|stack| stack.stack_size)
+                            .unwrap_or(0);
+                        mouse_stack.stack_size =
+                            Some(mouse_stack.stack_size.unwrap_or(0) - moved);
+                        mouse = (mouse_stack.stack_size.unwrap_or(0) > 0)
+                            .then_some(mouse_stack);
+                    }
+                }
+                13 => {
+                    if let Some(mut target_stack) = target.take() {
+                        let mut one = target_stack.clone();
+                        one.stack_size = Some(1);
+                        let leftover = merge_into_stack(state, &mut mouse, Some(one));
+                        let moved = 1 - leftover
+                            .as_ref()
+                            .and_then(|stack| stack.stack_size)
+                            .unwrap_or(0);
+                        target_stack.stack_size =
+                            Some(target_stack.stack_size.unwrap_or(0) - moved);
+                        target = (target_stack.stack_size.unwrap_or(0) > 0)
+                            .then_some(target_stack);
+                    }
+                }
+                _ => match (mouse.take(), target.take()) {
+                    (None, Some(existing)) => mouse = Some(existing),
+                    (Some(mouse_stack), None) => {
+                        let max = max_stack_size(state, &mouse_stack);
+                        let size = mouse_stack.stack_size.unwrap_or(0);
+                        let moved = size.min(max);
+                        if moved > 0 {
+                            let mut placed = mouse_stack.clone();
+                            placed.stack_size = Some(moved);
+                            target = Some(placed);
+                            mouse = (size > moved).then(|| {
+                                let mut rest = mouse_stack;
+                                rest.stack_size = Some(size - moved);
+                                rest
+                            });
+                        } else {
+                            mouse = Some(mouse_stack);
+                        }
+                    }
+                    (maybe_mouse, maybe_target) => {
+                        let mut next_mouse = maybe_mouse;
+                        let mut next_target = maybe_target;
+                        if let (Some(mouse_stack), Some(target_stack)) =
+                            (next_mouse.as_ref(), next_target.as_ref())
+                        {
+                            if same_stack(mouse_stack, target_stack) {
+                                let max = max_stack_size(state, target_stack);
+                                let room = (max - target_stack.stack_size.unwrap_or(0)).max(0);
+                                let moved = room.min(mouse_stack.stack_size.unwrap_or(0));
+                                if moved > 0 {
+                                    let mut merged = target_stack.clone();
+                                    merged.stack_size =
+                                        Some(merged.stack_size.unwrap_or(0) + moved);
+                                    let left = mouse_stack.stack_size.unwrap_or(0) - moved;
+                                    next_target = Some(merged);
+                                    next_mouse = (left > 0).then(|| {
+                                        let mut rest = mouse_stack.clone();
+                                        rest.stack_size = Some(left);
+                                        rest
+                                    });
+                                }
+                            } else if trader_accepts(state, &inventory, mouse_stack) {
+                                std::mem::swap(&mut next_mouse, &mut next_target);
+                            }
+                        }
+                        mouse = next_mouse;
+                        target = next_target;
+                    }
+                },
+            }
+        }
+        trader_slot_write(&mut inventory, slot, target);
+        player.with_inventory(|inv| inv.mouse_set(mouse));
+        player_changed = true;
+    } else {
+        // Buying list, money and unknown slots are not directly interactive.
+    }
+    store_trader_inventory(state, entity_id, inventory.clone());
+    queue_trader_contents(state, player, entity_id, &inventory);
+    if player_changed {
+        persist_inventory(state, player);
+        queue_inventory_kind(state, player, "mouse");
+        queue_inventory_kind(state, player, "hotbar");
+        queue_inventory_kind(state, player, "backpack");
+    }
+}
+
+/// `InventoryTrader.GetBestSuitedSlot`: shift-click from a player inventory
+/// can only go into the four selling-cart slots, preferring a merge.
+fn insert_stack_into_trader_cart(
+    state: &ServerState,
+    player: &PlayerHandle,
+    entity_id: i64,
+    stack: proto::ItemStack,
+) -> Option<proto::ItemStack> {
+    if stack_is_empty(&stack) {
+        return None;
+    }
+    let Some(assets) = state.assets.as_deref() else {
+        return Some(stack);
+    };
+    let Some(mut inventory) = state.mobs.trader_inventory(entity_id) else {
+        return Some(stack);
+    };
+    if !trader_accepts(state, &inventory, &stack) {
+        return Some(stack);
+    }
+    let max = max_stack_size(state, &stack);
+    let mut remaining = stack;
+    for index in crate::trading::SELLING_CART_SLOTS {
+        if remaining.stack_size.unwrap_or(0) <= 0 {
+            break;
+        }
+        let Some(existing) = &mut inventory.slots[index] else {
+            continue;
+        };
+        if !crate::trading::stack_equals(
+            assets,
+            &crate::trading::saved_stack_to_proto(existing),
+            &remaining,
+            crate::trading::IGNORED_STACK_ATTRIBUTES,
+        ) {
+            continue;
+        }
+        let room = (max - existing.stack_size).max(0);
+        let moved = room.min(remaining.stack_size.unwrap_or(0));
+        if moved > 0 {
+            existing.stack_size += moved;
+            remaining.stack_size = Some(remaining.stack_size.unwrap_or(0) - moved);
+        }
+    }
+    if remaining.stack_size.unwrap_or(0) > 0 {
+        for index in crate::trading::SELLING_CART_SLOTS {
+            if inventory.slots[index].is_some() {
+                continue;
+            }
+            inventory.slots[index] = Some(crate::trading::proto_to_saved(&remaining));
+            remaining.stack_size = Some(0);
+            break;
+        }
+    }
+    store_trader_inventory(state, entity_id, inventory.clone());
+    queue_trader_contents(state, player, entity_id, &inventory);
+    (!stack_is_empty(&remaining)).then_some(remaining)
+}
+
+fn merge_trader_target(
+    state: &ServerState,
+    target: &mut Option<proto::ItemStack>,
+    incoming: proto::ItemStack,
+    quantity: i32,
+    can_hold: bool,
+) -> Option<proto::ItemStack> {
+    if stack_is_empty(&incoming) {
+        return None;
+    }
+    if !can_hold {
+        return Some(incoming);
+    }
+    let max = max_stack_size(state, &incoming);
+    match target {
+        None => {
+            if !can_hold {
+                return Some(incoming);
+            }
+            let size = incoming.stack_size.unwrap_or(0);
+            let moved = quantity.max(0).min(size).min(max);
+            if moved <= 0 {
+                return Some(incoming);
+            }
+            let mut placed = incoming.clone();
+            placed.stack_size = Some(moved);
+            *target = Some(placed);
+            (size > moved).then(|| {
+                let mut rest = incoming;
+                rest.stack_size = Some(size - moved);
+                rest
+            })
+        }
+        Some(existing) if same_stack(existing, &incoming) => {
+            let room = (max - existing.stack_size.unwrap_or(0)).max(0);
+            let size = incoming.stack_size.unwrap_or(0);
+            let moved = room.min(quantity.max(0)).min(size);
+            if moved <= 0 {
+                return Some(incoming);
+            }
+            existing.stack_size = Some(existing.stack_size.unwrap_or(0) + moved);
+            (size > moved).then(|| {
+                let mut rest = incoming;
+                rest.stack_size = Some(size - moved);
+                rest
+            })
+        }
+        Some(_) => Some(incoming),
+    }
+}
+
+fn handle_trader_move(
+    state: &ServerState,
+    player: &PlayerHandle,
+    entity_id: i64,
+    move_stack: &proto::MoveItemstack,
+) {
+    let uid = player.uid.as_str();
+    let Some(source) = resolve_trader_slot(
+        uid,
+        move_stack.source_inventory_id.as_deref(),
+        move_stack.source_slot.unwrap_or(0),
+    ) else {
+        return;
+    };
+    let Some(target) = resolve_trader_slot(
+        uid,
+        move_stack.target_inventory_id.as_deref(),
+        move_stack.target_slot.unwrap_or(0),
+    ) else {
+        return;
+    };
+    let trader_cart_slot = |slot: TraderSlotRef| match slot {
+        TraderSlotRef::Trader(index) => crate::trading::SELLING_CART_SLOTS
+            .contains(&index)
+            .then_some(index),
+        _ => None,
+    };
+    if matches!(source, TraderSlotRef::Trader(_)) && trader_cart_slot(source).is_none() {
+        return;
+    }
+    if matches!(target, TraderSlotRef::Trader(_)) && trader_cart_slot(target).is_none() {
+        return;
+    }
+    let Some(mut inventory) = state.mobs.trader_inventory(entity_id) else {
+        return;
+    };
+    let Some(moving) = (match source {
+        TraderSlotRef::Trader(index) => trader_slot_stack(&inventory, index),
+        TraderSlotRef::Player(kind, slot) => {
+            player.with_inventory(|inv| slot_stack(state, inv, kind, slot))
+        }
+    }) else {
+        return;
+    };
+    let requested = move_stack.quantity.unwrap_or(0);
+    let size = moving.stack_size.unwrap_or(0);
+    let move_count = if requested <= 0 {
+        size
+    } else {
+        requested.min(size)
+    };
+    if move_count <= 0 {
+        return;
+    }
+    let mut moved = moving.clone();
+    moved.stack_size = Some(move_count);
+    let mut player_kinds = Vec::new();
+    let leftover = match target {
+        TraderSlotRef::Trader(index) => {
+            let mut target_stack = trader_slot_stack(&inventory, index);
+            let can_hold = trader_accepts(state, &inventory, &moved);
+            let leftover =
+                merge_trader_target(state, &mut target_stack, moved, move_count, can_hold);
+            trader_slot_write(&mut inventory, index, target_stack);
+            leftover
+        }
+        TraderSlotRef::Player(kind, slot) => {
+            let mut target_stack = player.with_inventory(|inv| slot_stack(state, inv, kind, slot));
+            let can_hold =
+                player.with_inventory(|inv| slot_accepts_stack(state, inv, kind, slot, &moved));
+            let leftover =
+                merge_trader_target(state, &mut target_stack, moved, move_count, can_hold);
+            player.with_inventory(|inv| set_slot(state, inv, kind, slot, target_stack));
+            player_kinds.push(kind);
+            leftover
+        }
+    };
+    let remaining = leftover.map_or(0, |stack| stack.stack_size.unwrap_or(0));
+    let taken = move_count - remaining;
+    if taken > 0 {
+        if let TraderSlotRef::Trader(index) = source {
+            let mut source_stack = trader_slot_stack(&inventory, index);
+            if let Some(stack) = &mut source_stack {
+                stack.stack_size = Some(stack.stack_size.unwrap_or(0) - taken);
+                if stack.stack_size.unwrap_or(0) <= 0 {
+                    source_stack = None;
+                }
+            }
+            trader_slot_write(&mut inventory, index, source_stack);
+        } else if let TraderSlotRef::Player(kind, slot) = source {
+            player.with_inventory(|inv| {
+                let mut source_stack = slot_stack(state, inv, kind, slot);
+                if let Some(stack) = &mut source_stack {
+                    stack.stack_size = Some(stack.stack_size.unwrap_or(0) - taken);
+                    if stack.stack_size.unwrap_or(0) <= 0 {
+                        source_stack = None;
+                    }
+                }
+                set_slot(state, inv, kind, slot, source_stack);
+            });
+            player_kinds.push(kind);
+        }
+    }
+    store_trader_inventory(state, entity_id, inventory.clone());
+    queue_trader_contents(state, player, entity_id, &inventory);
+    persist_inventory(state, player);
+    player_kinds.sort_unstable();
+    player_kinds.dedup();
+    for kind in player_kinds {
+        queue_inventory_kind(state, player, kind);
+    }
+}
+
+fn handle_trader_flip(
+    state: &ServerState,
+    player: &PlayerHandle,
+    entity_id: i64,
+    flip: &proto::FlipItemstacks,
+) {
+    let uid = player.uid.as_str();
+    let Some(source) = resolve_trader_slot(
+        uid,
+        flip.source_inventory_id.as_deref(),
+        flip.source_slot.unwrap_or(0),
+    ) else {
+        return;
+    };
+    let Some(target) = resolve_trader_slot(
+        uid,
+        flip.target_inventory_id.as_deref(),
+        flip.target_slot.unwrap_or(0),
+    ) else {
+        return;
+    };
+    let allowed = |slot: TraderSlotRef| match slot {
+        TraderSlotRef::Trader(index) => crate::trading::SELLING_CART_SLOTS.contains(&index),
+        TraderSlotRef::Player(..) => true,
+    };
+    if !allowed(source) || !allowed(target) {
+        return;
+    }
+    let Some(mut inventory) = state.mobs.trader_inventory(entity_id) else {
+        return;
+    };
+    let source_stack = match source {
+        TraderSlotRef::Trader(index) => trader_slot_stack(&inventory, index),
+        TraderSlotRef::Player(kind, slot) => {
+            player.with_inventory(|inv| slot_stack(state, inv, kind, slot))
+        }
+    };
+    let target_stack = match target {
+        TraderSlotRef::Trader(index) => trader_slot_stack(&inventory, index),
+        TraderSlotRef::Player(kind, slot) => {
+            player.with_inventory(|inv| slot_stack(state, inv, kind, slot))
+        }
+    };
+    // `ItemSlot.TryFlipWith` on the target slot.
+    let target_can_hold_source = match (target, &source_stack) {
+        (_, None) => true,
+        (TraderSlotRef::Trader(_), Some(stack)) => trader_accepts(state, &inventory, stack),
+        (TraderSlotRef::Player(kind, slot), Some(stack)) => player.with_inventory(|inv| {
+            slot_accepts_stack(state, inv, kind, slot, stack)
+        }),
+    };
+    let source_can_hold_target = match (source, &target_stack) {
+        (_, None) => true,
+        (TraderSlotRef::Trader(_), Some(stack)) => trader_accepts(state, &inventory, stack),
+        (TraderSlotRef::Player(kind, slot), Some(stack)) => player.with_inventory(|inv| {
+            slot_accepts_stack(state, inv, kind, slot, stack)
+        }),
+    };
+    if !target_can_hold_source || !source_can_hold_target {
+        return;
+    }
+    match target {
+        TraderSlotRef::Trader(index) => {
+            trader_slot_write(&mut inventory, index, source_stack.clone());
+        }
+        TraderSlotRef::Player(kind, slot) => {
+            player.with_inventory(|inv| set_slot(state, inv, kind, slot, source_stack.clone()));
+            queue_inventory_kind(state, player, kind);
+        }
+    }
+    match source {
+        TraderSlotRef::Trader(index) => {
+            trader_slot_write(&mut inventory, index, target_stack.clone());
+        }
+        TraderSlotRef::Player(kind, slot) => {
+            player.with_inventory(|inv| set_slot(state, inv, kind, slot, target_stack.clone()));
+            queue_inventory_kind(state, player, kind);
+        }
+    }
+    store_trader_inventory(state, entity_id, inventory.clone());
+    queue_trader_contents(state, player, entity_id, &inventory);
+    persist_inventory(state, player);
+}
+
+fn player_currency_assets(state: &ServerState, player: &PlayerHandle) -> i32 {
+    let Some(assets) = state.assets.as_deref() else {
+        return 0;
+    };
+    player.with_inventory(|inventory| {
+        let mut total = 0;
+        for kind in ["hotbar", "backpack", "character"] {
+            if let Some(slots) = inventory.slots(kind) {
+                for stack in slots.iter().flatten() {
+                    if !stack_is_empty(stack) {
+                        total += crate::trading::currency_value(assets, stack)
+                            * stack.stack_size.unwrap_or(0);
+                    }
+                }
+            }
+        }
+        total
+    })
+}
+
+fn deduct_currency_from_player(
+    state: &ServerState,
+    player: &PlayerHandle,
+    mut units: i32,
+) {
+    let Some(assets) = state.assets.as_deref() else {
+        return;
+    };
+    if units <= 0 {
+        return;
+    }
+    let mut entries: Vec<(&'static str, i32, i32)> = Vec::new();
+    player.with_inventory(|inventory| {
+        for kind in ["hotbar", "backpack", "character"] {
+            let Some(slots) = inventory.slots(kind) else {
+                continue;
+            };
+            for (slot, stack) in slots.iter().enumerate() {
+                let Some(stack) = stack else { continue };
+                let value = crate::trading::currency_value(assets, stack);
+                if value != 0 {
+                    entries.push((kind, slot as i32, value));
+                }
+            }
+        }
+    });
+    // Vanilla `DeductFromEntity`: largest pieces first, then one larger piece
+    // when small change is missing.
+    entries.sort_by_key(|(_, _, value)| std::cmp::Reverse(*value));
+    player.with_inventory(|inventory| {
+        for (kind, slot, piece) in &entries {
+            if units <= 0 {
+                break;
+            }
+            let Some(mut stack) = slot_stack(state, inventory, kind, *slot) else {
+                continue;
+            };
+            let size = stack.stack_size.unwrap_or(0);
+            let mut remove = (*piece * size).min(units);
+            remove = (remove / *piece) * *piece;
+            if remove <= 0 {
+                continue;
+            }
+            stack.stack_size = Some(size - remove / *piece);
+            units -= remove;
+            set_slot(
+                state,
+                inventory,
+                kind,
+                *slot,
+                (stack.stack_size.unwrap_or(0) > 0).then_some(stack),
+            );
+        }
+        if units > 0 {
+            // Overshoot with one piece of the smallest available value; the
+            // change is returned as single-value gears below.
+            entries.sort_by_key(|(_, _, value)| *value);
+            for (kind, slot, piece) in &entries {
+                if units <= 0 {
+                    break;
+                }
+                let Some(mut stack) = slot_stack(state, inventory, kind, *slot) else {
+                    continue;
+                };
+                let size = stack.stack_size.unwrap_or(0);
+                let mut remove = (*piece).max((*piece * size).min(units));
+                remove = (remove / *piece) * *piece;
+                if remove <= 0 {
+                    continue;
+                }
+                stack.stack_size = Some(size - remove / *piece);
+                units -= remove;
+                set_slot(
+                    state,
+                    inventory,
+                    kind,
+                    *slot,
+                    (stack.stack_size.unwrap_or(0) > 0).then_some(stack),
+                );
+            }
+        }
+    });
+    if units < 0 {
+        if let Some(assets) = state.assets.as_deref() {
+            if let Some(stack) = crate::trading::gear_stack(assets, -units) {
+                give_station_stack(state, player, stack);
+            }
+        }
+    }
+}
+
+fn handle_trader_transaction(state: &ServerState, player: &PlayerHandle, entity_id: i64) {
+    if state.mobs.trading_player_uid(entity_id).as_deref() != Some(player.uid.as_str()) {
+        if let Some(inventory) = state.mobs.trader_inventory(entity_id) {
+            queue_trader_contents(state, player, entity_id, &inventory);
+        }
+        return;
+    }
+    let Some(mut inventory) = state.mobs.trader_inventory(entity_id) else {
+        return;
+    };
+    let Some(assets) = state.assets.as_deref() else {
+        return;
+    };
+    let player_assets = player_currency_assets(state, player);
+    let trader_assets = crate::trading::trader_assets(assets, &inventory);
+    let total_cost = crate::trading::total_cost(&inventory, assets);
+    let total_gain = crate::trading::total_gain(&inventory, assets);
+    if player_assets - total_cost + total_gain < 0
+        || trader_assets + total_cost - total_gain < 0
+    {
+        queue_trader_contents(state, player, entity_id, &inventory);
+        return;
+    }
+    // Stock checks, with per-trade-slot accumulation like vanilla.
+    let mut stocks: HashMap<usize, i32> = HashMap::new();
+    for index in crate::trading::BUYING_CART_SLOTS {
+        let (Some(stack), Some(trade)) = (&inventory.slots[index], &inventory.trade_items[index])
+        else {
+            continue;
+        };
+        let Some(selling_index) = crate::trading::SELLING_SLOTS.clone().find(|sell| {
+            inventory.trade_items[*sell].is_some()
+                && inventory.slots[*sell].as_ref().is_some_and(|slot| {
+                    crate::trading::stack_equals(
+                        assets,
+                        &crate::trading::saved_stack_to_proto(slot),
+                        &crate::trading::saved_stack_to_proto(stack),
+                        crate::trading::IGNORED_STACK_ATTRIBUTES,
+                    )
+                })
+        }) else {
+            queue_trader_contents(state, player, entity_id, &inventory);
+            return;
+        };
+        let selling_stock = inventory.trade_items[selling_index]
+            .as_ref()
+            .map(|trade| trade.stock)
+            .unwrap_or(0);
+        let stock = stocks.entry(selling_index).or_insert(selling_stock);
+        *stock -= stack.stack_size / trade.stack.stack_size.max(1);
+        if *stock < 0 {
+            queue_trader_contents(state, player, entity_id, &inventory);
+            return;
+        }
+    }
+    let mut demand_stocks: HashMap<usize, i32> = HashMap::new();
+    let mut sell_matches: HashMap<usize, usize> = HashMap::new();
+    for index in crate::trading::SELLING_CART_SLOTS {
+        let Some(stack) = &inventory.slots[index] else {
+            continue;
+        };
+        let player_stack = crate::trading::saved_stack_to_proto(stack);
+        let Some(buying_index) =
+            crate::trading::buying_conditions_index(&inventory, assets, &player_stack)
+        else {
+            queue_trader_contents(state, player, entity_id, &inventory);
+            return;
+        };
+        let trade = inventory.trade_items[buying_index]
+            .as_ref()
+            .expect("buying trade");
+        sell_matches.insert(index, buying_index);
+        let stock = demand_stocks.entry(buying_index).or_insert(trade.stock);
+        *stock -= stack.stack_size / trade.stack.stack_size.max(1);
+        if *stock < 0 {
+            queue_trader_contents(state, player, entity_id, &inventory);
+            return;
+        }
+    }
+    // `ITradeableCollectible.OnTryTrade` for locator maps: each map needs a
+    // fresh structure location within 350 blocks. This also stamps the
+    // position attributes that `ItemLocatorMap.OnDidTrade` writes.
+    for index in crate::trading::BUYING_CART_SLOTS {
+        let Some(stack) = inventory.slots[index].as_ref() else {
+            continue;
+        };
+        let stack = crate::trading::saved_stack_to_proto(stack);
+        let Some(code) = crate::trading::locator_code(assets, &stack) else {
+            continue;
+        };
+        let Some(trader_position) = state.mobs.trader_position(entity_id) else {
+            return;
+        };
+        let Some((position, region_x, region_z)) =
+            state
+                .mobs
+                .take_structure_location(&code, trader_position, 350)
+        else {
+            if let Some(trade) = &mut inventory.trade_items[index] {
+                trade.stock = 0;
+            }
+            if let Some(selling_index) = crate::trading::SELLING_SLOTS.clone().find(|sell| {
+                inventory.trade_items[*sell].as_ref().is_some_and(|trade| {
+                    crate::trading::stack_equals(
+                        assets,
+                        &crate::trading::saved_stack_to_proto(&trade.stack),
+                        &stack,
+                        crate::trading::IGNORED_STACK_ATTRIBUTES,
+                    )
+                })
+            }) {
+                if let Some(trade) = &mut inventory.trade_items[selling_index] {
+                    trade.stock = 0;
+                }
+            }
+            broadcast_trader_inventory(state, entity_id, &inventory);
+            queue_trader_contents(state, player, entity_id, &inventory);
+            return;
+        };
+        let mut stack = stack;
+        set_stack_int_attribute(&mut stack, "positionX", position.0);
+        set_stack_int_attribute(&mut stack, "positionY", position.1);
+        set_stack_int_attribute(&mut stack, "positionZ", position.2);
+        set_stack_int_attribute(&mut stack, "regionX", region_x);
+        set_stack_int_attribute(&mut stack, "regionZ", region_z);
+        inventory.slots[index] = Some(crate::trading::proto_to_saved(&stack));
+    }
+    // `HandleMoneyTransaction`.
+    let deduct = total_cost - total_gain;
+    if deduct > 0 {
+        deduct_currency_from_player(state, player, deduct);
+        crate::trading::give_to_trader(assets, &mut inventory, deduct);
+    } else if deduct < 0 {
+        if let Some(stack) = crate::trading::gear_stack(assets, -deduct) {
+            give_station_stack(state, player, stack);
+        }
+        crate::trading::deduct_from_trader(&mut inventory, -deduct);
+    }
+    // Hand over bought stacks, then consume sold stacks.
+    for index in crate::trading::BUYING_CART_SLOTS {
+        let Some(stack) = inventory.slots[index].take() else {
+            continue;
+        };
+        let cart_trade = inventory.trade_items[index].take();
+        if let Some(cart_trade) = cart_trade {
+            if let Some(selling_index) = crate::trading::SELLING_SLOTS.clone().find(|sell| {
+                inventory.trade_items[*sell].as_ref().is_some_and(|trade| {
+                    crate::trading::stack_equals(
+                        assets,
+                        &crate::trading::saved_stack_to_proto(&trade.stack),
+                        &crate::trading::saved_stack_to_proto(&cart_trade.stack),
+                        crate::trading::IGNORED_STACK_ATTRIBUTES,
+                    )
+                })
+            }) {
+                if let Some(trade) = &mut inventory.trade_items[selling_index] {
+                    trade.stock -= stack.stack_size / trade.stack.stack_size.max(1);
+                }
+            }
+        }
+        give_station_stack(
+            state,
+            player,
+            crate::trading::saved_stack_to_proto(&stack),
+        );
+    }
+    for index in crate::trading::SELLING_CART_SLOTS {
+        let Some(stack) = inventory.slots[index].take() else {
+            continue;
+        };
+        let Some(buying_index) = sell_matches.get(&index).copied() else {
+            continue;
+        };
+        if let Some(trade) = inventory.trade_items[buying_index].as_mut() {
+            let batch = trade.stack.stack_size.max(1);
+            trade.stock -= stack.stack_size / batch;
+        }
+        inventory.slots[index] = None;
+    }
+    store_trader_inventory(state, entity_id, inventory.clone());
+    broadcast_trader_inventory(state, entity_id, &inventory);
+    queue_trader_contents(state, player, entity_id, &inventory);
+    persist_inventory(state, player);
+    for kind in ["hotbar", "backpack", "character", "mouse"] {
+        queue_inventory_kind(state, player, kind);
+    }
+}
+
+fn handle_trader_inventory_packet(
+    state: &ServerState,
+    player: &PlayerHandle,
+    entity_id: i64,
+    packet_id: i32,
+    data: &[u8],
+) {
+    if state.mobs.trading_player_uid(entity_id).as_deref() != Some(player.uid.as_str()) {
+        if let Some(inventory) = state.mobs.trader_inventory(entity_id) {
+            queue_trader_contents(state, player, entity_id, &inventory);
+        }
+        return;
+    }
+    if let Ok(wrapper) = decode_padded::<proto::Client>(data) {
+        if let Some(activate) = wrapper.activate_inventory_slot.as_ref() {
+            handle_trader_activate(state, player, entity_id, activate);
+            return;
+        }
+        if let Some(move_stack) = wrapper.move_itemstack.as_ref() {
+            handle_trader_move(state, player, entity_id, move_stack);
+            return;
+        }
+        if let Some(flip) = wrapper.flipitemstacks.as_ref() {
+            handle_trader_flip(state, player, entity_id, flip);
+            return;
+        }
+    }
+    match packet_id {
+        7 => {
+            if let Ok(activate) = decode_padded::<proto::ActivateInventorySlot>(data) {
+                handle_trader_activate(state, player, entity_id, &activate);
+            }
+        }
+        8 => {
+            if let Ok(move_stack) = decode_padded::<proto::MoveItemstack>(data) {
+                handle_trader_move(state, player, entity_id, &move_stack);
+            }
+        }
+        9 => {
+            if let Ok(flip) = decode_padded::<proto::FlipItemstacks>(data) {
+                handle_trader_flip(state, player, entity_id, &flip);
+            }
+        }
+        _ => {}
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Auction house (`ModSystemAuction`)
+
+const AUCTION_STORAGE: i32 = SURVIVAL_STORAGE | STORAGE_BACKPACK;
+
+fn send_auction_join_summary(state: &ServerState, player: &PlayerHandle) {
+    let now_hours = state.world.total_seconds() as f64 / 3600.0;
+    let mut active = 0;
+    let mut sold = 0;
+    let mut expired = 0;
+    let mut enroute = 0;
+    let mut ready = 0;
+    for auction in state.auctions.all() {
+        if auction.buyer_uid.as_deref() == Some(player.uid.as_str()) {
+            if auction.retrievable_total_hours <= now_hours {
+                ready += 1;
+            } else {
+                enroute += 1;
+            }
+        }
+        if auction.seller_uid.as_deref() == Some(player.uid.as_str()) {
+            match auction.state {
+                crate::auction::STATE_ACTIVE => active += 1,
+                crate::auction::STATE_SOLD | crate::auction::STATE_SOLD_RETRIEVED => {
+                    sold += 1
+                }
+                crate::auction::STATE_EXPIRED => expired += 1,
+                _ => {}
+            }
+        }
+    }
+    if active + sold + expired + enroute + ready == 0 {
+        return;
+    }
+    let mut text = String::from("Auction House: You have\n");
+    if active > 0 {
+        text.push_str(&format!("{active} active auctions\n"));
+    }
+    if sold > 0 {
+        text.push_str(&format!("{sold} sold auctions\n"));
+    }
+    if expired > 0 {
+        text.push_str(&format!("{expired} expired auctions\n"));
+    }
+    if enroute > 0 {
+        text.push_str(&format!("{enroute} purchased auctions en-route\n"));
+    }
+    if ready > 0 {
+        text.push_str(&format!("{ready} purchased auctions ready for pick-up\n"));
+    }
+    player.outbound.push(Outbound::Frame(
+        packets::frame(
+            &packets::chat_line(text.trim_end(), 0, 7),
+            state.config.compress_packets(),
+        )
+        .into(),
+    ));
+}
+
+fn auction_slot_id(uid: &str) -> String {
+    format!("auctionslot-{uid}")
+}
+
+fn auction_slot_uid(inventory_id: &str, uid: &str) -> bool {
+    inventory_id == auction_slot_id(uid)
+}
+
+fn auction_slot_accepts(state: &ServerState, stack: &proto::ItemStack) -> bool {
+    if stack_is_empty(stack) {
+        return false;
+    }
+    if item_storage_flags(state, stack) & AUCTION_STORAGE == 0 {
+        return false;
+    }
+    // `ItemSlotAuction.CanHold` rejects a held bag that contains items.
+    if !held_bag_is_empty(stack) {
+        let is_bag = state
+            .assets
+            .as_deref()
+            .and_then(|assets| {
+                assets
+                    .item(stack.item_id.unwrap_or(0))
+                    .map(|item| item.storage_flags.unwrap_or(0))
+            })
+            .is_some_and(|flags| flags & STORAGE_BACKPACK != 0);
+        if is_bag {
+            return false;
+        }
+    }
+    true
+}
+
+fn queue_auction_packet(
+    state: &ServerState,
+    player: &PlayerHandle,
+    message_id: i32,
+    data: Vec<u8>,
+) {
+    let frame: Arc<[u8]> = packets::frame(
+        &packets::custom_packet(crate::auction::AUCTION_CHANNEL, message_id, data),
+        state.config.compress_packets(),
+    )
+    .into();
+    player.outbound.push(Outbound::Frame(frame));
+}
+
+fn send_auction_slot_contents(
+    state: &ServerState,
+    player: &PlayerHandle,
+    uid: &str,
+) {
+    let stack = state
+        .auctions
+        .slot(uid)
+        .map(|stack| stack)
+        .unwrap_or_else(empty_proto_stack);
+    let contents = proto::InventoryContents {
+        client_id: Some(player.client_id),
+        inventory_class: Some("InventoryGeneric".to_string()),
+        inventory_id: Some(auction_slot_id(uid)),
+        itemstacks: vec![stack],
+    };
+    let frame: Arc<[u8]> = packets::frame(
+        &packets::inventory_contents(contents),
+        state.config.compress_packets(),
+    )
+    .into();
+    player.outbound.push(Outbound::Frame(frame));
+}
+
+fn send_auction_list(
+    state: &ServerState,
+    player: &PlayerHandle,
+    auctions: Option<&[crate::auction::SavedAuction]>,
+    removed: Option<&[i64]>,
+    full_update: bool,
+    trader_debt: f32,
+) {
+    let data =
+        crate::auction::encode_list(auctions, removed, full_update, trader_debt);
+    queue_auction_packet(state, player, crate::auction::LIST_MESSAGE, data);
+}
+
+fn broadcast_auction_list(
+    state: &ServerState,
+    auctions: Option<&[crate::auction::SavedAuction]>,
+    removed: Option<&[i64]>,
+) {
+    let data = crate::auction::encode_list(auctions, removed, false, 0.0);
+    for uid in state.auctions.open_players() {
+        if let Some(player) = state.world.player_by_uid(&uid) {
+            queue_auction_packet(
+                state,
+                &player,
+                crate::auction::LIST_MESSAGE,
+                data.clone(),
+            );
+        }
+    }
+}
+
+fn send_auction_response(
+    state: &ServerState,
+    player: &PlayerHandle,
+    action: crate::auction::AuctionAction,
+    auction_id: i64,
+    at_auctioneer_entity_id: i64,
+    error_code: Option<&str>,
+    money_received: bool,
+    price: i32,
+) {
+    let _ = at_auctioneer_entity_id;
+    let data = crate::auction::encode_response(
+        action,
+        auction_id,
+        0,
+        error_code,
+        money_received,
+        price,
+    );
+    queue_auction_packet(state, player, crate::auction::RESPONSE_MESSAGE, data);
+}
+
+fn send_auction_debt(state: &ServerState, player: &PlayerHandle, uid: &str) {
+    let debt = state.auctions.debt(uid);
+    let data = crate::auction::encode_debt(debt);
+    queue_auction_packet(state, player, crate::auction::DEBT_MESSAGE, data);
+}
+
+fn auctioneer_in_range(state: &ServerState, player: &PlayerHandle, entity_id: i64) -> bool {
+    if !state.mobs.is_trading_entity(entity_id) || !state.mobs.trader_alive(entity_id) {
+        return false;
+    }
+    let Some(trader) = state.mobs.trader_position(entity_id) else {
+        return false;
+    };
+    let player = player.position();
+    let dx = player.x - trader.x;
+    let dy = player.y - trader.y;
+    let dz = player.z - trader.z;
+    // `IsInInteractionRangeOf(..., 0)` uses the picking range (5 blocks) plus
+    // the entity selection box. 6 blocks is the practical server-side test.
+    dx * dx + dy * dy + dz * dz <= 36.0
+}
+
+fn give_trader_money(state: &ServerState, entity_id: i64, units: i32) {
+    if units <= 0 {
+        return;
+    }
+    let Some(assets) = state.assets.as_deref() else {
+        return;
+    };
+    let Some(mut inventory) = state.mobs.trader_inventory(entity_id) else {
+        return;
+    };
+    crate::trading::give_to_trader(assets, &mut inventory, units);
+    store_trader_inventory(state, entity_id, inventory);
+}
+
+fn drop_auction_slot(state: &ServerState, player: &PlayerHandle) {
+    if let Some(stack) = state.auctions.leave(&player.uid) {
+        spawn_player_drop(state, player, stack);
+    }
+}
+
+/// Drop the staging slot without leaving the auction house (failed Place).
+fn drop_auction_slot_contents(state: &ServerState, player: &PlayerHandle) {
+    if let Some(stack) = state.auctions.take_slot(&player.uid) {
+        spawn_player_drop(state, player, stack);
+    }
+}
+
+async fn handle_auction_packet(
+    tx: &Arc<OutboundQueue>,
+    state: &ServerState,
+    player: &PlayerHandle,
+    data: Option<&[u8]>,
+) -> Result<()> {
+    let Some(data) = data else {
+        return Ok(());
+    };
+    let Some(packet) = crate::auction::decode_action(data) else {
+        return Ok(());
+    };
+    if !state.auctions.config.enabled {
+        return Ok(());
+    }
+    let uid = player.uid.clone();
+    let auctioneer_ok = auctioneer_in_range(state, player, packet.at_auctioneer_entity_id);
+    match packet.action {
+        crate::auction::AuctionAction::EnterAuctionHouse => {
+            if !auctioneer_ok {
+                return Ok(());
+            }
+            state.auctions.enter(&uid);
+            send_auction_slot_contents(state, player, &uid);
+            let auctions = state.auctions.all();
+            send_auction_list(
+                state,
+                player,
+                Some(&auctions),
+                None,
+                true,
+                state.auctions.debt(&uid),
+            );
+        }
+        crate::auction::AuctionAction::LeaveAuctionHouse => {
+            drop_auction_slot(state, player);
+        }
+        crate::auction::AuctionAction::PurchaseAuction => {
+            if !auctioneer_ok {
+                return Ok(());
+            }
+            let Some(auctioneer_pos) = state
+                .mobs
+                .trader_position(packet.at_auctioneer_entity_id)
+                .map(|pos| [pos.x, pos.y, pos.z])
+            else {
+                return Ok(());
+            };
+            let now_hours = state.world.total_seconds() as f64 / 3600.0;
+            let assets = player_currency_assets(state, player);
+            match state.auctions.purchase(
+                now_hours,
+                &uid,
+                &player.name,
+                assets,
+                auctioneer_pos,
+                packet.at_auctioneer_entity_id,
+                packet.auction_id,
+                packet.with_delivery,
+            ) {
+                Ok(outcome) => {
+                    deduct_currency_from_player(state, player, outcome.total_cost);
+                    give_trader_money(
+                        state,
+                        packet.at_auctioneer_entity_id,
+                        outcome.trader_credit,
+                    );
+                    persist_inventory(state, player);
+                    for kind in ["hotbar", "backpack", "character", "mouse"] {
+                        queue_inventory_kind(state, player, kind);
+                    }
+                    send_auction_response(
+                        state,
+                        player,
+                        packet.action,
+                        packet.auction_id,
+                        packet.at_auctioneer_entity_id,
+                        None,
+                        false,
+                        0,
+                    );
+                    broadcast_auction_list(state, Some(&[outcome.auction]), None);
+                }
+                Err(code) => {
+                    send_auction_response(
+                        state,
+                        player,
+                        packet.action,
+                        packet.auction_id,
+                        packet.at_auctioneer_entity_id,
+                        Some(code),
+                        false,
+                        0,
+                    );
+                }
+            }
+        }
+        crate::auction::AuctionAction::RetrieveAuction => {
+            if !auctioneer_ok {
+                return Ok(());
+            }
+            let now_hours = state.world.total_seconds() as f64 / 3600.0;
+            let position = player.position();
+            match state.auctions.retrieve(
+                now_hours,
+                &uid,
+                [position.x, position.y, position.z],
+                packet.at_auctioneer_entity_id,
+                packet.auction_id,
+            ) {
+                Ok(outcome) => {
+                    if let Some(stack) = outcome.item_stack {
+                        give_station_stack(state, player, stack);
+                    }
+                    if let Some(gears) = outcome.gears {
+                        if let (Some(assets), true) =
+                            (state.assets.as_deref(), gears > 0)
+                        {
+                            if let Some(stack) = crate::trading::gear_stack(assets, gears) {
+                                give_station_stack(state, player, stack);
+                            }
+                        }
+                    }
+                    let money_received = outcome.gears.is_some();
+                    if let Some(auction) = &outcome.updated {
+                        broadcast_auction_list(state, Some(&[auction.clone()]), None);
+                    }
+                    if let Some(removed) = outcome.removed {
+                        broadcast_auction_list(state, None, Some(&[removed]));
+                    }
+                    persist_inventory(state, player);
+                    for kind in ["hotbar", "backpack", "character", "mouse"] {
+                        queue_inventory_kind(state, player, kind);
+                    }
+                    send_auction_response(
+                        state,
+                        player,
+                        packet.action,
+                        packet.auction_id,
+                        packet.at_auctioneer_entity_id,
+                        None,
+                        money_received,
+                        0,
+                    );
+                }
+                Err(code) => {
+                    send_auction_response(
+                        state,
+                        player,
+                        packet.action,
+                        packet.auction_id,
+                        packet.at_auctioneer_entity_id,
+                        Some(code),
+                        false,
+                        0,
+                    );
+                }
+            }
+        }
+        crate::auction::AuctionAction::PlaceAuction => {
+            if !auctioneer_ok {
+                return Ok(());
+            }
+            let Some(slot) = state.auctions.slot(&uid) else {
+                send_auction_response(
+                    state,
+                    player,
+                    packet.action,
+                    packet.auction_id,
+                    packet.at_auctioneer_entity_id,
+                    Some("emptyauctionslot"),
+                    false,
+                    0,
+                );
+                return Ok(());
+            };
+            if stack_is_empty(&slot) {
+                send_auction_response(
+                    state,
+                    player,
+                    packet.action,
+                    packet.auction_id,
+                    packet.at_auctioneer_entity_id,
+                    Some("emptyauctionslot"),
+                    false,
+                    0,
+                );
+                return Ok(());
+            }
+            if packet.price < 1 {
+                send_auction_response(
+                    state,
+                    player,
+                    packet.action,
+                    packet.auction_id,
+                    packet.at_auctioneer_entity_id,
+                    Some("atleast1gear"),
+                    false,
+                    0,
+                );
+                return Ok(());
+            }
+            if packet.price > crate::auction::PRICE_MAX {
+                send_auction_response(
+                    state,
+                    player,
+                    packet.action,
+                    packet.auction_id,
+                    packet.at_auctioneer_entity_id,
+                    Some("lessthan10000gears"),
+                    false,
+                    0,
+                );
+                return Ok(());
+            }
+            let weeks = packet.duration_weeks.clamp(
+                crate::auction::DURATION_WEEKS_MIN,
+                crate::auction::DURATION_WEEKS_MAX,
+            );
+            let deposit = weeks / state.auctions.config.duration_weeks_mul.max(1);
+            if state.auctions.auctions_for_player(&uid)
+                >= state.auctions.config.max_auctions_per_player
+            {
+                drop_auction_slot_contents(state, player);
+                send_auction_slot_contents(state, player, &uid);
+                send_auction_response(
+                    state,
+                    player,
+                    packet.action,
+                    packet.auction_id,
+                    packet.at_auctioneer_entity_id,
+                    Some("toomanyauctions"),
+                    false,
+                    0,
+                );
+                send_auction_debt(state, player, &uid);
+                return Ok(());
+            }
+            if player_currency_assets(state, player) < deposit {
+                drop_auction_slot_contents(state, player);
+                send_auction_slot_contents(state, player, &uid);
+                send_auction_response(
+                    state,
+                    player,
+                    packet.action,
+                    packet.auction_id,
+                    packet.at_auctioneer_entity_id,
+                    Some("notenoughgears"),
+                    false,
+                    0,
+                );
+                send_auction_debt(state, player, &uid);
+                return Ok(());
+            }
+            let Some(auctioneer_pos) = state
+                .mobs
+                .trader_position(packet.at_auctioneer_entity_id)
+                .map(|pos| [pos.x, pos.y, pos.z])
+            else {
+                return Ok(());
+            };
+            let now_hours = state.world.total_seconds() as f64 / 3600.0;
+            match state.auctions.place(
+                now_hours,
+                &uid,
+                &player.name,
+                player.entity_id,
+                auctioneer_pos,
+                packet.at_auctioneer_entity_id,
+                slot,
+                packet.price,
+                weeks,
+            ) {
+                Ok((auction, deposit)) => {
+                    deduct_currency_from_player(state, player, deposit);
+                    give_trader_money(
+                        state,
+                        packet.at_auctioneer_entity_id,
+                        deposit,
+                    );
+                    state.auctions.set_slot(&uid, None);
+                    send_auction_slot_contents(state, player, &uid);
+                    persist_inventory(state, player);
+                    for kind in ["hotbar", "backpack", "character", "mouse"] {
+                        queue_inventory_kind(state, player, kind);
+                    }
+                    broadcast_auction_list(state, Some(&[auction]), None);
+                    send_auction_response(
+                        state,
+                        player,
+                        packet.action,
+                        packet.auction_id,
+                        packet.at_auctioneer_entity_id,
+                        None,
+                        false,
+                        0,
+                    );
+                    send_auction_debt(state, player, &uid);
+                }
+                Err(code) => {
+                    drop_auction_slot_contents(state, player);
+                    send_auction_slot_contents(state, player, &uid);
+                    send_auction_response(
+                        state,
+                        player,
+                        packet.action,
+                        packet.auction_id,
+                        packet.at_auctioneer_entity_id,
+                        Some(code),
+                        false,
+                        0,
+                    );
+                    send_auction_debt(state, player, &uid);
+                }
+            }
+        }
+    }
+    let _ = tx;
+    Ok(())
+}
+
+/// Five-second `ModSystemAuction.TickAuctions` equivalent.
+pub(crate) fn tick_auctions(state: &ServerState) {
+    let now_hours = state.world.total_seconds() as f64 / 3600.0;
+    let updated = state.auctions.tick(now_hours);
+    if !updated.is_empty() {
+        broadcast_auction_list(state, Some(&updated), None);
+    }
+}
+
+fn handle_auction_slot_activate(
+    state: &ServerState,
+    player: &PlayerHandle,
+    activate: &proto::ActivateInventorySlot,
+) {
+    let uid = player.uid.clone();
+    if activate.target_slot.unwrap_or(0) != 0 {
+        return;
+    }
+    let mut slot = state.auctions.slot(&uid);
+    let mut mouse = player.inventory().mouse.get(0).cloned().flatten();
+    let button = activate.mouse_button.unwrap_or(0);
+    let shift = (activate.modifiers.unwrap_or(0) & 2) != 0;
+    let wheel = activate.dir.unwrap_or(0);
+    if shift {
+        if let Some(stack) = slot.take() {
+            let leftover =
+                player.with_inventory(|inventory| add_to_inventory(state, inventory, stack));
+            slot = leftover;
+        }
+    } else {
+        match button {
+            1 => {
+                if player.game_mode() == 2 {
+                    if let Some(existing) = &slot {
+                        mouse = Some(existing.clone());
+                    }
+                }
+            }
+            2 => match (mouse.take(), slot.take()) {
+                (None, Some(mut existing)) => {
+                    let half = (existing.stack_size.unwrap_or(0) + 1) / 2;
+                    let mut taken = existing.clone();
+                    taken.stack_size = Some(half);
+                    mouse = Some(taken);
+                    let left = existing.stack_size.unwrap_or(0) - half;
+                    slot = (left > 0).then(|| {
+                        existing.stack_size = Some(left);
+                        existing
+                    });
+                }
+                (Some(mut mouse_stack), Some(mut target_stack)) => {
+                    if same_stack(&mouse_stack, &target_stack) {
+                        let max = max_stack_size(state, &target_stack);
+                        let room = (max - target_stack.stack_size.unwrap_or(0)).max(0);
+                        let moved = room.min(1).min(mouse_stack.stack_size.unwrap_or(0));
+                        if moved > 0 {
+                            target_stack.stack_size =
+                                Some(target_stack.stack_size.unwrap_or(0) + moved);
+                            mouse_stack.stack_size =
+                                Some(mouse_stack.stack_size.unwrap_or(0) - moved);
+                        } else if auction_slot_accepts(state, &mouse_stack) {
+                            std::mem::swap(&mut mouse_stack, &mut target_stack);
+                        }
+                    } else if auction_slot_accepts(state, &mouse_stack) {
+                        std::mem::swap(&mut mouse_stack, &mut target_stack);
+                    }
+                    mouse = (mouse_stack.stack_size.unwrap_or(0) > 0)
+                        .then_some(mouse_stack);
+                    slot = Some(target_stack);
+                }
+                (Some(mouse_stack), None) => {
+                    let max = max_stack_size(state, &mouse_stack);
+                    let size = mouse_stack.stack_size.unwrap_or(0);
+                    let moved = size.min(max).min(1);
+                    if moved > 0 {
+                        let mut placed = mouse_stack.clone();
+                        placed.stack_size = Some(moved);
+                        slot = Some(placed);
+                        mouse = (size > moved).then(|| {
+                            let mut rest = mouse_stack;
+                            rest.stack_size = Some(size - moved);
+                            rest
+                        });
+                    } else {
+                        mouse = Some(mouse_stack);
+                    }
+                }
+                (maybe_mouse, maybe_slot) => {
+                    mouse = maybe_mouse;
+                    slot = maybe_slot;
+                }
+            },
+            13 if wheel > 0 => {
+                if let Some(mut mouse_stack) = mouse.take() {
+                    let mut one = mouse_stack.clone();
+                    one.stack_size = Some(1);
+                    let leftover = merge_trader_target(
+                        state,
+                        &mut slot,
+                        one,
+                        1,
+                        auction_slot_accepts(state, &mouse_stack),
+                    );
+                    let moved = 1 - leftover
+                        .as_ref()
+                        .and_then(|stack| stack.stack_size)
+                        .unwrap_or(0);
+                    mouse_stack.stack_size =
+                        Some(mouse_stack.stack_size.unwrap_or(0) - moved);
+                    mouse = (mouse_stack.stack_size.unwrap_or(0) > 0)
+                        .then_some(mouse_stack);
+                }
+            }
+            13 => {
+                if let Some(mut target_stack) = slot.take() {
+                    let mut one = target_stack.clone();
+                    one.stack_size = Some(1);
+                    let leftover = merge_into_stack(state, &mut mouse, Some(one));
+                    let moved = 1 - leftover
+                        .as_ref()
+                        .and_then(|stack| stack.stack_size)
+                        .unwrap_or(0);
+                    target_stack.stack_size =
+                        Some(target_stack.stack_size.unwrap_or(0) - moved);
+                    slot = (target_stack.stack_size.unwrap_or(0) > 0)
+                        .then_some(target_stack);
+                }
+            }
+            _ => match (mouse.take(), slot.take()) {
+                (None, Some(existing)) => mouse = Some(existing),
+                (Some(mouse_stack), None) => {
+                    let max = max_stack_size(state, &mouse_stack);
+                    let size = mouse_stack.stack_size.unwrap_or(0);
+                    let moved = size.min(max);
+                    if moved > 0 {
+                        let mut placed = mouse_stack.clone();
+                        placed.stack_size = Some(moved);
+                        slot = Some(placed);
+                        mouse = (size > moved).then(|| {
+                            let mut rest = mouse_stack;
+                            rest.stack_size = Some(size - moved);
+                            rest
+                        });
+                    } else {
+                        mouse = Some(mouse_stack);
+                    }
+                }
+                (maybe_mouse, maybe_slot) => {
+                    let mut next_mouse = maybe_mouse;
+                    let mut next_slot = maybe_slot;
+                    if let (Some(mouse_stack), Some(target_stack)) =
+                        (next_mouse.as_ref(), next_slot.as_ref())
+                    {
+                        if same_stack(mouse_stack, target_stack) {
+                            let max = max_stack_size(state, target_stack);
+                            let room = (max - target_stack.stack_size.unwrap_or(0)).max(0);
+                            let moved = room.min(mouse_stack.stack_size.unwrap_or(0));
+                            if moved > 0 {
+                                let mut merged = target_stack.clone();
+                                merged.stack_size =
+                                    Some(merged.stack_size.unwrap_or(0) + moved);
+                                let left = mouse_stack.stack_size.unwrap_or(0) - moved;
+                                next_slot = Some(merged);
+                                next_mouse = (left > 0).then(|| {
+                                    let mut rest = mouse_stack.clone();
+                                    rest.stack_size = Some(left);
+                                    rest
+                                });
+                            }
+                        } else if auction_slot_accepts(state, mouse_stack) {
+                            std::mem::swap(&mut next_mouse, &mut next_slot);
+                        }
+                    }
+                    mouse = next_mouse;
+                    slot = next_slot;
+                }
+            },
+        }
+    }
+    state.auctions.set_slot(&uid, slot);
+    player.with_inventory(|inventory| inventory.mouse_set(mouse));
+    send_auction_slot_contents(state, player, &uid);
+    persist_inventory(state, player);
+    queue_inventory_kind(state, player, "mouse");
+    queue_inventory_kind(state, player, "hotbar");
+    queue_inventory_kind(state, player, "backpack");
+}
+
+#[derive(Clone, Copy)]
+enum AuctionSlotRef {
+    Auction,
+    Player(&'static str, i32),
+}
+
+fn resolve_auction_slot(
+    uid: &str,
+    inventory_id: Option<&str>,
+    slot: i32,
+) -> Option<AuctionSlotRef> {
+    let inventory_id = inventory_id?;
+    if auction_slot_uid(inventory_id, uid) {
+        return (slot == 0).then_some(AuctionSlotRef::Auction);
+    }
+    let kind = player_kind_static(inventory_kind(Some(inventory_id), uid)?)?;
+    (slot >= 0).then_some(AuctionSlotRef::Player(kind, slot))
+}
+
+fn handle_auction_slot_move(
+    state: &ServerState,
+    player: &PlayerHandle,
+    move_stack: &proto::MoveItemstack,
+) {
+    let uid = player.uid.clone();
+    let Some(source) = resolve_auction_slot(
+        &uid,
+        move_stack.source_inventory_id.as_deref(),
+        move_stack.source_slot.unwrap_or(0),
+    ) else {
+        return;
+    };
+    let Some(target) = resolve_auction_slot(
+        &uid,
+        move_stack.target_inventory_id.as_deref(),
+        move_stack.target_slot.unwrap_or(0),
+    ) else {
+        return;
+    };
+    if matches!(source, AuctionSlotRef::Auction)
+        && matches!(target, AuctionSlotRef::Auction)
+    {
+        return;
+    }
+    if !matches!(source, AuctionSlotRef::Auction)
+        && !matches!(target, AuctionSlotRef::Auction)
+    {
+        return;
+    }
+    let mut slot = state.auctions.slot(&uid);
+    let Some(moving) = (match source {
+        AuctionSlotRef::Auction => slot.clone(),
+        AuctionSlotRef::Player(kind, index) => {
+            player.with_inventory(|inventory| slot_stack(state, inventory, kind, index))
+        }
+    }) else {
+        return;
+    };
+    let requested = move_stack.quantity.unwrap_or(0);
+    let size = moving.stack_size.unwrap_or(0);
+    let move_count = if requested <= 0 { size } else { requested.min(size) };
+    if move_count <= 0 {
+        return;
+    }
+    let mut moved = moving.clone();
+    moved.stack_size = Some(move_count);
+    let mut player_kinds = Vec::new();
+    let leftover = match target {
+        AuctionSlotRef::Auction => {
+            let leftover = merge_trader_target(
+                state,
+                &mut slot,
+                moved,
+                move_count,
+                auction_slot_accepts(state, &moving),
+            );
+            leftover
+        }
+        AuctionSlotRef::Player(kind, index) => {
+            let mut target_stack =
+                player.with_inventory(|inventory| slot_stack(state, inventory, kind, index));
+            let can_hold = player.with_inventory(|inventory| {
+                slot_accepts_stack(state, inventory, kind, index, &moved)
+            });
+            let leftover = merge_trader_target(
+                state,
+                &mut target_stack,
+                moved,
+                move_count,
+                can_hold,
+            );
+            player.with_inventory(|inventory| {
+                set_slot(state, inventory, kind, index, target_stack)
+            });
+            player_kinds.push(kind);
+            leftover
+        }
+    };
+    let remaining = leftover.map_or(0, |stack| stack.stack_size.unwrap_or(0));
+    let taken = move_count - remaining;
+    if taken > 0 {
+        match source {
+            AuctionSlotRef::Auction => {
+                if let Some(stack) = &mut slot {
+                    stack.stack_size = Some(stack.stack_size.unwrap_or(0) - taken);
+                    if stack.stack_size.unwrap_or(0) <= 0 {
+                        slot = None;
+                    }
+                }
+            }
+            AuctionSlotRef::Player(kind, index) => {
+                player.with_inventory(|inventory| {
+                    let mut source_stack = slot_stack(state, inventory, kind, index);
+                    if let Some(stack) = &mut source_stack {
+                        stack.stack_size = Some(stack.stack_size.unwrap_or(0) - taken);
+                        if stack.stack_size.unwrap_or(0) <= 0 {
+                            source_stack = None;
+                        }
+                    }
+                    set_slot(state, inventory, kind, index, source_stack);
+                });
+                player_kinds.push(kind);
+            }
+        }
+    }
+    state.auctions.set_slot(&uid, slot);
+    send_auction_slot_contents(state, player, &uid);
+    persist_inventory(state, player);
+    player_kinds.sort_unstable();
+    player_kinds.dedup();
+    for kind in player_kinds {
+        queue_inventory_kind(state, player, kind);
+    }
+}
+
+fn handle_auction_slot_flip(
+    state: &ServerState,
+    player: &PlayerHandle,
+    flip: &proto::FlipItemstacks,
+) {
+    let uid = player.uid.clone();
+    let Some(source) = resolve_auction_slot(
+        &uid,
+        flip.source_inventory_id.as_deref(),
+        flip.source_slot.unwrap_or(0),
+    ) else {
+        return;
+    };
+    let Some(target) = resolve_auction_slot(
+        &uid,
+        flip.target_inventory_id.as_deref(),
+        flip.target_slot.unwrap_or(0),
+    ) else {
+        return;
+    };
+    if matches!(source, AuctionSlotRef::Auction)
+        && matches!(target, AuctionSlotRef::Auction)
+    {
+        return;
+    }
+    let mut slot = state.auctions.slot(&uid);
+    let source_stack = match source {
+        AuctionSlotRef::Auction => slot.clone(),
+        AuctionSlotRef::Player(kind, index) => {
+            player.with_inventory(|inventory| slot_stack(state, inventory, kind, index))
+        }
+    };
+    let target_stack = match target {
+        AuctionSlotRef::Auction => slot.clone(),
+        AuctionSlotRef::Player(kind, index) => {
+            player.with_inventory(|inventory| slot_stack(state, inventory, kind, index))
+        }
+    };
+    let target_ok = match (target, &source_stack) {
+        (_, None) => true,
+        (AuctionSlotRef::Auction, Some(stack)) => auction_slot_accepts(state, stack),
+        (AuctionSlotRef::Player(kind, index), Some(stack)) => player
+            .with_inventory(|inventory| {
+                slot_accepts_stack(state, inventory, kind, index, stack)
+            }),
+    };
+    let source_ok = match (source, &target_stack) {
+        (_, None) => true,
+        (AuctionSlotRef::Auction, Some(stack)) => auction_slot_accepts(state, stack),
+        (AuctionSlotRef::Player(kind, index), Some(stack)) => player
+            .with_inventory(|inventory| {
+                slot_accepts_stack(state, inventory, kind, index, stack)
+            }),
+    };
+    if !target_ok || !source_ok {
+        return;
+    }
+    if matches!(target, AuctionSlotRef::Auction) {
+        slot = source_stack.clone();
+    } else if let AuctionSlotRef::Player(kind, index) = target {
+        player.with_inventory(|inventory| {
+            set_slot(state, inventory, kind, index, source_stack.clone())
+        });
+        queue_inventory_kind(state, player, kind);
+    }
+    if matches!(source, AuctionSlotRef::Auction) {
+        slot = target_stack.clone();
+    } else if let AuctionSlotRef::Player(kind, index) = source {
+        player.with_inventory(|inventory| {
+            set_slot(state, inventory, kind, index, target_stack.clone())
+        });
+        queue_inventory_kind(state, player, kind);
+    }
+    state.auctions.set_slot(&uid, slot);
+    send_auction_slot_contents(state, player, &uid);
+    persist_inventory(state, player);
+}
+
+fn handle_auction_slot_packet(
+    state: &ServerState,
+    player: &PlayerHandle,
+    packet_id: i32,
+    data: &[u8],
+) {
+    if let Ok(wrapper) = decode_padded::<proto::Client>(data) {
+        if let Some(activate) = wrapper.activate_inventory_slot.as_ref() {
+            handle_auction_slot_activate(state, player, activate);
+            return;
+        }
+        if let Some(move_stack) = wrapper.move_itemstack.as_ref() {
+            handle_auction_slot_move(state, player, move_stack);
+            return;
+        }
+        if let Some(flip) = wrapper.flipitemstacks.as_ref() {
+            handle_auction_slot_flip(state, player, flip);
+            return;
+        }
+    }
+    match packet_id {
+        7 => {
+            if let Ok(activate) = decode_padded::<proto::ActivateInventorySlot>(data) {
+                handle_auction_slot_activate(state, player, &activate);
+            }
+        }
+        8 => {
+            if let Ok(move_stack) = decode_padded::<proto::MoveItemstack>(data) {
+                handle_auction_slot_move(state, player, &move_stack);
+            }
+        }
+        9 => {
+            if let Ok(flip) = decode_padded::<proto::FlipItemstacks>(data) {
+                handle_auction_slot_flip(state, player, &flip);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn normalize_stack(stack: Option<proto::ItemStack>) -> Option<proto::ItemStack> {
@@ -25356,9 +27596,19 @@ async fn send_world_load(
             tx,
             state,
             &packets::network_channels(proto::NetworkChannels {
-                channel_ids: vec![1, CHAR_SELECTION_CHANNEL, 19, 20, 23, 25, 28],
+                channel_ids: vec![
+                    1,
+                    crate::auction::AUCTION_CHANNEL,
+                    CHAR_SELECTION_CHANNEL,
+                    19,
+                    20,
+                    23,
+                    25,
+                    28,
+                ],
                 channel_names: vec![
                     "EntityAnims".to_string(),
+                    "auctionHouse".to_string(),
                     "charselection".to_string(),
                     "rifts".to_string(),
                     "riftWeather".to_string(),
@@ -31301,6 +33551,475 @@ mod tests {
             "unexpected stairs orientation {code}"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn trader_selling_cart_moves_and_flips() {
+        let (state, dir) = real_asset_state("trader-cart");
+        let trader = state
+            .mobs
+            .spawn(
+                "trader-female-commodities-temperate",
+                Position {
+                    x: 0.5,
+                    y: 100.5,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+            )
+            .expect("spawn trader");
+        let player = test_player_handle(&state, 2, 12, "Cart Tester", "trader-cart-uid");
+        player.set_position(Position {
+            x: 0.5,
+            y: 100.0,
+            z: 1.5,
+            yaw: 0.0,
+            pitch: 0.0,
+        });
+        let ((_buying_slot, buying_stack, _), _) = state
+            .mobs
+            .update_trader_inventory(trader.entity_id, |inventory| {
+                let slot = crate::trading::BUYING_SLOTS
+                    .clone()
+                    .find(|index| inventory.slots[*index].is_some())
+                    .expect("stocked buying slot");
+                let trade = inventory.trade_items[slot].as_mut().unwrap();
+                trade.stock = 4;
+                trade.stack.stack_size = 1;
+                inventory.slots[slot].as_mut().unwrap().stack_size = 1;
+                (
+                    slot,
+                    inventory.slots[slot].clone().unwrap(),
+                    inventory.trade_items[slot].as_ref().unwrap().price,
+                )
+            })
+            .unwrap();
+        player.with_inventory(|inventory| {
+            inventory.set_hotbar(
+                0,
+                Some(crate::trading::saved_stack_to_proto(&buying_stack)),
+            );
+        });
+        handle_trader_open(&state, &player, trader.entity_id);
+        let uid = player.uid.clone();
+        let destination = trader_inventory_id(trader.entity_id);
+        handle_trader_move(
+            &state,
+            &player,
+            trader.entity_id,
+            &proto::MoveItemstack {
+                source_inventory_id: Some(format!("hotbar-{uid}")),
+                target_inventory_id: Some(destination.clone()),
+                source_slot: Some(0),
+                target_slot: Some(crate::trading::SELLING_CART_SLOTS.start as i32),
+                quantity: Some(1),
+                ..Default::default()
+            },
+        );
+        let inventory = state.mobs.trader_inventory(trader.entity_id).unwrap();
+        assert!(inventory.slots[crate::trading::SELLING_CART_SLOTS.start].is_some());
+        assert!(player
+            .with_inventory(|inventory| inventory.hotbar[0].is_none()));
+        handle_trader_flip(
+            &state,
+            &player,
+            trader.entity_id,
+            &proto::FlipItemstacks {
+                source_inventory_id: Some(destination),
+                target_inventory_id: Some(format!("hotbar-{uid}")),
+                source_slot: Some(crate::trading::SELLING_CART_SLOTS.start as i32),
+                target_slot: Some(1),
+                ..Default::default()
+            },
+        );
+        let inventory = state.mobs.trader_inventory(trader.entity_id).unwrap();
+        assert!(inventory.slots[crate::trading::SELLING_CART_SLOTS.start].is_none());
+        assert!(player
+            .with_inventory(|inventory| inventory.hotbar[1].is_some()));
+        // Shift-click from a player inventory lands in the selling cart.
+        let leftover = insert_stack_into_trader_cart(
+            &state,
+            &player,
+            trader.entity_id,
+            crate::trading::saved_stack_to_proto(&buying_stack),
+        );
+        assert!(leftover.is_none());
+        assert!(state
+            .mobs
+            .trader_inventory(trader.entity_id)
+            .unwrap()
+            .slots[crate::trading::SELLING_CART_SLOTS.start]
+            .is_some());
+        // Left-click a cart slot picks it up; right-click puts one back.
+        let cart_slot = crate::trading::SELLING_CART_SLOTS.start as i32;
+        player.with_inventory(|inventory| inventory.mouse_set(None));
+        let click = proto::ActivateInventorySlot {
+            target_inventory_id: Some(trader_inventory_id(trader.entity_id)),
+            target_slot: Some(cart_slot),
+            mouse_button: Some(0),
+            ..Default::default()
+        };
+        handle_trader_activate(&state, &player, trader.entity_id, &click);
+        assert!(player.with_inventory(|inventory| inventory.mouse[0].is_some()));
+        assert!(state
+            .mobs
+            .trader_inventory(trader.entity_id)
+            .unwrap()
+            .slots[crate::trading::SELLING_CART_SLOTS.start]
+            .is_none());
+        let right = proto::ActivateInventorySlot {
+            mouse_button: Some(2),
+            ..click.clone()
+        };
+        handle_trader_activate(&state, &player, trader.entity_id, &right);
+        assert!(state
+            .mobs
+            .trader_inventory(trader.entity_id)
+            .unwrap()
+            .slots[crate::trading::SELLING_CART_SLOTS.start]
+            .is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn auction_staging_slot_moves_and_flips() {
+        let (state, dir) = real_asset_state("auction-slot");
+        let assets = state.assets.as_ref().unwrap();
+        let ingot = assets
+            .item_by_code("ingot-copper")
+            .unwrap()
+            .item_id
+            .unwrap();
+        let player = test_player_handle(&state, 31, 131, "Lister", "auction-lister");
+        player.with_inventory(|inventory| {
+            inventory.set_hotbar(
+                0,
+                Some(proto::ItemStack {
+                    item_class: Some(1),
+                    item_id: Some(ingot),
+                    stack_size: Some(1),
+                    attributes: None,
+                }),
+            );
+        });
+        state.auctions.enter(&player.uid);
+        let uid = player.uid.clone();
+        handle_auction_slot_move(
+            &state,
+            &player,
+            &proto::MoveItemstack {
+                source_inventory_id: Some(format!("hotbar-{uid}")),
+                target_inventory_id: Some(auction_slot_id(&uid)),
+                source_slot: Some(0),
+                target_slot: Some(0),
+                quantity: Some(1),
+                ..Default::default()
+            },
+        );
+        assert!(state.auctions.slot(&uid).is_some());
+        assert!(player.with_inventory(|inventory| inventory.hotbar[0].is_none()));
+        handle_auction_slot_flip(
+            &state,
+            &player,
+            &proto::FlipItemstacks {
+                source_inventory_id: Some(auction_slot_id(&uid)),
+                target_inventory_id: Some(format!("hotbar-{uid}")),
+                source_slot: Some(0),
+                target_slot: Some(1),
+                ..Default::default()
+            },
+        );
+        assert!(state.auctions.slot(&uid).is_none());
+        assert!(player.with_inventory(|inventory| inventory.hotbar[1].is_some()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn auction_places_purchases_and_pays_out() {
+        let (state, dir) = real_asset_state("auction-flow");
+        let assets = state.assets.as_ref().unwrap();
+        let gear = assets
+            .item_by_code("gear-rusty")
+            .unwrap()
+            .item_id
+            .unwrap();
+        let ingot = assets
+            .item_by_code("ingot-copper")
+            .unwrap()
+            .item_id
+            .unwrap();
+        let trader = state
+            .mobs
+            .spawn(
+                "trader-female-commodities-temperate",
+                Position {
+                    x: 0.5,
+                    y: 100.5,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+            )
+            .expect("spawn trader");
+        let seller = test_player_handle(&state, 21, 121, "Seller", "auction-seller");
+        seller.set_position(Position {
+            x: 0.5,
+            y: 100.0,
+            z: 1.5,
+            yaw: 0.0,
+            pitch: 0.0,
+        });
+        seller.with_inventory(|inventory| {
+            inventory.set_hotbar(
+                0,
+                Some(proto::ItemStack {
+                    item_class: Some(1),
+                    item_id: Some(gear),
+                    stack_size: Some(100),
+                    attributes: None,
+                }),
+            );
+        });
+        let enter = crate::auction::encode_action(&crate::auction::AuctionActionPacket {
+            action: crate::auction::AuctionAction::EnterAuctionHouse,
+            auction_id: 0,
+            at_auctioneer_entity_id: trader.entity_id,
+            duration_weeks: 0,
+            price: 0,
+            with_delivery: false,
+        });
+        handle_auction_packet(&seller.outbound, &state, &seller, Some(&enter))
+            .await
+            .unwrap();
+        assert!(state.auctions.is_open(&seller.uid));
+        state.auctions.set_slot(
+            &seller.uid,
+            Some(proto::ItemStack {
+                item_class: Some(1),
+                item_id: Some(ingot),
+                stack_size: Some(1),
+                attributes: None,
+            }),
+        );
+        let place = crate::auction::encode_action(&crate::auction::AuctionActionPacket {
+            action: crate::auction::AuctionAction::PlaceAuction,
+            auction_id: 0,
+            at_auctioneer_entity_id: trader.entity_id,
+            duration_weeks: 5,
+            price: 100,
+            with_delivery: false,
+        });
+        handle_auction_packet(&seller.outbound, &state, &seller, Some(&place))
+            .await
+            .unwrap();
+        let auctions = state.auctions.all();
+        assert_eq!(auctions.len(), 1);
+        assert_eq!(auctions[0].state, crate::auction::STATE_ACTIVE);
+        assert!(state.auctions.slot(&seller.uid).is_none());
+        assert_eq!(player_currency_assets(&state, &seller), 99);
+
+        let buyer = test_player_handle(&state, 22, 122, "Buyer", "auction-buyer");
+        buyer.set_position(Position {
+            x: 0.5,
+            y: 100.0,
+            z: 1.5,
+            yaw: 0.0,
+            pitch: 0.0,
+        });
+        buyer.with_inventory(|inventory| {
+            inventory.set_hotbar(
+                0,
+                Some(proto::ItemStack {
+                    item_class: Some(1),
+                    item_id: Some(gear),
+                    stack_size: Some(200),
+                    attributes: None,
+                }),
+            );
+        });
+        handle_auction_packet(&buyer.outbound, &state, &buyer, Some(&enter))
+            .await
+            .unwrap();
+        let purchase_action =
+            crate::auction::encode_action(&crate::auction::AuctionActionPacket {
+                action: crate::auction::AuctionAction::PurchaseAuction,
+                auction_id: auctions[0].auction_id,
+                at_auctioneer_entity_id: trader.entity_id,
+                duration_weeks: 0,
+                price: 0,
+                with_delivery: false,
+            });
+        handle_auction_packet(&buyer.outbound, &state, &buyer, Some(&purchase_action))
+            .await
+            .unwrap();
+        assert_eq!(
+            state.auctions.all()[0].state,
+            crate::auction::STATE_SOLD
+        );
+        assert_eq!(player_currency_assets(&state, &buyer), 100);
+
+        state.world.advance(100 * 3600);
+        let retrieve = crate::auction::encode_action(&crate::auction::AuctionActionPacket {
+            action: crate::auction::AuctionAction::RetrieveAuction,
+            auction_id: auctions[0].auction_id,
+            at_auctioneer_entity_id: trader.entity_id,
+            duration_weeks: 0,
+            price: 0,
+            with_delivery: false,
+        });
+        handle_auction_packet(&buyer.outbound, &state, &buyer, Some(&retrieve))
+            .await
+            .unwrap();
+        assert!(buyer.with_inventory(|inventory| inventory
+            .hotbar
+            .iter()
+            .chain(inventory.backpack.iter())
+            .flatten()
+            .any(|stack| stack.item_id == Some(ingot))));
+        assert_eq!(
+            state.auctions.all()[0].state,
+            crate::auction::STATE_SOLD_RETRIEVED
+        );
+        handle_auction_packet(&seller.outbound, &state, &seller, Some(&retrieve))
+            .await
+            .unwrap();
+        assert_eq!(player_currency_assets(&state, &seller), 99 + 90);
+        assert!(state.auctions.all().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn trader_buys_and_sells_with_vanilla_currency() {
+        let (state, dir) = real_asset_state("trader-trade");
+        let assets = state.assets.as_ref().unwrap();
+        let gear = assets
+            .item_by_code("gear-rusty")
+            .unwrap()
+            .item_id
+            .unwrap();
+        let trader = state
+            .mobs
+            .spawn(
+                "trader-female-commodities-temperate",
+                Position {
+                    x: 0.5,
+                    y: 100.5,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+            )
+            .expect("spawn trader");
+        let player = test_player_handle(&state, 1, 11, "Trader Tester", "trader-test-uid");
+        player.set_position(Position {
+            x: 0.5,
+            y: 100.0,
+            z: 1.5,
+            yaw: 0.0,
+            pitch: 0.0,
+        });
+        player.with_inventory(|inventory| {
+            inventory.set_hotbar(
+                0,
+                Some(proto::ItemStack {
+                    item_class: Some(1),
+                    item_id: Some(gear),
+                    stack_size: Some(100),
+                    attributes: None,
+                }),
+            );
+        });
+
+        // Make the selected trade cheap and deterministic.
+        let ((selling_slot, selling_stack, selling_price), _) = state
+            .mobs
+            .update_trader_inventory(trader.entity_id, |inventory| {
+                let slot = crate::trading::SELLING_SLOTS
+                    .clone()
+                    .find(|index| {
+                        inventory.slots[*index].is_some()
+                            && inventory.trade_items[*index].is_some()
+                    })
+                    .expect("stocked selling slot");
+                let trade = inventory.trade_items[slot].as_mut().unwrap();
+                trade.price = 5;
+                trade.stock = 4;
+                trade.stack.stack_size = 1;
+                inventory.slots[slot].as_mut().unwrap().stack_size = 1;
+                (slot, inventory.slots[slot].clone().unwrap(), 5)
+            })
+            .expect("trader inventory");
+        handle_trader_open(&state, &player, trader.entity_id);
+        assert_eq!(
+            state.mobs.trading_player_uid(trader.entity_id).as_deref(),
+            Some("trader-test-uid")
+        );
+        let activate = proto::ActivateInventorySlot {
+            target_inventory_id: Some(trader_inventory_id(trader.entity_id)),
+            target_slot: Some(selling_slot as i32),
+            mouse_button: Some(0),
+            ..Default::default()
+        };
+        handle_trader_activate(&state, &player, trader.entity_id, &activate);
+        let before = player_currency_assets(&state, &player);
+        handle_trader_transaction(&state, &player, trader.entity_id);
+        assert_eq!(player_currency_assets(&state, &player), before - selling_price);
+        let inventory = state.mobs.trader_inventory(trader.entity_id).unwrap();
+        assert!(inventory.slots[crate::trading::BUYING_CART_SLOTS.start].is_none());
+        assert_eq!(
+            inventory.trade_items[selling_slot].as_ref().unwrap().stock,
+            3
+        );
+        let bought = player.with_inventory(|inventory| {
+            inventory
+                .slots("hotbar")
+                .unwrap()
+                .iter()
+                .chain(inventory.slots("backpack").unwrap())
+                .flatten()
+                .any(|stack| {
+                    stack.item_class.unwrap_or(0) == selling_stack.item_class
+                        && stack.item_id.unwrap_or(0) == selling_stack.item_id
+                })
+        });
+        assert!(bought, "bought stack should be in the player inventory");
+
+        // Sell one matching batch back to the trader for 3 gears.
+        let ((buying_slot, buying_stack, buying_price), _) =
+            state
+                .mobs
+                .update_trader_inventory(trader.entity_id, |inventory| {
+                    let slot = crate::trading::BUYING_SLOTS
+                        .clone()
+                        .find(|index| inventory.slots[*index].is_some())
+                        .expect("stocked buying slot");
+                    let trade = inventory.trade_items[slot].as_mut().unwrap();
+                    trade.price = 3;
+                    trade.stock = 4;
+                    trade.stack.stack_size = 1;
+                    inventory.slots[slot].as_mut().unwrap().stack_size = 1;
+                    (slot, inventory.slots[slot].clone().unwrap(), 3)
+                })
+                .unwrap();
+        let before = player_currency_assets(&state, &player);
+        state
+            .mobs
+            .update_trader_inventory(trader.entity_id, |inventory| {
+                inventory.slots[crate::trading::SELLING_CART_SLOTS.start] =
+                    Some(buying_stack.clone());
+            })
+            .unwrap();
+        handle_trader_transaction(&state, &player, trader.entity_id);
+        assert!(player_currency_assets(&state, &player) >= before + buying_price);
+        let inventory = state.mobs.trader_inventory(trader.entity_id).unwrap();
+        assert_eq!(
+            inventory.trade_items[buying_slot].as_ref().unwrap().stock,
+            3
+        );
+        assert!(inventory.slots[crate::trading::SELLING_CART_SLOTS.start].is_none());
+        let _ = selling_stack;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

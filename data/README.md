@@ -28,6 +28,7 @@ entity types and both tag registries.
 | `entity-ai.json` | official entity definitions + compiled entity data | `tools/gen_entity_ai.sh` |
 | `character-classes.json` | `survival/config/characterclasses.json` and `traits.json` | `tools/gen_character_classes.sh` |
 | `weather-assets.json` | official weather asset configuration | copied from the extracted client assets |
+| `tradelists/*.json` | official trader/villager buy/sell lists | copied from `extracted-client/assets/survival/config/tradelists` |
 | `../crates/vs-worldgen/data/*.json` | official worldgen block layers, strata, deposits and tree data | extracted from the official worldgen assets |
 
 `weather-assets.json` is embedded at compile time by `vs-server`, so it is part
