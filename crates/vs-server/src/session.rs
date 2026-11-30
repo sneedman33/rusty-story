@@ -103,7 +103,7 @@ fn decode_client_packet(payload: &[u8]) -> Result<proto::Client, prost::DecodeEr
     decode_padded(payload)
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct CharacterSelection {
     did_select: bool,
     character_class: Option<String>,
@@ -233,6 +233,36 @@ fn decode_character_selection(data: &[u8]) -> Option<CharacterSelection> {
         }
     }
     Some(selection)
+}
+
+/// Last-resort decoder for real-client character selections whose protobuf
+/// layout differs from the hand-built fixture packets. The class code is a
+/// plain UTF-8 string; finding a known class code is enough to persist the
+/// selection even when optional skin/clothes fields cannot be decoded.
+fn decode_character_selection_lenient(
+    state: &ServerState,
+    data: &[u8],
+) -> Option<CharacterSelection> {
+    for code in state.classes.codes() {
+        if data
+            .windows(code.len())
+            .any(|window| window == code.as_bytes())
+        {
+            return Some(CharacterSelection {
+                did_select: true,
+                character_class: Some(code),
+                ..Default::default()
+            });
+        }
+    }
+    None
+}
+
+fn debug_hex(data: &[u8]) -> String {
+    data.iter()
+        .take(160)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Decode the survival mod's protobuf-net `BeamPlacePacket`.
@@ -4611,41 +4641,58 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 let Some(custom) = client.custom_packet.as_ref() else {
                     continue;
                 };
-                if state.world.player(client_id).is_none()
-                    && custom.channel_id == Some(CHAR_SELECTION_CHANNEL)
-                    && (CHAR_SELECTION_PACKET..=2).contains(&custom.message_id.unwrap_or(-1))
-                {
-                    if let Some(selection) = custom
-                        .data
-                        .as_ref()
-                        .and_then(|data| decode_character_selection(data))
-                    {
-                        if selection.did_select {
-                            if let Some(player) = player.as_ref() {
-                                let mut selected_class = selection
-                                    .character_class
-                                    .clone()
-                                    .unwrap_or_else(|| state.classes.default_code().to_string());
-                                if state.classes.class(&selected_class).is_none() {
-                                    selected_class = state.classes.default_code().to_string();
+                debug!(
+                    "client {client_id} custom packet channel={:?} message={:?} len={}",
+                    custom.channel_id,
+                    custom.message_id,
+                    custom.data.as_ref().map_or(0, Vec::len)
+                );
+                if state.world.player(client_id).is_none() {
+                    let data = custom.data.as_deref();
+                    let char_channel = custom.channel_id == Some(CHAR_SELECTION_CHANNEL)
+                        && (CHAR_SELECTION_PACKET..=2).contains(&custom.message_id.unwrap_or(-1));
+                    let lenient =
+                        data.and_then(|data| decode_character_selection_lenient(&state, data));
+                    if char_channel || lenient.is_some() {
+                        let parsed = data.and_then(|data| {
+                            decode_character_selection(data).or_else(|| {
+                                if lenient.is_none() {
+                                    debug!(
+                                        "client {client_id} unparsed pre-playing selection data: {}",
+                                        debug_hex(data)
+                                    );
                                 }
-                                state.world.set_character(
-                                    &player.uid,
-                                    SavedCharacter {
-                                        skin_parts: selection.skin_parts.clone(),
-                                        character_class: Some(selected_class),
-                                        voice_type: selection.voice_type.clone(),
-                                        voice_pitch: selection.voice_pitch.clone(),
-                                    },
-                                );
-                                debug!(
-                                    "client {client_id} selected a character before ClientPlaying; \
-                                     acknowledged and deferring gear until the player is created"
-                                );
-                                // Acknowledge immediately: the client may wait
-                                // for this state before sending ClientPlaying.
-                                send_character_selected_state(&tx, &state, true).await?;
-                                pending_character_selection = Some(selection);
+                                lenient.clone()
+                            })
+                        });
+                        if let Some(selection) = parsed {
+                            if selection.did_select {
+                                if let Some(player) = player.as_ref() {
+                                    let mut selected_class = selection
+                                        .character_class
+                                        .clone()
+                                        .unwrap_or_else(|| state.classes.default_code().to_string());
+                                    if state.classes.class(&selected_class).is_none() {
+                                        selected_class = state.classes.default_code().to_string();
+                                    }
+                                    state.world.set_character(
+                                        &player.uid,
+                                        SavedCharacter {
+                                            skin_parts: selection.skin_parts.clone(),
+                                            character_class: Some(selected_class),
+                                            voice_type: selection.voice_type.clone(),
+                                            voice_pitch: selection.voice_pitch.clone(),
+                                        },
+                                    );
+                                    debug!(
+                                        "client {client_id} selected a character before ClientPlaying; \
+                                         acknowledged and deferring gear until the player is created"
+                                    );
+                                    // Acknowledge immediately: the client may wait
+                                    // for this state before sending ClientPlaying.
+                                    send_character_selected_state(&tx, &state, true).await?;
+                                    pending_character_selection = Some(selection);
+                                }
                             }
                         }
                     }
@@ -4724,12 +4771,24 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 {
                     continue;
                 }
-                let Some(selection) = custom
-                    .data
-                    .as_ref()
-                    .and_then(|data| decode_character_selection(data))
-                else {
-                    debug!("client {client_id} sent an undecodable character selection");
+                debug!(
+                    "client {client_id} character selection channel={:?} message={:?} len={}",
+                    custom.channel_id,
+                    custom.message_id,
+                    custom.data.as_ref().map_or(0, Vec::len)
+                );
+                let Some(selection) = custom.data.as_ref().and_then(|data| {
+                    decode_character_selection(data).or_else(|| {
+                        let fallback = decode_character_selection_lenient(&state, data);
+                        if fallback.is_none() {
+                            debug!(
+                                "client {client_id} undecodable character selection data: {}",
+                                debug_hex(data)
+                            );
+                        }
+                        fallback
+                    })
+                }) else {
                     continue;
                 };
                 if !selection.did_select {
@@ -6582,12 +6641,13 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 break;
             }
             34 => {
+                // Vanilla only sets `FallBackToTcp`; it keeps the UDP endpoint.
+                // Removing the endpoint made every later client position arrive
+                // as "unknown endpoint", freezing chunk streaming and block
+                // interactions.
                 debug!("client {client_id} requested TCP position updates");
                 if let Some(handle) = state.world.player(client_id) {
                     handle.mark_position_fallback();
-                }
-                if let Some(udp) = &state.udp {
-                    udp.remove_client(client_id);
                 }
             }
             35 => {
