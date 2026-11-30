@@ -1442,9 +1442,71 @@ pub fn try_place_worldgen_with_face(
     y: i32,
     z: i32,
     rnd: &mut LcgRandom,
-    _face: (i32, i32, i32),
+    face: (i32, i32, i32),
 ) -> bool {
+    let code = world.block_code(id).unwrap_or("");
+    if code.starts_with("mushroom-") && matching_side(code, face).is_some() {
+        return try_place_side_mushroom(world, id, x, y, z, face);
+    }
     try_place_worldgen(world, id, x, y, z, rnd)
+}
+
+/// `BlockFacing` code for a horizontal vector, matching the `side` variant
+/// used by `mushroom-*` and other `HorizontalAttachable` blocks.
+fn face_code(face: (i32, i32, i32)) -> Option<&'static str> {
+    match face {
+        (0, 0, -1) => Some("north"),
+        (1, 0, 0) => Some("east"),
+        (0, 0, 1) => Some("south"),
+        (-1, 0, 0) => Some("west"),
+        _ => None,
+    }
+}
+
+fn matching_side(code: &str, face: (i32, i32, i32)) -> Option<&'static str> {
+    let side = face_code(face)?;
+    let suffix = code.rsplit('-').next()?;
+    matches!(suffix, "north" | "east" | "south" | "west").then_some(side)
+}
+
+/// Place an on-tree mushroom at the air block next to a log. Vanilla does this
+/// through a `BlockEntityMycelium` on the log, but the static worldgen form is
+/// the same: the `side` variant must point back at the host log. Using the
+/// default `-north` variant here made east/south/west mushrooms render
+/// detached in the air.
+fn try_place_side_mushroom(
+    world: &mut dyn PatchWorld,
+    id: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: (i32, i32, i32),
+) -> bool {
+    if world.get_block(x, y, z) != 0 {
+        return false;
+    }
+    let Some(side) = matching_side(world.block_code(id).unwrap_or(""), face) else {
+        return false;
+    };
+    let host = world.get_block(x + face.0, y + face.1, z + face.2);
+    let Some(host_code) = world.block_code(host) else {
+        return false;
+    };
+    if !host_code.starts_with("log-") || host_code.starts_with("log-resin-") {
+        return false;
+    }
+    let Some(code) = world.block_code(id) else {
+        return false;
+    };
+    let Some((base, _)) = code.rsplit_once('-') else {
+        return false;
+    };
+    let oriented = format!("{base}-{side}");
+    let Some(oriented_id) = world.block_id(&oriented) else {
+        return false;
+    };
+    world.set_block(x, y, z, oriented_id);
+    true
 }
 
 pub fn try_place_worldgen(
@@ -1898,6 +1960,11 @@ mod tests {
                 4 => Some("loosestones-meteorite-iron-free"),
                 5 => Some("loosestones-suevite-free"),
                 10 => Some("meteorite-iron"),
+                20 => Some("mushroom-beardedtooth-normal-north"),
+                21 => Some("mushroom-beardedtooth-normal-east"),
+                22 => Some("mushroom-beardedtooth-normal-south"),
+                23 => Some("mushroom-beardedtooth-normal-west"),
+                30 => Some("log-oak-grown-north"),
                 _ => None,
             }
         }
@@ -1906,6 +1973,11 @@ mod tests {
                 "rock-suevite" => Some(2),
                 "loosestones-meteorite-iron-free" => Some(4),
                 "loosestones-suevite-free" => Some(5),
+                "mushroom-beardedtooth-normal-north" => Some(20),
+                "mushroom-beardedtooth-normal-east" => Some(21),
+                "mushroom-beardedtooth-normal-south" => Some(22),
+                "mushroom-beardedtooth-normal-west" => Some(23),
+                "log-oak-grown-north" => Some(30),
                 _ => None,
             }
         }
@@ -1957,5 +2029,50 @@ mod tests {
             .blocks
             .values()
             .any(|id| *id == 10 || *id == 2 || *id == 4 || *id == 5));
+    }
+
+    #[test]
+    fn on_tree_mushrooms_face_the_host_log() {
+        let mut world = TestPatchWorld::flat(false);
+        let mut rnd = LcgRandom::new(1);
+        let target = (16, 111, 16);
+        let cases = [
+            ((1, 0, 0), 21),
+            ((-1, 0, 0), 23),
+            ((0, 0, 1), 22),
+            ((0, 0, -1), 20),
+        ];
+        for (face, expected) in cases {
+            world
+                .blocks
+                .insert((target.0 + face.0, target.1, target.2 + face.2), 30);
+            assert!(
+                try_place_worldgen_with_face(
+                    &mut world,
+                    20,
+                    target.0,
+                    target.1,
+                    target.2,
+                    &mut rnd,
+                    face,
+                ),
+                "mushroom should attach toward {face:?}"
+            );
+            assert_eq!(
+                world.get_block(target.0, target.1, target.2),
+                expected,
+                "wrong side variant for {face:?}"
+            );
+            world.blocks.remove(&(target.0, target.1, target.2));
+            world
+                .blocks
+                .remove(&(target.0 + face.0, target.1, target.2 + face.2));
+        }
+
+        // No host log: do not place a floating side mushroom.
+        assert!(!try_place_worldgen_with_face(
+            &mut world, 20, 16, 111, 16, &mut rnd, (1, 0, 0),
+        ));
+        assert_eq!(world.get_block(16, 111, 16), 0);
     }
 }
