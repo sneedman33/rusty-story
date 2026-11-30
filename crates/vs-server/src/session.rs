@@ -6276,21 +6276,10 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                             send_raw_frame(&tx, frame).await?;
                         }
                     }
-                    let center = (
-                        (spawn_position.x / flatworld::CHUNK_SIZE as f64).floor() as i32,
-                        (spawn_position.z / flatworld::CHUNK_SIZE as f64).floor() as i32,
-                    );
-                    send_flat_world_at(
-                        &tx,
-                        &state,
-                        center,
-                        &mut initial_stream.sent_map_regions,
-                        &mut initial_stream.sent_map_chunks,
-                        &mut initial_stream.sent_chunks,
-                        None,
-                    )
-                    .await?;
-                    initial_stream.last_center = Some(center);
+                    // Chunk/map streaming is started after the player handle
+                    // exists. Keeping it off the packet loop lets the client's
+                    // character-selection packet be processed immediately
+                    // instead of waiting behind hundreds of chunk reads.
                 } else if state.config.replay_world {
                     debug!(
                         "replaying {} captured MapRegion/Chunks frames",
@@ -6452,18 +6441,52 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 }
                 state.world.set_last_position(&player.uid, spawn_position);
                 state.world.add_player(Arc::clone(&handle));
-                {
+                if streamed_world(&state) {
+                    let stream_handle = Arc::clone(&handle);
+                    let stream_tx = Arc::clone(&tx);
+                    let stream_state = Arc::clone(&state);
+                    let center = (
+                        (spawn_position.x / flatworld::CHUNK_SIZE as f64).floor() as i32,
+                        (spawn_position.z / flatworld::CHUNK_SIZE as f64).floor() as i32,
+                    );
+                    tokio::spawn(async move {
+                        let mut stream = stream_handle.chunk_stream.lock().await;
+                        let ChunkStreamState {
+                            sent_map_regions,
+                            sent_map_chunks,
+                            sent_chunks,
+                            last_center,
+                        } = &mut *stream;
+                        if let Err(err) = send_flat_world_at(
+                            &stream_tx,
+                            &stream_state,
+                            center,
+                            sent_map_regions,
+                            sent_map_chunks,
+                            sent_chunks,
+                            Some(&stream_handle),
+                        )
+                        .await
+                        {
+                            warn!(
+                                "initial chunk streaming failed for client {}: {err:#}",
+                                stream_handle.client_id
+                            );
+                        }
+                        *last_center = Some(center);
+                        drop(stream);
+                        stream_handle.set_chunk_center(center);
+                    });
+                } else {
                     let mut stream = handle.chunk_stream.lock().await;
                     *stream = initial_stream;
                     if let Some(center) = stream.last_center {
                         handle.set_chunk_center(center);
                     }
+                    let sent_chunks = stream.sent_chunks.iter().copied().collect::<Vec<_>>();
+                    drop(stream);
+                    handle.subscribe_chunks(sent_chunks);
                 }
-                let sent_chunks = {
-                    let stream = handle.chunk_stream.lock().await;
-                    stream.sent_chunks.iter().copied().collect::<Vec<_>>()
-                };
-                handle.subscribe_chunks(sent_chunks);
                 handle.mark_ready();
                 handle.mark_activity(state.started.elapsed().as_millis() as u64);
                 if pending_class_selected {
