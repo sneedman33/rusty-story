@@ -2466,6 +2466,203 @@ struct AnvilPartUse {
     last_hit: Instant,
 }
 
+/// One identified client waiting for an admitted slot.
+pub(crate) struct AdmissionTicket {
+    notify: tokio::sync::Notify,
+    admitted: std::sync::atomic::AtomicBool,
+}
+
+struct AdmissionInner {
+    admitted: usize,
+    queue: VecDeque<(i32, Arc<AdmissionTicket>)>,
+}
+
+/// Vanilla `ConnectionQueue`: identified clients wait here until an admitted
+/// slot opens. Queue positions are sent as `Packet_QueuePacket`.
+pub(crate) struct AdmissionController {
+    max_clients: usize,
+    max_queue: usize,
+    inner: std::sync::Mutex<AdmissionInner>,
+}
+
+impl AdmissionController {
+    fn new(max_clients: usize, max_queue: usize) -> Self {
+        Self {
+            max_clients,
+            max_queue,
+            inner: std::sync::Mutex::new(AdmissionInner {
+                admitted: 0,
+                queue: VecDeque::new(),
+            }),
+        }
+    }
+
+    fn try_admit(&self) -> bool {
+        let mut inner = self.inner.lock().expect("admission lock");
+        if inner.admitted < self.max_clients {
+            inner.admitted += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn enqueue(&self, client_id: i32) -> Option<(Arc<AdmissionTicket>, usize)> {
+        let mut inner = self.inner.lock().expect("admission lock");
+        if inner.queue.len() >= self.max_queue {
+            return None;
+        }
+        let ticket = Arc::new(AdmissionTicket {
+            notify: tokio::sync::Notify::new(),
+            admitted: std::sync::atomic::AtomicBool::new(false),
+        });
+        inner.queue.push_back((client_id, Arc::clone(&ticket)));
+        Some((ticket, inner.queue.len()))
+    }
+
+    fn position(&self, client_id: i32) -> Option<usize> {
+        let inner = self.inner.lock().expect("admission lock");
+        inner
+            .queue
+            .iter()
+            .position(|(id, _)| *id == client_id)
+            .map(|index| index + 1)
+    }
+
+    fn remove(&self, client_id: i32) {
+        let mut inner = self.inner.lock().expect("admission lock");
+        inner.queue.retain(|(id, _)| *id != client_id);
+    }
+
+    /// Release an admitted slot. The slot transfers directly to the first
+    /// queued client; the admitted count only drops when the queue is empty.
+    fn release(&self) {
+        let mut inner = self.inner.lock().expect("admission lock");
+        if let Some((_, ticket)) = inner.queue.pop_front() {
+            ticket
+                .admitted
+                .store(true, std::sync::atomic::Ordering::Release);
+            ticket.notify.notify_waiters();
+            return;
+        }
+        inner.admitted = inner.admitted.saturating_sub(1);
+    }
+
+    pub(crate) fn queued(&self) -> usize {
+        self.inner.lock().expect("admission lock").queue.len()
+    }
+}
+
+/// Releases one admitted slot when the connection task ends.
+struct AdmissionGuard(Arc<ServerState>);
+
+impl Drop for AdmissionGuard {
+    fn drop(&mut self) {
+        self.0.admission.release();
+    }
+}
+
+struct LoginFloodEntry {
+    last: Instant,
+    times: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FloodDecision {
+    Allow,
+    TooMany,
+    Blocked,
+}
+
+/// Vanilla `LoginFloodProtection`: more than one login-token query per 500 ms
+/// from the same IP is rejected. With `TemporaryIpBlockList`, more than 50
+/// rapid queries add the address to an in-memory block list.
+#[derive(Default)]
+pub(crate) struct LoginFloodGuard {
+    recent: std::sync::Mutex<HashMap<IpAddr, LoginFloodEntry>>,
+    blocked: std::sync::Mutex<HashMap<IpAddr, Instant>>,
+}
+
+impl LoginFloodGuard {
+    pub(crate) fn is_blocked(&self, ip: IpAddr) -> bool {
+        let mut blocked = self.blocked.lock().expect("ip block lock");
+        match blocked.get(&ip) {
+            Some(when) if when.elapsed() < Duration::from_secs(15 * 60) => true,
+            Some(_) => {
+                blocked.remove(&ip);
+                false
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn list_blocked(&self) -> Vec<String> {
+        let mut blocked = self.blocked.lock().expect("ip block lock");
+        blocked.retain(|_, when| when.elapsed() < Duration::from_secs(15 * 60));
+        let mut ips: Vec<String> = blocked.keys().map(|ip| ip.to_string()).collect();
+        ips.sort();
+        ips
+    }
+
+    pub(crate) fn clear_blocked(&self) -> usize {
+        let mut blocked = self.blocked.lock().expect("ip block lock");
+        blocked.retain(|_, when| when.elapsed() < Duration::from_secs(15 * 60));
+        let count = blocked.len();
+        blocked.clear();
+        count
+    }
+
+    pub(crate) fn check(
+        &self,
+        ip: IpAddr,
+        protection: bool,
+        temporary_block_list: bool,
+    ) -> FloodDecision {
+        if self.is_blocked(ip) {
+            return FloodDecision::Blocked;
+        }
+        if !protection {
+            return FloodDecision::Allow;
+        }
+        let now = Instant::now();
+        let mut recent = self.recent.lock().expect("login flood lock");
+        if recent.len() > 4096 {
+            recent.retain(|_, entry| {
+                now.duration_since(entry.last) < Duration::from_secs(15 * 60)
+            });
+        }
+        match recent.get_mut(&ip) {
+            Some(entry) if now.duration_since(entry.last) < Duration::from_millis(500) => {
+                entry.last = now;
+                entry.times = entry.times.saturating_add(1);
+                if temporary_block_list && entry.times > 50 {
+                    self.blocked
+                        .lock()
+                        .expect("ip block lock")
+                        .insert(ip, now);
+                    return FloodDecision::Blocked;
+                }
+                FloodDecision::TooMany
+            }
+            Some(entry) => {
+                entry.last = now;
+                entry.times = 0;
+                FloodDecision::Allow
+            }
+            None => {
+                recent.insert(
+                    ip,
+                    LoginFloodEntry {
+                        last: now,
+                        times: 1,
+                    },
+                );
+                FloodDecision::Allow
+            }
+        }
+    }
+}
+
 pub struct ServerState {
     pub config: Config,
     pub fixtures: Fixtures,
@@ -2499,6 +2696,10 @@ pub struct ServerState {
     pub auctions: Arc<crate::auction::AuctionSystem>,
     /// UPnP IGD port mapping (TCP + UDP).
     pub upnp: Arc<crate::upnp::UpnpManager>,
+    /// Identified clients waiting for an admitted slot.
+    pub(crate) admission: AdmissionController,
+    /// Login-token flood limiter and temporary IP block list.
+    pub(crate) login_flood: LoginFloodGuard,
     /// Prospecting pick readings, ore map layer and `oremap` channel state.
     pub prospecting: Arc<crate::prospecting::ProspectingWorkspace>,
     /// Vanilla calendar-time climate (seasons, day/night, weather rainfall).
@@ -2670,6 +2871,11 @@ impl ServerState {
             config.port,
             config.upnp_infinite_lifetime,
         ));
+        let admission = AdmissionController::new(
+            config.max_clients,
+            config.max_clients_in_queue,
+        );
+        let login_flood = LoginFloodGuard::default();
         let auctions = Arc::new(crate::auction::AuctionSystem::new(
             official_for_auction
                 .as_deref()
@@ -2709,6 +2915,8 @@ impl ServerState {
             rifts,
             auctions,
             upnp,
+            admission,
+            login_flood,
             prospecting,
             climate,
             snow,
@@ -2900,8 +3108,15 @@ impl ServerState {
 
     /// Reserve a connection slot. Returns false when the server is full.
     pub fn try_admit(&self) -> bool {
+        // Hard TCP descriptor cap. Identified players are separately bounded
+        // by `AdmissionController`; this leaves room for pre-login sockets.
+        let limit = self
+            .config
+            .max_clients
+            .saturating_add(self.config.max_clients_in_queue)
+            .saturating_add(16);
         let active = self.active_connections.fetch_add(1, Ordering::AcqRel) + 1;
-        if active as usize > self.config.max_clients {
+        if active as usize > limit {
             self.active_connections.fetch_sub(1, Ordering::AcqRel);
             return false;
         }
@@ -2990,7 +3205,12 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
 
     let writer_queue = Arc::clone(&outbound);
     let writer_metrics = Arc::clone(&state.metrics);
+    let writer_bandwidth = state.config.client_bandwidth_bytes_per_sec;
     let writer_task = tokio::spawn(async move {
+        let rate = writer_bandwidth as f64;
+        let burst = (rate * 2.0).max(64.0 * 1024.0);
+        let mut tokens = burst;
+        let mut last_refill = Instant::now();
         while let Some(batch) = writer_queue.next_batch(1024, 4 * 1024 * 1024).await {
             let frame_count = batch.len() as u64;
             let mut buffer = Vec::with_capacity(64 * 1024);
@@ -3005,6 +3225,21 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 continue;
             }
             let written = buffer.len();
+            if rate > 0.0 {
+                let needed = written as f64;
+                loop {
+                    let now = Instant::now();
+                    tokens = (tokens + now.duration_since(last_refill).as_secs_f64() * rate)
+                        .min(burst);
+                    last_refill = now;
+                    if tokens >= needed {
+                        tokens -= needed;
+                        break;
+                    }
+                    let wait = ((needed - tokens) / rate).min(1.0);
+                    tokio::time::sleep(Duration::from_secs_f64(wait)).await;
+                }
+            }
             if let Err(err) = writer.write_all(&buffer).await {
                 debug!(
                     "client {client_id} write error: {err} ({} wire bytes batched)",
@@ -3023,6 +3258,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 break;
             }
         }
+        writer_queue.close();
         let _ = writer.shutdown().await;
     });
 
@@ -3047,9 +3283,33 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
     let mut login_token: Option<String> = None;
     let mut player: Option<PlayerInfo> = None;
     let mut inventory = PlayerInventory::new();
+    let mut _admission_guard: Option<AdmissionGuard> = None;
+    let idle_timeout = state.config.client_connection_timeout_secs;
 
     loop {
-        let frame = match read_frame(&mut reader, max_wire, max_decompressed).await {
+        let frame_result = if idle_timeout > 0 {
+            match tokio::time::timeout(
+                Duration::from_secs(idle_timeout),
+                read_frame(&mut reader, max_wire, max_decompressed),
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => {
+                    let _ = send(
+                        &tx,
+                        &state,
+                        &packets::disconnect("Connection timed out"),
+                    )
+                    .await;
+                    debug!("client {client_id} idle for {idle_timeout}s; disconnecting");
+                    break;
+                }
+            }
+        } else {
+            read_frame(&mut reader, max_wire, max_decompressed).await
+        };
+        let frame = match frame_result {
             Ok(Some(frame)) => frame,
             Ok(None) => {
                 debug!("client {client_id} closed the connection");
@@ -3107,6 +3367,27 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
 
         match dispatch_id {
             33 => {
+                if let Some(ip) = peer.map(|addr| addr.ip()) {
+                    let decision = state.login_flood.check(
+                        ip,
+                        state.config.login_flood_protection,
+                        state.config.temporary_ip_block_list,
+                    );
+                    if decision != FloodDecision::Allow {
+                        warn!(
+                            "client {client_id} from {ip} rejected by login flood protection ({decision:?})"
+                        );
+                        let _ = send(
+                            &tx,
+                            &state,
+                            &packets::disconnect(
+                                "Your client is sending too many requests",
+                            ),
+                        )
+                        .await;
+                        break;
+                    }
+                }
                 let token = Uuid::new_v4().to_string();
                 if let Some(udp) = &state.udp {
                     udp.register_token(&token, client_id);
@@ -3170,6 +3451,83 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     }
                 }
                 debug!("client {client_id} identified as {name} ({uid})");
+
+                let admission_role = state.role_for(&uid, &name);
+                let bypass_queue = matches!(admission_role.as_str(), "admin" | "server");
+                let mut admitted = false;
+                let mut counted_slot = false;
+                if bypass_queue {
+                    admitted = true;
+                } else if state.admission.try_admit() {
+                    admitted = true;
+                    counted_slot = true;
+                } else if let Some((ticket, position)) = state.admission.enqueue(client_id) {
+                    info!(
+                        "player {name} was put into the connection queue at position {position}"
+                    );
+                    let _ = send(
+                        &tx,
+                        &state,
+                        &packets::queue_packet(position as i32),
+                    )
+                    .await;
+                    loop {
+                        if ticket
+                            .admitted
+                            .load(std::sync::atomic::Ordering::Acquire)
+                        {
+                            admitted = true;
+                            counted_slot = true;
+                            break;
+                        }
+                        if outbound.is_closed() {
+                            state.admission.remove(client_id);
+                            break;
+                        }
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(1),
+                            ticket.notify.notified(),
+                        )
+                        .await;
+                        if ticket
+                            .admitted
+                            .load(std::sync::atomic::Ordering::Acquire)
+                        {
+                            admitted = true;
+                            counted_slot = true;
+                            break;
+                        }
+                        if let Some(position) = state.admission.position(client_id) {
+                            if send(
+                                &tx,
+                                &state,
+                                &packets::queue_packet(position as i32),
+                            )
+                            .await
+                            .is_err()
+                            {
+                                state.admission.remove(client_id);
+                                break;
+                            }
+                        } else {
+                            state.admission.remove(client_id);
+                            break;
+                        }
+                    }
+                } else {
+                    let reason = format!(
+                        "Server and Connection queue is full ({} max clients, {} queue size). Please try again later.",
+                        state.config.max_clients, state.config.max_clients_in_queue
+                    );
+                    let _ = send(&tx, &state, &packets::disconnect(&reason)).await;
+                    break;
+                }
+                if !admitted {
+                    break;
+                }
+                if counted_slot {
+                    _admission_guard = Some(AdmissionGuard(Arc::clone(&state)));
+                }
 
                 send(
                     &tx,
@@ -33894,6 +34252,47 @@ mod tests {
         assert_eq!(player_currency_assets(&state, &seller), 99 + 90);
         assert!(state.auctions.all().is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn admission_queue_transfers_a_slot_to_the_next_client() {
+        let controller = AdmissionController::new(1, 1);
+        assert!(controller.try_admit());
+        let (ticket, position) = controller.enqueue(2).expect("queue");
+        assert_eq!(position, 1);
+        assert_eq!(controller.position(2), Some(1));
+        assert!(controller.enqueue(3).is_none());
+        controller.release();
+        assert!(ticket
+            .admitted
+            .load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(controller.queued(), 0);
+        controller.release();
+        assert!(controller.try_admit());
+    }
+
+    #[test]
+    fn login_flood_protection_blocks_repeat_queries() {
+        let ip: IpAddr = "203.0.113.9".parse().unwrap();
+        let guard = LoginFloodGuard::default();
+        assert_eq!(guard.check(ip, false, false), FloodDecision::Allow);
+        assert_eq!(guard.check(ip, false, false), FloodDecision::Allow);
+
+        let guard = LoginFloodGuard::default();
+        assert_eq!(guard.check(ip, true, true), FloodDecision::Allow);
+        let mut blocked = false;
+        for _ in 0..60 {
+            match guard.check(ip, true, true) {
+                FloodDecision::Blocked => {
+                    blocked = true;
+                    break;
+                }
+                FloodDecision::TooMany => {}
+                FloodDecision::Allow => panic!("rapid query was allowed"),
+            }
+        }
+        assert!(blocked);
+        assert!(guard.is_blocked(ip));
     }
 
     #[test]

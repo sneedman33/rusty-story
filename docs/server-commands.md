@@ -134,6 +134,7 @@ caller.
 | `/worldconfig [list\|get <key>\|set <key> <value>]` | Read configuration; `timeScale` and `timePaused` are live-editable |
 | `/serverconfig [list\|get <key>]` | Read server configuration; startup settings require a restart |
 | `/upnp [on\|off]` | Show, create or delete UPnP TCP/UDP port mappings |
+| `/ipblock <list\|clear>` | Inspect or clear the temporary login-flood IP block list |
 
 ## Moderation and administration
 

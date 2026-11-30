@@ -67,7 +67,7 @@ approximations.
 | Load-test harness | Implemented | Synthetic clients, random movement, block edits and UDP mode |
 | 1,000 players / 256 visible | Missing | Architecture prepared; production validation not completed |
 | 5,000 players / 512 visible | Missing | Requires larger hardware and further zone work |
-| Admission control and AFK handling | Missing | No vanilla queue, AFK kick or login flood protection |
+| Admission control and AFK handling | Partial | Join queue, login flood protection, temporary IP blocks and idle TCP timeout implemented; AFK kick timers remain missing |
 | UPnP port mapping | Implemented | IGD discovery, TCP/UDP mappings, 600 s lease renewal and `/upnp` |
 | Master-server advertisement | Missing | Use `ServerUrl`/direct queries; no heartbeat |
 | Zone actors and cross-zone handoff | Missing | Mobs/entities are not yet split into independent zone simulations |

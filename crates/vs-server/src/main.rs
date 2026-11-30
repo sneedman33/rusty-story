@@ -65,7 +65,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpListener;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use tracing_subscriber::EnvFilter;
 use vs_assets::AssetRegistry;
 
@@ -122,7 +122,9 @@ fn main() -> Result<()> {
 
     let config = Config::parse();
     let (soft_fds, hard_fds) = raise_fd_limit();
-    let needed_fds = config.max_clients as u64 + 128;
+    let needed_fds = config.max_clients as u64
+        + config.max_clients_in_queue as u64
+        + 160;
     if soft_fds < needed_fds {
         warn!(
             "file descriptor soft limit is {soft_fds} (hard {hard_fds}) but max_clients needs about {needed_fds}; \
@@ -1877,6 +1879,11 @@ async fn run(mut config: Config) -> Result<()> {
             Err(err) if err.raw_os_error() == Some(libc::ECONNABORTED) => continue,
             Err(err) => return Err(err.into()),
         };
+        if state.login_flood.is_blocked(peer.ip()) {
+            debug!("rejecting connection from {peer:?}: temporary IP block");
+            drop(socket);
+            continue;
+        }
         if !state.try_admit() {
             warn!("rejecting connection from {peer:?}: server is full");
             drop(socket);

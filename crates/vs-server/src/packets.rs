@@ -985,6 +985,17 @@ pub fn assets(assets: proto::ServerAssets) -> proto::Server {
     }
 }
 
+/// `Packet_QueuePacket` (server id 82): connection-queue position.
+pub fn queue_packet(position: i32) -> proto::Server {
+    proto::Server {
+        id: Some(proto::server_id::QUEUE),
+        queue_packet: Some(proto::QueuePacket {
+            position: Some(position),
+        }),
+        ..Default::default()
+    }
+}
+
 pub fn ping() -> proto::Server {
     proto::Server {
         id: Some(proto::server_id::PING),

@@ -56,6 +56,9 @@ reported once at startup and listed below.
 | `WorldConfig.WorldConfiguration.allowMap` | `allow_map` |
 | `WorldConfig.WorldConfiguration.allowDeathwaypointing` | `allow_deathwaypointing` |
 | `WorldConfig.WorldConfiguration.propickNodeSearchRadius` | `propick_node_search_radius`; `0` disables node-search mode |
+| `MaxClientsInQueue` | `max_clients_in_queue`; identified clients wait in a join queue and receive `Packet_QueuePacket` positions |
+| `ClientConnectionTimeout` | `client_connection_timeout_secs`; idle TCP connections are disconnected after this many seconds (`0` disables) |
+| `LoginFloodProtection`, `TemporaryIpBlockList` | `login_flood_protection`, `temporary_ip_block_list`; rapid login-token queries are rejected and repeat offenders can be temporarily blocked |
 | `Upnp`, `UpnpInfiniteLifetime` | `upnp`, `upnp_infinite_lifetime`; UPnP IGD TCP/UDP mapping with a 600 s lease (renewed every 540 s) or an infinite lease. NAT-PMP is not implemented. |
 
 ### Accepted but not implemented
@@ -66,9 +69,7 @@ startup warning; the comment explains the missing subsystem.
 | Vanilla key | Comment |
 | --- | --- |
 | `AdvertiseServer` | No master-server heartbeat/list registration. The query answer still works for direct queries. |
-| `MaxClientsInQueue` | No admission queue; excess connections are rejected immediately. |
 | `WarnClientsAfterAfkSeconds`, `KickClientsAfterAfkSeconds` | No AFK tracker or kick timer. |
-| `ClientConnectionTimeout` | No idle TCP timeout; dead sockets are detected by write failures and the 10 s ping. |
 | `EntityDebugMode` | No debug entity metadata stream. |
 | `TickTime` | Simulation ticks are fixed by the Rust loops (10–60 Hz depending on subsystem). |
 | `SpawnCapPlayerScaling` | The vanilla default (0.5) is used by the spawner; `mob_cap` remains a hard safety bound. |
@@ -80,7 +81,6 @@ startup warning; the comment explains the missing subsystem.
 | `HostedMode`, `HostedModeAllowMods` | No hosted-mode feature gating. |
 | `RepairMode`, `AnalyzeMode`, `RegenerateCorruptChunks`, `CorruptionProtection` | No save repair/corruption analysis mode. |
 | `DieBelowDiskSpaceMb`, `DieAboveMemoryUsageMb`, `DieAboveErrorCount` | No resource-based shutdown guards; use the service manager. |
-| `LoginFloodProtection`, `TemporaryIpBlockList` | No login flood limiter or temporary IP block list. |
 | `LogBlockBreakPlace`, `LogFileSplitAfterLine` | No audit log for block edits and no log rotation. |
 | `DefaultSpawn` | Obsolete in vanilla; spawns come from the save or `spawn_*` plus bed spawns. |
 | `ConfigVersion`, `FileEditWarning`, `LastLaunchMods`, `LastLaunchPlaystyle`, `ServerIdentifier`, `VhIdentifier`, `ServerLanguage`, `MasterserverUrl`, `ModDbUrl` | Metadata accepted for compatibility; values are preserved only in the file. |
@@ -1011,7 +1011,7 @@ startup warning; the comment explains the missing subsystem.
   `Packet_Client{Id=35}`/`Server{Id=79}` TCP fallback and UDP channel
   advertisement in `NetworkChannels`. Entity animations remain on the TCP
   `EntityAnims` channel because that is what the 1.22.7 client registers.
-- **Admission queue/per-client bandwidth budget** — not implemented.
+- **Admission queue/per-client bandwidth budget** — implemented: `MaxClientsInQueue` queues identified clients with `Packet_QueuePacket` positions, `ClientConnectionTimeout` enforces idle TCP timeouts, and `client_bandwidth_bytes_per_sec` applies a per-client outbound token bucket (default unlimited). AFK warning/kick timers remain unimplemented.
 - **Zone actors, cross-zone handoff, multi-node placement** — single process.
 - **1k-player/256-visible production validation** — not yet demonstrated at
   production load.

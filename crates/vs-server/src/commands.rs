@@ -643,6 +643,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         privilege: Some("controlserver"),
     },
     CommandSpec {
+        name: "ipblock",
+        aliases: &[],
+        usage: "/ipblock <list|clear>",
+        description: "Manage the temporary login-flood IP block list",
+        privilege: Some("controlserver"),
+    },
+    CommandSpec {
         name: "moddb",
         aliases: &[],
         usage: "/moddb",
@@ -907,6 +914,7 @@ async fn dispatch(ctx: &mut Ctx<'_>, line: &str) -> CommandOutcome {
         // missing feature: no LAN discovery/state. See docs/missing-features.md.
         "allowlan" => ctx.reply("This server binds directly and has no LAN-toggle state to change."),
         "upnp" => cmd_upnp(ctx, rest),
+        "ipblock" => cmd_ipblock(ctx, rest),
         // missing feature: no mod loader/mod database. See docs/missing-features.md.
         "moddb" => ctx.reply("moddb is not implemented: this server does not install mods."),
         // missing feature: no command macro system.
@@ -1283,10 +1291,11 @@ fn cmd_stats(ctx: &mut Ctx<'_>, _args: &[String]) {
     let ready = players.iter().filter(|player| player.is_ready()).count();
     let world = &ctx.state.world;
     ctx.reply(format!(
-        "players {}/{} | ready {} | entities: items {} arrows {} | chunks {} | block edits {}",
+        "players {}/{} | ready {} | queue {} | entities: items {} arrows {} | chunks {} | block edits {}",
         players.len(),
         ctx.state.config.max_clients,
         ready,
+        ctx.state.admission.queued(),
         ctx.state.entities.item_count(),
         ctx.state.projectiles.count(),
         ctx.state.chunks.chunk_count(),
@@ -2674,6 +2683,29 @@ async fn cmd_tpwp(ctx: &mut Ctx<'_>, args: &[String]) {
         },
     );
     ctx.reply(format!("Ok teleported you to waypoint {}.", waypoint.title));
+}
+
+fn cmd_ipblock(ctx: &mut Ctx<'_>, args: &[String]) {
+    match args.first().map(|value| value.as_str()) {
+        Some("list") => {
+            let mut blocked = ctx.state.login_flood.list_blocked();
+            if blocked.is_empty() {
+                ctx.reply("The temporary IP block list is empty.");
+            } else {
+                blocked.sort();
+                ctx.reply(format!(
+                    "Temporary IP block list ({}):\n{}",
+                    blocked.len(),
+                    blocked.join("\n")
+                ));
+            }
+        }
+        Some("clear") => {
+            let count = ctx.state.login_flood.clear_blocked();
+            ctx.reply(format!("Cleared {count} IPs from the block list."));
+        }
+        _ => ctx.error("Usage: /ipblock <list|clear>"),
+    }
 }
 
 fn cmd_upnp(ctx: &mut Ctx<'_>, args: &[String]) {

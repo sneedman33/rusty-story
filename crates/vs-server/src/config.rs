@@ -140,6 +140,27 @@ pub struct Config {
     #[arg(long, env = "VS_MAX_CLIENTS", default_value_t = 1024)]
     pub max_clients: usize,
 
+    /// Maximum identified clients that may wait in the join queue.
+    #[arg(long, env = "VS_MAX_CLIENTS_IN_QUEUE", default_value_t = 0)]
+    pub max_clients_in_queue: usize,
+
+    /// Disconnect a TCP client after this many seconds without a packet.
+    /// 0 disables the idle timeout.
+    #[arg(long, env = "VS_CLIENT_CONNECTION_TIMEOUT", default_value_t = 150)]
+    pub client_connection_timeout_secs: u64,
+
+    /// Disconnect clients that issue login-token queries faster than twice a second.
+    #[arg(long, env = "VS_LOGIN_FLOOD_PROTECTION", default_value_t = false)]
+    pub login_flood_protection: bool,
+
+    /// Keep a temporary in-memory block list for login flood offenders.
+    #[arg(long, env = "VS_TEMPORARY_IP_BLOCK_LIST", default_value_t = false)]
+    pub temporary_ip_block_list: bool,
+
+    /// Per-client outbound bandwidth budget in bytes per second. 0 is unlimited.
+    #[arg(long, env = "VS_CLIENT_BANDWIDTH_BYTES_PER_SEC", default_value_t = 0)]
+    pub client_bandwidth_bytes_per_sec: usize,
+
     /// Vanilla `GroupChatHistorySize`: lines kept per player group.
     #[arg(long, env = "VS_GROUP_CHAT_HISTORY_SIZE", default_value_t = 20)]
     pub group_chat_history_size: usize,
@@ -618,6 +639,26 @@ pub fn apply_file() -> Result<LoadedConfig> {
     ));
     applied += usize::from(apply_value("VS_STARTUP_COMMANDS", &file.startup_commands));
     applied += usize::from(apply_value("VS_MAX_CLIENTS", &file.max_clients));
+    applied += usize::from(apply_value(
+        "VS_MAX_CLIENTS_IN_QUEUE",
+        &file.max_clients_in_queue,
+    ));
+    applied += usize::from(apply_value(
+        "VS_CLIENT_CONNECTION_TIMEOUT",
+        &file.client_connection_timeout,
+    ));
+    applied += usize::from(apply_value(
+        "VS_LOGIN_FLOOD_PROTECTION",
+        &file.login_flood_protection,
+    ));
+    applied += usize::from(apply_value(
+        "VS_TEMPORARY_IP_BLOCK_LIST",
+        &file.temporary_ip_block_list,
+    ));
+    applied += usize::from(apply_value(
+        "VS_CLIENT_BANDWIDTH_BYTES_PER_SEC",
+        &file.client_bandwidth_bytes_per_sec,
+    ));
     applied += usize::from(apply_value(
         "VS_GROUP_CHAT_HISTORY_SIZE",
         &file.group_chat_history_size,
@@ -1156,6 +1197,16 @@ struct FileConfig {
     welcome_message: Option<String>,
     #[serde(default, alias = "MaxClients")]
     max_clients: Option<usize>,
+    #[serde(default, alias = "MaxClientsInQueue")]
+    max_clients_in_queue: Option<usize>,
+    #[serde(default, alias = "ClientConnectionTimeout")]
+    client_connection_timeout: Option<u64>,
+    #[serde(default, alias = "LoginFloodProtection")]
+    login_flood_protection: Option<bool>,
+    #[serde(default, alias = "TemporaryIpBlockList")]
+    temporary_ip_block_list: Option<bool>,
+    #[serde(default)]
+    client_bandwidth_bytes_per_sec: Option<usize>,
     #[serde(default, alias = "GroupChatHistorySize")]
     group_chat_history_size: Option<usize>,
     #[serde(default, alias = "MaxOwnedGroupChannelsPerUser")]
@@ -1424,6 +1475,11 @@ mod tests {
                 "Ip": "127.0.0.1",
                 "Port": 42421,
                 "MaxClients": 32,
+                "MaxClientsInQueue": 7,
+                "ClientConnectionTimeout": 90,
+                "LoginFloodProtection": true,
+                "TemporaryIpBlockList": true,
+                "client_bandwidth_bytes_per_sec": 524288,
                 "VerifyPlayerAuth": true,
                 "CompressPackets": false,
                 "WhitelistMode": "On",
@@ -1460,6 +1516,11 @@ mod tests {
         assert_eq!(file.bind.as_deref(), Some("127.0.0.1"));
         assert_eq!(file.port, Some(42421));
         assert_eq!(file.max_clients, Some(32));
+        assert_eq!(file.max_clients_in_queue, Some(7));
+        assert_eq!(file.client_connection_timeout, Some(90));
+        assert_eq!(file.login_flood_protection, Some(true));
+        assert_eq!(file.temporary_ip_block_list, Some(true));
+        assert_eq!(file.client_bandwidth_bytes_per_sec, Some(524288));
         assert_eq!(file.compress_packets, Some(false));
         assert_eq!(file.max_chunk_radius, Some(6));
         assert_eq!(file.allow_pvp, Some(false));

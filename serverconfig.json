@@ -13,7 +13,8 @@
     "Land claims: land_claims enables the /land system and claim protection (vanilla worldconfig key allowLandClaiming). land_claim_allowance is the maximum volume in m3 per player, land_claim_max_areas is the separate-claim limit and land_claim_min_size is the minimum cuboid edge. Simulation: allow_fire_spread and allow_falling_blocks gate fire/gravity, while block_tick_chunk_range and random_block_ticks_per_chunk control random block ticks.",
     "Vanilla serverconfig.json keys are accepted too (ServerName, Ip, Port, MaxClients, CompressPackets, WhitelistMode, MaxChunkRadius, AllowPvP, PassTimeWhenEmpty, ChatRateLimitMs, StartupCommands, DefaultRoleCode, PlayerHealthPoints, MapSizeX/Y/Z, WorldConfig.SaveFileLocation/Seed/GameMode/WorldConfiguration). See docs/missing-features.md for every accepted-but-unimplemented key.",
     "PassTimeWhenEmpty is true in this sample to keep the calendar running when the server is empty; the vanilla default is false.",
-    "UPnP is off by default. Set Upnp/upnp true to request TCP and UDP port mappings from your router; UpnpInfiniteLifetime/upnp_infinite_lifetime selects an infinite lease instead of the vanilla 600-second lease. /upnp on|off toggles it at runtime."
+    "UPnP is off by default. Set Upnp/upnp true to request TCP and UDP port mappings from your router; UpnpInfiniteLifetime/upnp_infinite_lifetime selects an infinite lease instead of the vanilla 600-second lease. /upnp on|off toggles it at runtime.",
+    "Connection handling: MaxClientsInQueue/max_clients_in_queue queues identified players when full; ClientConnectionTimeout/client_connection_timeout_secs disconnects idle TCP clients; LoginFloodProtection/login_flood_protection and TemporaryIpBlockList/temporary_ip_block_list guard login-token floods; client_bandwidth_bytes_per_sec applies a per-client outbound token bucket (0 = unlimited)."
   ],
 
   "log": "vs_server=info,info",
@@ -24,6 +25,11 @@
   "ServerDescription": "Rusty Story - a Rust Vintage Story 1.22.7 server",
   "WelcomeMessage": "Welcome {playername}, may you survive well and prosper",
   "MaxClients": 8192,
+  "MaxClientsInQueue": 8,
+  "ClientConnectionTimeout": 150,
+  "LoginFloodProtection": false,
+  "TemporaryIpBlockList": false,
+  "client_bandwidth_bytes_per_sec": 0,
   "MaxChunkRadius": 12,
   "AllowPvP": true,
   "PassTimeWhenEmpty": true,

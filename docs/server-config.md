@@ -37,15 +37,17 @@ as the lower-case keys above. Mapped vanilla keys include `ServerName`,
 `MaxClients`, `Password`, `VerifyPlayerAuth`, `CompressPackets`,
 `WhitelistMode`, `MaxChunkRadius`, `AllowPvP`, `PassTimeWhenEmpty`,
 `ChatRateLimitMs`, `StartupCommands`, `DefaultRoleCode`, `Upnp`,
-`UpnpInfiniteLifetime`, `PlayerHealthPoints`, `MapSizeX/Y/Z`, and the nested `WorldConfig` fields
+`UpnpInfiniteLifetime`, `MaxClientsInQueue`, `ClientConnectionTimeout`,
+`LoginFloodProtection`, `TemporaryIpBlockList`, `PlayerHealthPoints`,
+`MapSizeX/Y/Z`, and the nested `WorldConfig` fields
 `SaveFileLocation`, `Seed`, `GameMode`, `MapSizeY`, and supported
 `WorldConfiguration` values (including `classExclusiveRecipes`).
 
 All other vanilla keys are accepted so an existing file parses. They are
 reported once at startup and every one is explained in
 [missing-features.md](missing-features.md). Examples include
-`AdvertiseServer`, `MaxClientsInQueue`, AFK timers, mod paths, block-tick
-settings, custom `Roles`, and resource-based shutdown guards.
+`AdvertiseServer`, AFK timers, mod paths, block-tick settings, custom `Roles`,
+and resource-based shutdown guards.
 
 ## Keys
 
@@ -65,6 +67,11 @@ settings, custom `Roles`, and resource-based shutdown guards.
 | `pass_time_when_empty` / `PassTimeWhenEmpty` | bool | `false` | Keep the calendar running with no ready players |
 | `chat_rate_limit_ms` / `ChatRateLimitMs` | integer | `1000` | Minimum interval between chat messages per client |
 | `startup_commands` / `StartupCommands` | string | empty | Newline-separated console commands run once after startup |
+| `max_clients_in_queue` / `MaxClientsInQueue` | integer | `0` | Identified clients allowed to wait in the join queue |
+| `client_connection_timeout_secs` / `ClientConnectionTimeout` | integer | `150` | Idle TCP timeout in seconds; `0` disables |
+| `login_flood_protection` / `LoginFloodProtection` | bool | `false` | Reject login-token queries more often than twice per second |
+| `temporary_ip_block_list` / `TemporaryIpBlockList` | bool | `false` | Temporarily block IPs that repeatedly trip login flood protection |
+| `client_bandwidth_bytes_per_sec` | integer | `0` | Per-client outbound bandwidth budget; `0` is unlimited |
 | `upnp` / `Upnp` | bool | `false` | Request UPnP IGD port mappings for TCP and UDP on startup |
 | `upnp_infinite_lifetime` / `UpnpInfiniteLifetime` | bool | `false` | Use an infinite UPnP lease instead of 600 seconds |
 | `max_clients` / `MaxClients` | integer | `1024` | Maximum admitted connections |

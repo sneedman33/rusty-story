@@ -348,8 +348,9 @@ second and keeps the existing connections alive.
   at official-save radius 4 (fewer where the save has no chunk).
   Official chunks are read from SQLite through a four-connection read pool,
   block ids are translated to this server's ids, and the remapped layers are
-  cached, but production still needs an admission queue and a per-client
-  bandwidth budget.
+  cached. A join queue (`MaxClientsInQueue`) and optional per-client outbound
+  bandwidth budget (`client_bandwidth_bytes_per_sec`) are now implemented;
+  large-scale tuning still needs to be measured.
 * Server-to-client positions now use UDP (single player packets and
   eight-entry bulk datagrams) with per-client TCP fallback. The 1k-player /
   256-visible numbers in this file need to be rerun against this transport.
