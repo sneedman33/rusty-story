@@ -52,7 +52,8 @@ benchmark-results/
 *.exe
 *.pdb
 
-# Tool caches, editors and OS metadata
+# Personal notes and tool caches
+TODO.md
 node_modules/
 .vscode/
 .idea/

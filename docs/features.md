@@ -20,7 +20,7 @@ approximations.
 | UDP movement with TCP fallback | Implemented | Token handshake, position batching and fallback after timeout |
 | Custom channels | Implemented | Waypoints, world map, prospecting, entity/block-entity and station channels |
 | Server browser query | Partial | Query answers work; master-server advertisement is missing |
-| Mod loading and mod assets | Missing | Vanilla mods and modded save classes are unsupported |
+| Mod loading and mod assets | Not planned (vanilla) | Vanilla mods and modded save classes are intentionally unsupported; native Rust server modding is planned ([FAQ](../FAQ.md)) |
 
 ## World, assets and persistence
 

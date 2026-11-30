@@ -76,7 +76,7 @@ startup warning; the comment explains the missing subsystem.
 | `MaxMainThreadBlockTicks`, `BlockTickInterval` | Block ticks are fixed at 10 Hz and capped per simulation pass; the chunk range and sample count are configurable. |
 | `SkipEveryChunkRow`, `SkipEveryChunkRowWidth` | No chunk-row skipping; streaming radius is controlled by `chunk_radius`/`flat_radius`. |
 | `Roles` | Custom vanilla `PlayerRole` definitions are not imported. This server persists its own roles in the `.vcdbs` server state; only `DefaultRoleCode` is mapped. |
-| `ModPaths`, `ModIdWhiteList`, `ModIdBlackList`, `DisableModSafetyCheck`, `DisableAutoRemap` | No mod loader, mod asset merge, or save remap support. |
+| `ModPaths`, `ModIdWhiteList`, `ModIdBlackList`, `DisableModSafetyCheck`, `DisableAutoRemap` | No vanilla mod loader, mod asset merge, or save remap support. Vanilla mods are intentionally unsupported; native Rust server modding is planned ([FAQ](../FAQ.md)). |
 | `AntiAbuse*` | No vanilla block-burst anti-abuse system. This server has its own melee/projectile cooldowns. |
 | `HostedMode`, `HostedModeAllowMods` | No hosted-mode feature gating. |
 | `RepairMode`, `AnalyzeMode`, `RegenerateCorruptChunks`, `CorruptionProtection` | No save repair/corruption analysis mode. |
