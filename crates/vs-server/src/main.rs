@@ -318,7 +318,11 @@ fn random_world_seed() -> i32 {
     if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
         let mut bytes = [0u8; 4];
         if file.read_exact(&mut bytes).is_ok() {
-            let value = u32::from_ne_bytes(bytes) as i32;
+            // Packet_ServerIdentification.Seed is read by the client with
+            // ProtocolParser.ReadUInt32. A negative protobuf int32 uses a
+            // ten-byte varint and crashes that reader, so keep generated
+            // seeds in the 31-bit positive range.
+            let value = (u32::from_ne_bytes(bytes) & 0x7fff_ffff) as i32;
             if value != 0 {
                 return value;
             }
@@ -334,7 +338,7 @@ fn random_world_seed() -> i32 {
     value ^= value >> 27;
     value = value.wrapping_mul(0x94d0_49bb_1331_11eb);
     value ^= value >> 31;
-    let seed = value as i32;
+    let seed = (value as u32 & 0x7fff_ffff) as i32;
     if seed == 0 {
         1
     } else {
@@ -517,6 +521,20 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         );
     }
     resolve_world_seed(&mut config, official.is_some(), seed_explicit);
+    if config.seed < 0 {
+        // The wire format is a uint32 varint; protobuf int32 would encode a
+        // negative value as ten bytes and make the official client exit with
+        // "Got larger VarInt than 32 bit unsigned".
+        let seed = (config.seed & i32::MAX).max(1);
+        warn!(
+            "negative world seed {} is not supported by the client protocol; using {}",
+            config.seed, seed
+        );
+        config.seed = seed;
+        if official.is_none() {
+            let _ = write_world_seed(&config.world_dir.join("world.seed"), config.seed);
+        }
+    }
     info!(
         "world mode: flat={} replay={} spawn={}/{}/{}",
         config.flat_world, config.replay_world, config.spawn_x, config.spawn_y, config.spawn_z
