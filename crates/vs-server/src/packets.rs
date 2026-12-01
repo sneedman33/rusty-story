@@ -415,6 +415,8 @@ pub struct PositionExtra {
     pub position_version: i32,
     pub teleport: bool,
     pub tags: [u64; 4],
+    /// `Packet_EntityPosition.MountControls` (field 20).
+    pub mount_controls: i32,
 }
 
 /// TCP entity-position update frame (`Server{Id=80, EntityPosition}`).
@@ -539,6 +541,7 @@ fn position_payload(
         write_varint(&mut position, 17 << 3);
         write_varint(&mut position, 1);
     }
+    write_int32(&mut position, 20 << 3, extra.mount_controls);
     // Empty TagSetFast: the client dereferences this object unconditionally.
     write_varint(&mut position, (18 << 3) | 2);
     let mut tags_payload = Vec::new();

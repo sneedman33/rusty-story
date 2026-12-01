@@ -476,6 +476,10 @@ pub struct PlayerHandle {
     motion_z: AtomicU64,
     /// Incremented for teleports, respawns and server corrections.
     pub position_version: AtomicI32,
+    /// Per-player `Attributes.GetIntAndIncrement("tick")` counter used by
+    /// `EntityPosition`. Vanilla echoes the incremented value on every
+    /// accepted or rejected client position.
+    position_tick: AtomicI32,
     /// Set after asking the client to move its position updates to TCP.
     position_fallback_requested: AtomicBool,
     /// Whether the client has received an authoritative position for its own
@@ -522,6 +526,8 @@ pub struct PlayerHandle {
     ctrl_key: AtomicBool,
     /// Full `EntityControls` bitmask from the last position packet.
     controls: AtomicU32,
+    /// `Packet_EntityPosition.MountControls` from the last client packet.
+    mount_controls: AtomicI32,
     tool_mode: AtomicI32,
     /// Blended survival stats (walk speed, hunger rate, melee damage...).
     stats: RwLock<HashMap<String, f32>>,
@@ -589,6 +595,7 @@ impl PlayerHandle {
             motion_y: AtomicU64::new(0.0f64.to_bits()),
             motion_z: AtomicU64::new(0.0f64.to_bits()),
             position_version: AtomicI32::new(0),
+            position_tick: AtomicI32::new(0),
             position_fallback_requested: AtomicBool::new(false),
             initial_pose_sent: AtomicBool::new(false),
             health: AtomicI32::new(1500),
@@ -619,6 +626,7 @@ impl PlayerHandle {
             shift_key: AtomicBool::new(false),
             ctrl_key: AtomicBool::new(false),
             controls: AtomicU32::new(0),
+            mount_controls: AtomicI32::new(0),
             tool_mode: AtomicI32::new(0),
             stats: RwLock::new(HashMap::new()),
             class_stats: RwLock::new(HashMap::new()),
@@ -1086,6 +1094,14 @@ impl PlayerHandle {
         self.controls.store(controls, Ordering::Relaxed);
     }
 
+    pub fn set_mount_controls(&self, controls: i32) {
+        self.mount_controls.store(controls, Ordering::Relaxed);
+    }
+
+    pub fn mount_controls(&self) -> i32 {
+        self.mount_controls.load(Ordering::Relaxed)
+    }
+
     pub fn controls(&self) -> u32 {
         self.controls.load(Ordering::Relaxed)
     }
@@ -1381,6 +1397,12 @@ impl PlayerHandle {
         !self.initial_pose_sent.swap(true, Ordering::AcqRel)
     }
 
+    /// Vanilla `Attributes.GetIntAndIncrement("tick")` for a client position
+    /// packet. Starts at 1; every accepted or rejected update consumes one.
+    pub fn next_position_tick(&self) -> i32 {
+        self.position_tick.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     /// Ask the client to fall back to TCP position updates exactly once.
     /// Used when the UDP idle timeout expires and when an interaction target
     /// proves that the server's last position is stale.
@@ -1414,6 +1436,7 @@ impl PlayerHandle {
             position_version: self.position_version.load(Ordering::Relaxed),
             teleport,
             tags: self.tags(),
+            mount_controls: self.mount_controls(),
             ..Default::default()
         };
         packets::position_entry_payload(

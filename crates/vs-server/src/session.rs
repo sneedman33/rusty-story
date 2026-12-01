@@ -6669,11 +6669,22 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 let Some(position) = udp_packet.entity_position.as_ref() else {
                     continue;
                 };
+                if let Some(udp) = &state.udp {
+                    // Reuse the UDP path so the TCP fallback gets the same
+                    // version/tick/sanity rules and mount handling.
+                    if udp_packet.id == Some(3) {
+                        udp.apply_mount_position_packet(client_id, position);
+                    } else {
+                        udp.apply_player_position(client_id, position);
+                    }
+                    continue;
+                }
 
                 let controls = position.controls.unwrap_or(0);
                 handle.set_shift_key(controls & 0x8000 != 0);
                 handle.set_ctrl_key(controls & 0x4000 != 0);
                 handle.set_controls(controls as u32);
+                handle.set_mount_controls(position.mount_controls.unwrap_or(0));
                 let pos = Position {
                     x: position.x.unwrap_or(0) as f64 / 16_384.0,
                     y: position.y.unwrap_or(0) as f64 / 16_384.0,
@@ -6681,7 +6692,16 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     yaw: position.yaw.unwrap_or(0) as f32 / 1024.0,
                     pitch: position.pitch.unwrap_or(0) as f32 / 1024.0,
                 };
+                let tick = handle.next_position_tick();
                 let previous = handle.position();
+                if (pos.x - previous.x).abs() > 128.0
+                    || (pos.y - previous.y).abs() > 128.0
+                    || (pos.z - previous.z).abs() > 128.0
+                {
+                    let entry = handle.position_entry_payload(tick, false);
+                    state.positions.send_single_to(client_id, &entry);
+                    continue;
+                }
                 let (pos, corrected) = crate::collision::resolve_player_position(
                     &state.world,
                     state.assets.as_deref(),
@@ -6727,8 +6747,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                         tags.part4.unwrap_or(0) as u64,
                     ]);
                 }
-                let tick = state.world.next_tick();
-                let entry = handle.position_entry_payload(tick, corrected);
+                let entry = handle.position_entry_payload(tick, false);
                 state
                     .position_queue
                     .push_player(handle.entity_id, pos, entry.clone().into());

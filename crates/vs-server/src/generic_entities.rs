@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use vs_assets::AssetRegistry;
 use vs_proto as proto;
@@ -187,6 +188,9 @@ pub struct GenericEntityManager {
     player_boats: Mutex<HashMap<i32, i64>>,
     mounted_elevators: Mutex<HashMap<i64, MountedBoat>>,
     player_elevators: Mutex<HashMap<i32, i64>>,
+    /// Last client-authoritative mount position (`UdpPacket{Id=3}`) per
+    /// entity. While fresh, server movement must not overwrite it.
+    mount_position_at: Mutex<HashMap<i64, Instant>>,
     elevator_networks: Mutex<HashMap<String, ElevatorNetwork>>,
     elevator_runtime: Mutex<HashMap<i64, ElevatorRuntime>>,
 }
@@ -215,6 +219,7 @@ impl GenericEntityManager {
             player_boats: Mutex::new(HashMap::new()),
             mounted_elevators: Mutex::new(HashMap::new()),
             player_elevators: Mutex::new(HashMap::new()),
+            mount_position_at: Mutex::new(HashMap::new()),
             elevator_networks: Mutex::new(HashMap::new()),
             elevator_runtime: Mutex::new(HashMap::new()),
         }
@@ -788,6 +793,40 @@ impl GenericEntityManager {
         true
     }
 
+    /// Accept a client-authoritative mount position (`UdpPacket{Id=3}`).
+    /// Vanilla lets the mounted player drive boats/elevators; the server mirrors
+    /// the packet and relays the resulting position to observers.
+    pub fn apply_mount_position(&self, entity_id: i64, position: Position) -> bool {
+        let Some(entity) = self
+            .entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .cloned()
+        else {
+            return false;
+        };
+        if !matches!(entity.def.class.as_str(), "EntityBoat" | "EntityElevator") {
+            return false;
+        }
+        entity.set_position(position);
+        entity.set_motion((0.0, 0.0, 0.0));
+        entity.rebuild_data();
+        self.mount_position_at
+            .lock()
+            .expect("mount position lock")
+            .insert(entity_id, Instant::now());
+        true
+    }
+
+    fn client_mount_position_fresh(&self, entity_id: i64) -> bool {
+        self.mount_position_at
+            .lock()
+            .expect("mount position lock")
+            .get(&entity_id)
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+    }
+
     pub fn mounted_elevator(&self, client_id: i32) -> Option<i64> {
         self.player_elevators
             .lock()
@@ -1346,6 +1385,22 @@ impl GenericEntityManager {
             if entity.raw.is_some() {
                 // Opaque entities are persisted for the client/save but not
                 // simulated until their class gets a dedicated manager.
+                continue;
+            }
+            // Mounted boats/elevators are client-authoritative: the rider's
+            // `UdpPacket{Id=3}` position drives them. Server-side movement
+            // would otherwise overwrite every client update between packets.
+            if entity.def.class == "EntityBoat"
+                && self
+                    .mounted_boats
+                    .lock()
+                    .expect("mounted boats lock")
+                    .contains_key(&entity.entity_id)
+                && self.client_mount_position_fresh(entity.entity_id)
+            {
+                continue;
+            }
+            if entity.def.class == "EntityElevator" && self.client_mount_position_fresh(entity.entity_id) {
                 continue;
             }
             if entity.def.class == "EntityElevator" {

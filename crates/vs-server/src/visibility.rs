@@ -33,7 +33,9 @@ use crate::config::Config;
 use crate::metrics::Metrics;
 use crate::outbound::Outbound;
 use crate::packets;
-use crate::positions::{PositionQueue, PositionTransport, QueuedPosition, MAX_TRACKED_ENTITIES};
+use crate::positions::{
+    PositionQueue, PositionTransport, QueuedPosition, MAX_TRACKED_ENTITIES, POSITION_TTL,
+};
 use crate::world::{PlayerHandle, Position, World};
 
 const SCALE: f64 = 16_384.0;
@@ -166,8 +168,16 @@ async fn run_ticker(
         // input handler or the TCP fallback handler. Server-side moves
         // (teleports, corrections, respawns) are detected below and encoded
         // here as a safety net.
-        let queued_players = queue.take_players();
-        let entity_positions: Vec<QueuedPosition> = queue.take_entities().into_values().collect();
+        let queued_players: HashMap<i64, QueuedPosition> = queue
+            .take_players()
+            .into_iter()
+            .filter(|(_, queued)| queued.queued.elapsed() <= POSITION_TTL)
+            .collect();
+        let entity_positions: Vec<QueuedPosition> = queue
+            .take_entities()
+            .into_values()
+            .filter(|queued| queued.queued.elapsed() <= POSITION_TTL)
+            .collect();
         let mut player_positions: HashMap<i64, Arc<[u8]>> =
             HashMap::with_capacity(queued_players.len());
         for (entity_id, queued) in queued_players {
@@ -423,17 +433,16 @@ fn run_worker(
                 }
             }
 
-            // Player and non-player positions share the vanilla bulk batch.
-            // The client's HandleBulkPacket applies any EntityPosition through
-            // the same HandleSinglePacket path, so this avoids one UDP
-            // datagram/syscall per visible player per tick.
-            bulk_entries.clear();
+            // Vanilla sends each other player's position as a single
+            // `UdpPacket{Id=5}` (`HandlePlayerPosition`), while only non-player
+            // entities go through the `Id=4` bulk batch.
             for &candidate_idx in &selected {
                 let player = &snapshot.players[candidate_idx];
                 if let Some(entry) = snapshot.player_positions.get(&player.entity_id) {
-                    bulk_entries.push(Arc::clone(entry));
+                    positions.send_single_to(observer.client_id, entry);
                 }
             }
+            bulk_entries.clear();
             'entities: for dz in -entity_cell_radius..=entity_cell_radius {
                 for dx in -entity_cell_radius..=entity_cell_radius {
                     let Some(cell_entities) = entity_grid.get(&(cell.0 + dx, cell.1 + dz)) else {

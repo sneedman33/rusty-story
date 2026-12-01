@@ -306,10 +306,9 @@ pub struct Config {
     pub udp: bool,
 
     /// Seconds without UDP traffic before an idle, fully joined client is
-    /// switched to TCP. The official client on this software-rendered setup
-    /// does not emit its Id=7 keepalive while idle, so the default is
-    /// deliberately long; active position traffic refreshes the timer too.
-    #[arg(long, env = "VS_UDP_TIMEOUT", default_value_t = 600)]
+    /// switched to TCP. Vanilla uses a 30 s UDP timeout; any datagram from the
+    /// client (keepalive, position or custom channel) refreshes it.
+    #[arg(long, env = "VS_UDP_TIMEOUT", default_value_t = 30)]
     pub udp_timeout_secs: u64,
 
     /// Try UPnP IGD port forwarding for TCP and UDP on startup.

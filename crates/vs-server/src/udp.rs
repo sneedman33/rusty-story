@@ -40,6 +40,16 @@ const POSITION_SCALE: f64 = 16_384.0;
 const ROTATION_SCALE: f32 = 1024.0;
 const MAX_PACKET_SIZE: usize = 5_000;
 
+fn position_from_packet(packet: &proto::EntityPosition) -> Position {
+    Position {
+        x: packet.x.unwrap_or(0) as f64 / POSITION_SCALE,
+        y: packet.y.unwrap_or(0) as f64 / POSITION_SCALE,
+        z: packet.z.unwrap_or(0) as f64 / POSITION_SCALE,
+        yaw: packet.yaw.unwrap_or(0) as f32 / ROTATION_SCALE,
+        pitch: packet.pitch.unwrap_or(0) as f32 / ROTATION_SCALE,
+    }
+}
+
 /// A server-side custom UDP channel, matching vanilla `UdpNetworkChannel`.
 ///
 /// The official 1.22.7 client has no built-in UDP channels, but mods (and
@@ -389,6 +399,7 @@ impl UdpServer {
             match packet_id {
                 1 => self.handle_connect(&packet, endpoint).await,
                 2 => self.handle_position(&packet, endpoint),
+                3 => self.handle_mount_position(&packet, endpoint),
                 6 => self.handle_custom_channel(&packet, endpoint),
                 7 => {
                     debug!("UDP keepalive from {endpoint}");
@@ -467,9 +478,16 @@ impl UdpServer {
         // A datagram can be dropped; repeat the confirmation like the official
         // server does. The client ignores duplicates.
         let socket = Arc::clone(&self.socket);
+        let world = Arc::clone(&self.world);
         let token = token.to_string();
         tokio::spawn(async move {
             for _ in 0..20 {
+                if world
+                    .player(client_id)
+                    .is_some_and(|player| player.position_fallback_requested())
+                {
+                    break;
+                }
                 let confirmation = proto::UdpPacket {
                     id: Some(1),
                     connection_packet: Some(proto::ConnectionPacket {
@@ -557,30 +575,75 @@ impl UdpServer {
             );
             return;
         };
-        let Some(player) = self.world.player(client_id) else {
-            debug!("UDP position for missing client {client_id}");
+        self.apply_player_position(client_id, position_packet);
+    }
+
+    fn handle_mount_position(&self, packet: &proto::UdpPacket, endpoint: SocketAddr) {
+        let Some(position_packet) = packet.entity_position.as_ref() else {
             return;
         };
-        let controls = position_packet.controls.unwrap_or(0);
+        let Some(client_id) = self
+            .endpoints
+            .read()
+            .expect("udp endpoints lock")
+            .get(&endpoint)
+            .copied()
+        else {
+            debug!(
+                "UDP mount position from unknown endpoint {endpoint} entity={:?}",
+                position_packet.entity_id
+            );
+            return;
+        };
+        self.apply_mount_position_packet(client_id, position_packet);
+    }
+
+    /// Apply a client `UdpPacket{Id=2}` position, shared with the TCP
+    /// `Packet_Client{Id=35}` fallback. Mirrors vanilla
+    /// `ServerUdpNetwork.HandlePlayerPosition`: version check, per-player tick,
+    /// 128-block sanity rejection and an authoritative correction.
+    pub fn apply_player_position(
+        &self,
+        client_id: i32,
+        packet: &proto::EntityPosition,
+    ) -> bool {
+        let Some(player) = self.world.player(client_id) else {
+            debug!("UDP position for missing client {client_id}");
+            return false;
+        };
+        self.touch(client_id);
+        let tick = player.next_position_tick();
+        let desired = position_from_packet(packet);
+        if !desired.x.is_finite()
+            || !desired.y.is_finite()
+            || !desired.z.is_finite()
+            || desired.y.abs() > 30_000_000.0
+        {
+            return false;
+        }
+
+        let controls = packet.controls.unwrap_or(0);
         player.set_shift_key(controls & 0x8000 != 0);
         player.set_ctrl_key(controls & 0x4000 != 0);
         player.set_controls(controls as u32);
-        let position = Position {
-            x: position_packet.x.unwrap_or(0) as f64 / POSITION_SCALE,
-            y: position_packet.y.unwrap_or(0) as f64 / POSITION_SCALE,
-            z: position_packet.z.unwrap_or(0) as f64 / POSITION_SCALE,
-            yaw: position_packet.yaw.unwrap_or(0) as f32 / ROTATION_SCALE,
-            pitch: position_packet.pitch.unwrap_or(0) as f32 / ROTATION_SCALE,
-        };
-        if !position.x.is_finite()
-            || !position.y.is_finite()
-            || !position.z.is_finite()
-            || position.y.abs() > 30_000_000.0
-        {
-            return;
-        }
+        player.set_mount_controls(packet.mount_controls.unwrap_or(0));
+
         let previous = player.position();
-        let desired = position;
+        if (desired.x - previous.x).abs() > 128.0
+            || (desired.y - previous.y).abs() > 128.0
+            || (desired.z - previous.z).abs() > 128.0
+        {
+            // Vanilla treats a >128 block jump as a rejected packet and sends
+            // the last authoritative position back on the same tick.
+            debug!(
+                "UDP client {client_id} rejected position {:.1}/{:.1}/{:.1}; server is {:.1}/{:.1}/{:.1}",
+                desired.x, desired.y, desired.z, previous.x, previous.y, previous.z
+            );
+            let entry = player.position_entry_payload(tick, false);
+            self.send_single_entry(client_id, &entry);
+            return false;
+        }
+
         let (position, corrected) = collision::resolve_player_position(
             &self.world,
             self.assets.as_deref(),
@@ -597,15 +660,15 @@ impl UdpServer {
         }
         let yaw = position.yaw;
         let pitch = position.pitch;
-        let body_yaw = position_packet
+        let body_yaw = packet
             .body_yaw
             .map(|value| value as f32 / ROTATION_SCALE)
             .unwrap_or(yaw);
-        let head_yaw = position_packet
+        let head_yaw = packet
             .head_yaw
             .map(|value| value as f32 / ROTATION_SCALE)
             .unwrap_or(yaw);
-        let head_pitch = position_packet
+        let head_pitch = packet
             .head_pitch
             .map(|value| value as f32 / ROTATION_SCALE)
             .unwrap_or(pitch);
@@ -618,12 +681,12 @@ impl UdpServer {
             head_yaw,
             head_pitch,
             (
-                position_packet.motion_x.unwrap_or(0) as f64 / POSITION_SCALE,
-                position_packet.motion_y.unwrap_or(0) as f64 / POSITION_SCALE,
-                position_packet.motion_z.unwrap_or(0) as f64 / POSITION_SCALE,
+                packet.motion_x.unwrap_or(0) as f64 / POSITION_SCALE,
+                packet.motion_y.unwrap_or(0) as f64 / POSITION_SCALE,
+                packet.motion_z.unwrap_or(0) as f64 / POSITION_SCALE,
             ),
         );
-        if let Some(tags) = position_packet.tags.as_ref() {
+        if let Some(tags) = packet.tags.as_ref() {
             player.set_tags([
                 tags.part1.unwrap_or(0) as u64,
                 tags.part2.unwrap_or(0) as u64,
@@ -652,8 +715,7 @@ impl UdpServer {
             }
         }
 
-        let tick = self.world.next_tick();
-        let entry = player.position_entry_payload(tick, corrected);
+        let entry = player.position_entry_payload(tick, false);
         if let Some(queue) = self
             .position_queue
             .read()
@@ -672,6 +734,70 @@ impl UdpServer {
             self.send_single_entry(client_id, &entry);
         }
         self.metrics.udp_positions.fetch_add(1, Ordering::Relaxed);
+        self.touch(client_id);
+        true
+    }
+
+    /// Apply a client `UdpPacket{Id=3}` mount position. Vanilla accepts the
+    /// mounted player's position for boats, elevators and rideable mobs and
+    /// relays it to observers; the entity id must belong to a mount the player
+    /// is currently riding.
+    pub fn apply_mount_position_packet(
+        &self,
+        client_id: i32,
+        packet: &proto::EntityPosition,
+    ) -> bool {
+        let Some(state) = self.state.read().expect("udp server state lock").clone() else {
+            return false;
+        };
+        self.touch(client_id);
+        let Some(entity_id) = packet.entity_id else {
+            return false;
+        };
+        let position = position_from_packet(packet);
+        if !position.x.is_finite()
+            || !position.y.is_finite()
+            || !position.z.is_finite()
+            || position.y.abs() > 30_000_000.0
+        {
+            return false;
+        }
+        let payload = if state.generic.mounted_boat(client_id) == Some(entity_id)
+            || state.generic.mounted_elevator(client_id) == Some(entity_id)
+        {
+            if !state.generic.apply_mount_position(entity_id, position) {
+                return false;
+            }
+            let tick = self.world.next_tick();
+            state.generic.position_payload(entity_id, tick)
+        } else if state.mobs.apply_mount_position(entity_id, client_id, position) {
+            state.mobs.position_payload(entity_id)
+        } else {
+            return false;
+        };
+        if let Some(payload) = payload {
+            // Vanilla `HandleMountPosition` relays an accepted mount position
+            // as `UdpPacket{Id=5}` to every other client tracking the mount.
+            for observer in self.world.players() {
+                if observer.client_id == client_id {
+                    continue;
+                }
+                let observer_position = observer.position();
+                let dx = observer_position.x - position.x;
+                let dy = observer_position.y - position.y;
+                let dz = observer_position.z - position.z;
+                if dx * dx + dy * dy + dz * dz
+                    <= crate::positions::TRACKING_RANGE * crate::positions::TRACKING_RANGE
+                {
+                    self.send_single_entry(observer.client_id, &payload);
+                }
+            }
+        }
+        self.touch(client_id);
+        true
+    }
+
+    fn touch(&self, client_id: i32) {
         if let Some((_, state)) = self
             .clients
             .write()
@@ -732,10 +858,11 @@ impl UdpServer {
             .contains_key(&client_id)
     }
 
-    /// Drop endpoint mappings whose UDP channel has been silent for longer
-    /// than `udp_timeout_secs`. Position traffic and keepalives both refresh
-    /// the timer. Runs on a dedicated one-second timer started with the UDP
-    /// server.
+    /// Mark clients whose UDP channel has been silent for longer than
+    /// `udp_timeout_secs` as TCP-fallback. Vanilla leaves the endpoint mapped
+    /// and keeps `FallBackToTcp` until disconnect; position, custom-channel
+    /// and keepalive datagrams all refresh the timer. Runs on a dedicated
+    /// one-second timer started with the UDP server.
     pub fn expire_idle(&self) {
         let now = Instant::now();
         let mut expired: Vec<i32> = Vec::new();
@@ -763,27 +890,26 @@ impl UdpServer {
             }
         }
         for client_id in expired {
-            // The client only learns that UDP stopped working when the server
-            // tells it to fall back. Removing the mapping silently left the
-            // client sending into a dead channel, so the server's authoritative
-            // position stayed frozen and range checks (pickup, attacks,
-            // interaction) failed even though the client had moved.
-            let mut requested = false;
-            if let Some(player) = self.world.player(client_id) {
-                requested = player.request_position_fallback();
-            }
-            if !requested {
+            let Some(player) = self.world.player(client_id) else {
+                // Connection still exists but its player entity has not been
+                // created yet (or has just gone away): tell the client to use
+                // TCP before dropping the endpoint.
                 if let Some(outbound) = self.world.connection_outbound(client_id) {
                     let frame: Arc<[u8]> =
                         packets::frame(&packets::request_position_tcp(), false).into();
                     outbound.push(Outbound::Frame(frame));
-                    requested = true;
                 }
+                self.remove_client(client_id);
+                continue;
+            };
+            if player.position_fallback_requested() {
+                continue;
             }
-            if requested {
-                info!("client {client_id} UDP idle; switching movement to TCP");
-            }
-            self.remove_client(client_id);
+            // Vanilla `ServerSystemNotifyPing`: send `RequestPositionTCP`
+            // (server id 78) and set `FallBackToTcp`, but leave the UDP
+            // endpoint registered until the client disconnects.
+            player.request_position_fallback();
+            info!("client {client_id} UDP idle; switching movement to TCP");
         }
     }
 }

@@ -4848,6 +4848,36 @@ impl MobManager {
         true
     }
 
+    /// Accept a client-authoritative mount position (`UdpPacket{Id=3}`) for a
+    /// rideable mob. Only the client currently mounted may move it.
+    pub fn apply_mount_position(
+        &self,
+        entity_id: i64,
+        client_id: i32,
+        position: Position,
+    ) -> bool {
+        let Some(mob) = self
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&entity_id)
+            .cloned()
+        else {
+            return false;
+        };
+        {
+            let mut runtime = mob.runtime.lock().expect("mob runtime lock");
+            if runtime.behavior.mounted_by != Some(client_id) {
+                return false;
+            }
+            runtime.behavior_dirty = true;
+        }
+        mob.set_position(position);
+        mob.set_motion((0.0, 0.0, 0.0));
+        mob.rebuild_data(self.total_hours());
+        true
+    }
+
     pub fn try_dismount(&self, entity_id: i64, client_id: i32) -> bool {
         let Some(mob) = self
             .mobs

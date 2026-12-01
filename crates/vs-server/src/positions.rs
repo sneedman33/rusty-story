@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::outbound::Outbound;
 use crate::packets;
@@ -33,7 +34,14 @@ pub struct QueuedPosition {
     pub range: f64,
     /// Pre-encoded `EntityPosition` payload, without the `UdpPacket` wrapper.
     pub payload: Arc<[u8]>,
+    /// When this entry replaced the previous one. Vanilla `ServerUdpQueue`
+    /// discards packets older than 750 ms so a stalled worker cannot deliver
+    /// obsolete positions.
+    pub queued: Instant,
 }
+
+/// Vanilla `ServerUdpQueue.PacketTTL`.
+pub const POSITION_TTL: Duration = Duration::from_millis(750);
 
 #[derive(Default)]
 pub struct PositionQueue {
@@ -57,6 +65,7 @@ impl PositionQueue {
                 position,
                 range: TRACKING_RANGE,
                 payload,
+                queued: Instant::now(),
             },
         );
     }
@@ -71,6 +80,7 @@ impl PositionQueue {
                 position,
                 range,
                 payload,
+                queued: Instant::now(),
             },
         );
     }
@@ -150,17 +160,12 @@ impl PositionTransport {
                 sent
             }
             Mode::Tcp => {
-                // The client accepts bulk positions over TCP, but its TCP
-                // fallback is also exercised when the UDP handshake fails.
-                // Sending each entry as Packet_UdpPacket{Id=5} uses the same
-                // path as player corrections and keeps mobs moving in both
-                // transport modes.
-                for entry in entries {
-                    let raw = packets::udp_single_payload(entry);
-                    observer.outbound.push(Outbound::Frame(
-                        packets::udp_tcp_frame(&raw, self.compress).into(),
-                    ));
-                }
+                // Vanilla wraps the same `UdpPacket{Id=4, BulkPositions}` in
+                // `Server{Id=79}` on TCP and does not split the batch at eight
+                // entries; that split applies only to UDP datagrams.
+                observer.outbound.push(Outbound::Frame(
+                    packets::bulk_position_frame(entries, self.compress).into(),
+                ));
                 true
             }
             Mode::Drop => false,
@@ -219,6 +224,77 @@ mod tests {
             yaw: 0.0,
             pitch: 0.0,
         }
+    }
+
+    #[tokio::test]
+    async fn tcp_fallback_keeps_positions_in_one_bulk_packet() {
+        use crate::world::PlayerInventory;
+        use prost::Message;
+        use vs_proto as proto;
+
+        let dir = std::env::temp_dir().join(format!("vs-tcp-bulk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let world = Arc::new(World::load(&dir, false));
+        let outbound = Arc::new(crate::outbound::OutboundQueue::new(64 * 1024));
+        let observer = PlayerHandle::new(
+            1,
+            11,
+            "p1".to_string(),
+            "uid-1".to_string(),
+            Arc::clone(&outbound),
+            Vec::new().into(),
+            Vec::new().into(),
+            None,
+            position(0.0),
+            PlayerInventory::new(),
+            "player".to_string(),
+            128,
+            false,
+        );
+        let transport = PositionTransport::new(Arc::clone(&world), None, false);
+        let first = packets::position_entry_payload(
+            21,
+            100,
+            200,
+            300,
+            0,
+            0,
+            1,
+            0,
+            &packets::PositionExtra::default(),
+        );
+        let second = packets::position_entry_payload(
+            22,
+            400,
+            500,
+            600,
+            0,
+            0,
+            1,
+            0,
+            &packets::PositionExtra::default(),
+        );
+        assert!(transport.send_bulk(&observer, &[first.into(), second.into()]));
+
+        let batch = outbound.next_batch(usize::MAX, usize::MAX).await.unwrap();
+        let mut decoded = None;
+        for item in batch {
+            let Outbound::Frame(frame) = item else {
+                continue;
+            };
+            let server = proto::Server::decode(&frame[4..]).unwrap();
+            if server.id == Some(proto::server_id::UDP_PACKET) {
+                decoded = server.udp_packet;
+            }
+        }
+        let udp = decoded.expect("TCP fallback must contain a UdpPacket");
+        assert_eq!(udp.id, Some(4));
+        let bulk = udp.bulk_positions.expect("bulk positions");
+        assert_eq!(bulk.entity_positions.len(), 2);
+        assert_eq!(bulk.entity_positions[0].entity_id, Some(21));
+        assert_eq!(bulk.entity_positions[1].entity_id, Some(22));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
