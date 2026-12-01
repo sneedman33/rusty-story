@@ -137,7 +137,11 @@ impl<'a> Collision<'a> {
     /// True when this collision view has no terrain description (replay
     /// worlds), so callers must not treat empty space as authoritative.
     pub fn is_blind(&self) -> bool {
-        self.replay || (!self.flat && self.official.is_none() && self.world.block_count() == 0)
+        self.replay
+            || (!self.flat
+                && self.official.is_none()
+                && self.world.block_count() == 0
+                && !self.world.has_generated_columns())
     }
 
     /// `ChunkData.GetBlockId(index, layer)` for the solid layer
@@ -556,8 +560,14 @@ impl<'a> Collision<'a> {
         min_y_offset: f64,
         max_y_offset: f64,
     ) -> (Position, bool) {
-        if self.replay || (!self.flat && self.official.is_none() && self.world.block_count() == 0) {
-            // No usable terrain description in replay mode.
+        if self.replay
+            || (!self.flat
+                && self.official.is_none()
+                && self.world.block_count() == 0
+                && !self.world.has_generated_columns())
+        {
+            // No usable terrain description in replay mode. Native worldgen
+            // columns count as terrain even before the first block edit.
             return (desired, false);
         }
         let mut position = old;
@@ -1103,8 +1113,8 @@ mod shape_tests {
         }
         let position = manager.item_position(item.entity_id).unwrap();
         assert!(
-            (position.y - 101.14).abs() < 0.08,
-            "item did not rest on the slab top: {position:?}"
+            (position.y - 101.0).abs() < 0.05,
+            "item did not rest with its feet on the slab top: {position:?}"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

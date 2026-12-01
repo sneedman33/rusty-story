@@ -1282,15 +1282,32 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         loop {
             interval.tick().await;
             let step = item_state.entities.step(0.1);
-            for (id, _, next, _) in step.moved {
+            for (id, _, next, motion) in step.moved {
                 let tick = item_state.world.next_tick();
                 if let Some(payload) = item_state.entities.position_payload(id, tick) {
                     item_state.position_queue.push_entity(
                         id,
                         next,
                         crate::positions::TRACKING_RANGE,
-                        payload,
+                        Arc::clone(&payload),
                     );
+                    if motion == (0.0, 0.0, 0.0) {
+                        // The spawn packet travels over TCP while the fall is
+                        // streamed over UDP. A fast drop can land before the
+                        // client has even created the entity, so every UDP
+                        // update is discarded and the item stays at its spawn
+                        // position forever. Send the final resting position
+                        // over TCP after the spawn packet, where ordering is
+                        // guaranteed.
+                        let frame: Arc<[u8]> =
+                            packets::entity_position_payload_frame(&payload).into();
+                        item_state.world.broadcast_around(
+                            next,
+                            crate::positions::TRACKING_RANGE,
+                            frame,
+                            None,
+                        );
+                    }
                 }
             }
             for id in step.expired {

@@ -27,7 +27,12 @@ use crate::world::{Position, World};
 
 /// Official `EntityItem` uses `DefaultSimulationRange * 3/4`.
 const SIMULATION_RANGE: i32 = 96;
-const ITEM_RADIUS: f64 = 0.14;
+/// `entities/item.json` hitbox: 0.5 wide, 0.25 high, with Y1 = 0. The entity
+/// position is therefore the item's feet, matching the client's collision box
+/// and renderer. Using a centered box made items rest 0.14 blocks above the
+/// ground, so the client saw them as free-falling and kept spinning them.
+const ITEM_HALF_WIDTH: f64 = 0.25;
+const ITEM_HEIGHT: f64 = 0.25;
 
 struct FluidInfo {
     density: f64,
@@ -677,16 +682,16 @@ impl EntityManager {
                 previous.x,
                 previous.y,
                 previous.z,
-                ITEM_RADIUS,
-                -ITEM_RADIUS,
-                ITEM_RADIUS,
+                ITEM_HALF_WIDTH,
+                0.0,
+                ITEM_HEIGHT,
             ) || collision.collides_box(
                 previous.x,
                 previous.y - 0.06,
                 previous.z,
-                ITEM_RADIUS,
-                -ITEM_RADIUS,
-                ITEM_RADIUS,
+                ITEM_HALF_WIDTH,
+                0.0,
+                ITEM_HEIGHT,
             );
             if let Some(fluid) = fluid.as_ref() {
                 // Port of `EntityBehaviorPassivePhysics.MotionAndCollision`
@@ -704,8 +709,7 @@ impl EntityManager {
                 }
                 if age > 0.25 {
                     let surface = fluid.surface;
-                    let submerged = ((surface - (previous.y - ITEM_RADIUS)) / (ITEM_RADIUS * 2.0))
-                        .clamp(0.0, 1.0);
+                    let submerged = ((surface - previous.y) / ITEM_HEIGHT).clamp(0.0, 1.0);
                     let boyancy = (1.0 - density / fluid.density).clamp(-1.0, 1.0);
                     let strength = (60.0 * boyancy * submerged).clamp(-0.5, 1.5) - 1.0;
                     my += GRAVITY * dt * strength;
@@ -738,8 +742,13 @@ impl EntityManager {
                 yaw: previous.yaw,
                 pitch: previous.pitch,
             };
-            let (next, corrected) =
-                collision.resolve_box(previous, desired, ITEM_RADIUS, -ITEM_RADIUS, ITEM_RADIUS);
+            let (next, corrected) = collision.resolve_box(
+                previous,
+                desired,
+                ITEM_HALF_WIDTH,
+                0.0,
+                ITEM_HEIGHT,
+            );
             if corrected {
                 if next.y > desired.y + 1e-4 {
                     // Landed on the ground this tick. Kill horizontal
@@ -1222,8 +1231,40 @@ mod tests {
         let id = manager.item_ids()[0];
         let y = manager.item_position(id).unwrap().y;
         assert!(
-            (100.0..101.0).contains(&y),
-            "item should rest on generated worldgen terrain, got y={y}"
+            (100.0..100.05).contains(&y),
+            "item should rest with its feet on generated worldgen terrain, got y={y}"
+        );
+
+        // A tossed item falls much faster than the 10 Hz support probe can
+        // see. Before the first block edit exists, collision must still use
+        // the generated column so the item cannot tunnel through the ground.
+        let falling = manager.spawn_item_unmerged(
+            proto::ItemStack {
+                item_class: Some(1),
+                item_id: Some(77),
+                stack_size: Some(1),
+                attributes: None,
+            },
+            Position {
+                x: 0.5,
+                y: 110.5,
+                z: 0.5,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            (0.0, -20.0, 0.0),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        for _ in 0..50 {
+            manager.step(0.1);
+        }
+        let y = manager
+            .item_position(falling.entity_id)
+            .expect("falling item still exists")
+            .y;
+        assert!(
+            (100.0..100.05).contains(&y),
+            "fast-falling item tunneled through generated terrain, got y={y}"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

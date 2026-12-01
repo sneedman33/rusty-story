@@ -2513,6 +2513,17 @@ impl World {
             .sum()
     }
 
+    /// True when native worldgen has installed at least one chunk column.
+    /// A fresh generated world has no block edits yet, but the generated
+    /// terrain is still authoritative for collision.
+    pub fn has_generated_columns(&self) -> bool {
+        !self
+            .generated
+            .read()
+            .expect("generated chunk lock")
+            .is_empty()
+    }
+
     pub fn set_player_json_enabled(&self, enabled: bool) {
         self.player_json_enabled.store(enabled, Ordering::Release);
     }
