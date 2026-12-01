@@ -90,6 +90,13 @@ fn configure_allocator() {
     }
 }
 
+fn trim_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 fn main() -> Result<()> {
     configure_allocator();
     // Capture whether the seed was explicitly chosen before `apply_file`
@@ -1275,6 +1282,68 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
             }
         });
     }
+
+    // Generated block columns are the largest bounded-memory consumer: every
+    // requested chunk keeps its full solid+fluid arrays forever. Retain the
+    // columns around players (plus the exact columns of live entities), and
+    // release the rest back to the allocator every few seconds.
+    let memory_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            let player_chunks: Vec<(i32, i32)> = memory_state
+                .world
+                .players()
+                .iter()
+                .map(|player| {
+                    let p = player.position();
+                    (
+                        (p.x / crate::flatworld::CHUNK_SIZE as f64).floor() as i32,
+                        (p.z / crate::flatworld::CHUNK_SIZE as f64).floor() as i32,
+                    )
+                })
+                .collect();
+            let mut centers: Vec<(i32, i32, i32)> = player_chunks
+                .iter()
+                .map(|(x, z)| (*x, *z, 4))
+                .collect();
+            let mut push_entity = |position: crate::world::Position| {
+                let cx = (position.x / crate::flatworld::CHUNK_SIZE as f64).floor() as i32;
+                let cz = (position.z / crate::flatworld::CHUNK_SIZE as f64).floor() as i32;
+                let near_player = player_chunks
+                    .iter()
+                    .any(|(px, pz)| (cx - *px).abs() <= 7 && (cz - *pz).abs() <= 7);
+                centers.push((cx, cz, if near_player { 1 } else { 0 }));
+            };
+            for id in memory_state.entities.item_ids() {
+                if let Some(position) = memory_state.entities.item_position(id) {
+                    push_entity(position);
+                }
+            }
+            for id in memory_state.mobs.ids() {
+                if let Some(position) = memory_state.mobs.position(id) {
+                    push_entity(position);
+                }
+            }
+            for id in memory_state.generic.ids() {
+                if let Some(position) = memory_state.generic.position(id) {
+                    push_entity(position);
+                }
+            }
+            for id in memory_state.projectiles.ids() {
+                if let Some(position) = memory_state.projectiles.position(id) {
+                    push_entity(position);
+                }
+            }
+            let dropped = memory_state.world.retain_generated_columns(&centers);
+            if dropped > 0 {
+                debug!("released {dropped} generated chunk column(s)");
+                trim_allocator();
+            }
+        }
+    });
 
     // Ground-item simulation and pickup. Runs at 10 Hz, which is plenty for
     // slow falling item stacks and keeps the entity path off the hot player

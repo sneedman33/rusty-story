@@ -2580,6 +2580,26 @@ impl World {
             .insert((chunk_x, chunk_z), Arc::new(data));
     }
 
+    /// Drop generated columns that no active player/entity can reach.
+    ///
+    /// Each column carries full solid+fluid block arrays (several MiB), so
+    /// retaining every chunk a client ever requested dominates server RSS on
+    /// large view distances. `centers` are chunk coordinates with a radius in
+    /// chunks; entries outside all of them are released.
+    pub fn retain_generated_columns(&self, centers: &[(i32, i32, i32)]) -> usize {
+        if centers.is_empty() {
+            return 0;
+        }
+        let mut generated = self.generated.write().expect("generated chunk lock");
+        let before = generated.len();
+        generated.retain(|(x, z), _| {
+            centers.iter().any(|(cx, cz, radius)| {
+                (*x - *cx).abs() <= *radius && (*z - *cz).abs() <= *radius
+            })
+        });
+        before - generated.len()
+    }
+
     pub fn generated_column(&self, chunk_x: i32, chunk_z: i32) -> Option<Arc<GeneratedChunkData>> {
         self.generated
             .read()

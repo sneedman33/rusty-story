@@ -431,6 +431,14 @@ impl<'a> ColumnGenerator<'a> {
         self.region_maps.insert((region_x, region_z), maps);
     }
 
+    /// Drop cached region/strata maps outside the active region window.
+    pub fn retain_region_maps(&mut self, min_rx: i32, max_rx: i32, min_rz: i32, max_rz: i32) {
+        self.region_maps
+            .retain(|(rx, rz), _| *rx >= min_rx && *rx <= max_rx && *rz >= min_rz && *rz <= max_rz);
+        self.strata_maps
+            .retain(|(rx, rz), _| *rx >= min_rx && *rx <= max_rx && *rz >= min_rz && *rz <= max_rz);
+    }
+
     /// Ore and vertical-distortion maps cached for one region.
     pub fn region_ore_data(
         &self,

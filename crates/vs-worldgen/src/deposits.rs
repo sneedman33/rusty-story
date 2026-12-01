@@ -248,6 +248,17 @@ impl DepositGenerator {
         generator
     }
 
+    /// Drop cached region maps outside the active region window.
+    pub fn retain_regions(&mut self, min_rx: i32, max_rx: i32, min_rz: i32, max_rz: i32) {
+        let keep = |rx: i32, rz: i32| {
+            rx >= min_rx && rx <= max_rx && rz >= min_rz && rz <= max_rz
+        };
+        self.climate_cache.retain(|(rx, rz), _| keep(*rx, *rz));
+        self.ore_map_cache.retain(|(rx, rz, _), _| keep(*rx, *rz));
+        self.vertical_top.retain(|(rx, rz), _| keep(*rx, *rz));
+        self.vertical_bottom.retain(|(rx, rz), _| keep(*rx, *rz));
+    }
+
     /// Use the region's authoritative climate map for deposit climate checks.
     pub fn set_climate_map(&mut self, region: (i32, i32), climate: Vec<i32>) {
         self.climate_cache.insert(region, climate);

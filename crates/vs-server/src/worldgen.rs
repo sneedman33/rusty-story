@@ -64,7 +64,7 @@ const TILE_CHUNKS: i32 = 9;
 /// Drop lazily initialized worldgen state after this much idle time. The
 /// schematics and tiled-dungeon caches are several hundred MiB, and a server
 /// playing inside its saved region does not need them resident.
-const DEFAULT_WORLDGEN_IDLE_UNLOAD_SECS: u64 = 300;
+const DEFAULT_WORLDGEN_IDLE_UNLOAD_SECS: u64 = 30;
 
 fn trim_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -1427,7 +1427,9 @@ impl GenWorker {
         let max_z = work.iter().map(|key| key.1).max().unwrap_or(0);
         self.sync_base_region_maps(min_x, min_z, max_x, max_z);
 
-        const MAX_BASE_COLUMNS: usize = 384;
+        // A full generated column is several MiB. Keep only enough base
+        // columns for the current tile plus one short look-ahead.
+        const MAX_BASE_COLUMNS: usize = 48;
         let keep = MAX_BASE_COLUMNS.saturating_sub(work.len());
         while self.base_cache.len() > keep {
             let Some(key) = self.base_cache.keys().next().copied() else {
@@ -1776,7 +1778,7 @@ impl GenWorker {
         // Keep enough columns for the next few chunk moves without letting
         // the cache grow with exploration. A random count-based cap could
         // evict columns the very next tile still needs.
-        const MARGIN: i32 = 4;
+        const MARGIN: i32 = 0;
         self.final_cache.retain(|&(x, z), _| {
             x >= min_x - MARGIN && x <= max_x + MARGIN && z >= min_z - MARGIN && z <= max_z + MARGIN
         });
@@ -2448,7 +2450,7 @@ impl GenWorker {
                 }
                 let field: Arc<[u8]> = Arc::from(packets::chunk_field(&wire));
                 self.encoded.insert(key, Arc::clone(&field));
-                if self.encoded.len() > 4096 {
+                if self.encoded.len() > 1024 {
                     self.encoded.clear();
                 }
                 results.insert(key, field);
@@ -2517,6 +2519,32 @@ impl GenWorker {
         let max_rx = max_x.div_euclid(region_chunks);
         let min_rz = min_z.div_euclid(region_chunks);
         let max_rz = max_z.div_euclid(region_chunks);
+        // Region and patch maps are large and are cloned into every
+        // ColumnGenerator. Keep only the active window plus one neighbour.
+        let keep_min_rx = min_rx - 1;
+        let keep_max_rx = max_rx + 1;
+        let keep_min_rz = min_rz - 1;
+        let keep_max_rz = max_rz + 1;
+        let keep = |rx: i32, rz: i32| {
+            rx >= keep_min_rx
+                && rx <= keep_max_rx
+                && rz >= keep_min_rz
+                && rz <= keep_max_rz
+        };
+        self.region_maps.retain(|(rx, rz), _| keep(*rx, *rz));
+        self.patch_maps.retain(|(rx, rz), _| keep(*rx, *rz));
+        self.column_world.regions.retain(|(rx, rz), _| keep(*rx, *rz));
+        self.column_world
+            .patch_maps_by_region
+            .retain(|(rx, rz), _| keep(*rx, *rz));
+        self.generator
+            .retain_region_maps(keep_min_rx, keep_max_rx, keep_min_rz, keep_max_rz);
+        for generator in &mut self.base_generators {
+            generator.retain_region_maps(keep_min_rx, keep_max_rx, keep_min_rz, keep_max_rz);
+        }
+        for generator in &mut self.deposit_generators {
+            generator.retain_regions(keep_min_rx, keep_max_rx, keep_min_rz, keep_max_rz);
+        }
         let missing: Vec<(i32, i32)> = (min_rz..=max_rz)
             .flat_map(|rz| (min_rx..=max_rx).map(move |rx| (rx, rz)))
             .filter(|key| !self.region_maps.contains_key(key))
@@ -2883,7 +2911,7 @@ impl GenWorker {
             moddata: None,
         };
         self.map_chunks.insert((x, z), map.clone());
-        if self.map_chunks.len() > 8192 {
+        if self.map_chunks.len() > 1024 {
             self.map_chunks.clear();
             self.map_chunks.insert((x, z), map.clone());
         }
@@ -2980,6 +3008,10 @@ impl GenWorker {
             ocean_map: Some(int_map(&maps.ocean, 26, 5, 5)),
         };
         self.map_regions.insert((x, z), region.clone());
+        if self.map_regions.len() > 64 {
+            self.map_regions.clear();
+            self.map_regions.insert((x, z), region.clone());
+        }
         tracing::debug!(
             "worldgen map region {x}/{z} ready in {:?}",
             started.elapsed()

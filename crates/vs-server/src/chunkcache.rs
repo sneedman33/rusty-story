@@ -17,7 +17,7 @@ use crate::worldgen::WorldGenHandle;
 
 pub type ChunkKey = (i32, i32, i32);
 
-const BATCH_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const BATCH_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct ChunkCache {
@@ -186,7 +186,7 @@ impl ChunkCache {
             results[index] = Some(Arc::clone(&frame));
             cache.insert(keys[index], frame);
         }
-        if cache.len() > 8192 {
+        if cache.len() > 1024 {
             cache.clear();
         }
         results
