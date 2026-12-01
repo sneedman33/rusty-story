@@ -1447,6 +1447,11 @@ async fn run_bot(
             motion_x: Some((motion.0 * 16_384.0) as i64),
             motion_y: Some(0),
             motion_z: Some((motion.1 * 16_384.0) as i64),
+            // The bot never processes the server's positionVersionNumber
+            // attribute or teleport packets, so echo a version that can never
+            // be stale. Without it the join teleport (version 1) makes the
+            // server reject every later bot position and streaming freezes.
+            position_version: Some(i32::MAX),
             ..Default::default()
         };
         if args.udp && udp_ready.load(Ordering::Acquire) {

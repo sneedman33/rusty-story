@@ -6,7 +6,7 @@
 //! a chunk is generated once per process and only the small outer frame is
 //! rebuilt per batch.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use tracing::warn;
@@ -30,8 +30,9 @@ pub struct ChunkCache {
     /// Native worldgen fallback for chunks absent from the official save.
     worldgen: Mutex<Option<Arc<WorldGenHandle>>>,
     worldgen_map_chunks: Mutex<HashMap<(i32, i32), Arc<[u8]>>>,
-    /// Last centre that scheduled speculative worldgen.
-    prefetch_center: Mutex<Option<(i32, i32)>>,
+    /// Worldgen tiles that already have a speculative request queued or done.
+    /// Tiles are global 9-chunk squares, so the key is the tile index.
+    prefetch_tiles: Mutex<HashSet<(i32, i32)>>,
 }
 
 impl ChunkCache {
@@ -63,13 +64,17 @@ impl ChunkCache {
         let Some(handle) = self.worldgen.lock().expect("worldgen handle lock").clone() else {
             return;
         };
-        let mut last = self.prefetch_center.lock().expect("prefetch center lock");
-        if let Some((x, z)) = *last {
-            if (x - center.0).abs() < 3 && (z - center.1).abs() < 3 {
-                return;
-            }
+        let mut prefetched = self.prefetch_tiles.lock().expect("prefetch tile lock");
+        if !prefetched.insert(center) {
+            return;
         }
-        *last = Some(center);
+        // Bound the bookkeeping for very long sessions. Clearing only forgets
+        // which tiles were scheduled; the encoded chunk cache is separate.
+        if prefetched.len() > 4096 {
+            prefetched.clear();
+            prefetched.insert(center);
+        }
+        drop(prefetched);
         handle.prefetch(&keys);
     }
 

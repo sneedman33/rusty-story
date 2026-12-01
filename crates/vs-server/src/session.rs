@@ -6535,6 +6535,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                         *last_center = Some(center);
                         drop(stream);
                         stream_handle.set_chunk_center(center);
+                        stream_handle.set_stream_target(center);
                     });
                 } else {
                     let mut stream = handle.chunk_stream.lock().await;
@@ -6668,6 +6669,11 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 if position.position_version.unwrap_or(0)
                     < handle.position_version.load(Ordering::Relaxed)
                 {
+                    if handle.should_resend_position_version() {
+                        if let Some(frame) = handle.attributes_frame() {
+                            handle.outbound.push(Outbound::Frame(frame));
+                        }
+                    }
                     continue;
                 }
                 let controls = position.controls.unwrap_or(0);
@@ -6750,11 +6756,28 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 }
 
                 if streamed_world(&state) {
+                    let (_, _, _, _, _, motion) = handle.rotation_and_motion();
+                    let lead = flatworld::CHUNK_SIZE as f64 * 0.5;
+                    let lead_x = if motion.0 > 0.01 {
+                        lead
+                    } else if motion.0 < -0.01 {
+                        -lead
+                    } else {
+                        0.0
+                    };
+                    let lead_z = if motion.2 > 0.01 {
+                        lead
+                    } else if motion.2 < -0.01 {
+                        -lead
+                    } else {
+                        0.0
+                    };
                     let center = (
-                        (pos.x / flatworld::CHUNK_SIZE as f64).floor() as i32,
-                        (pos.z / flatworld::CHUNK_SIZE as f64).floor() as i32,
+                        ((pos.x + lead_x) / flatworld::CHUNK_SIZE as f64).floor() as i32,
+                        ((pos.z + lead_z) / flatworld::CHUNK_SIZE as f64).floor() as i32,
                     );
-                    if handle.chunk_center() != Some(center) {
+                    if handle.stream_target() != Some(center) {
+                        handle.set_stream_target(center);
                         debug!(
                             "client {client_id} moved to chunk {}/{}",
                             center.0, center.1
@@ -27790,6 +27813,11 @@ pub(crate) async fn stream_world_at(
     center: (i32, i32),
 ) -> Result<()> {
     let mut stream = player.chunk_stream.lock().await;
+    // A queued update may have been overtaken while this call waited for the
+    // previous stream to finish. Use the player's newest target instead of
+    // generating a stale ring; otherwise a fast player builds a backlog where
+    // every request is already several chunks behind.
+    let center = player.stream_target().unwrap_or(center);
     if stream.last_center == Some(center) {
         player.set_chunk_center(center);
         return Ok(());
@@ -27813,6 +27841,39 @@ pub(crate) async fn stream_world_at(
     *last_center = Some(center);
     player.set_chunk_center(center);
     Ok(())
+}
+
+/// Chunk-axis direction of travel from the player's motion, falling back to
+/// the held movement keys when the client reports zero motion (creative flight
+/// and some passive moves leave `Motion` at zero).
+fn prefetch_direction(player: &PlayerHandle) -> (i32, i32) {
+    let (yaw, _, _, _, _, motion) = player.rotation_and_motion();
+    let mut vx = motion.0;
+    let mut vz = motion.2;
+    if vx.abs() < 0.01 && vz.abs() < 0.01 {
+        let forward = f64::from(i32::from(player.move_key(0)) - i32::from(player.move_key(1)));
+        let strafe = f64::from(i32::from(player.move_key(3)) - i32::from(player.move_key(2)));
+        if forward != 0.0 || strafe != 0.0 {
+            let (sin, cos) = f64::from(yaw).sin_cos();
+            vx = -forward * sin + strafe * cos;
+            vz = -forward * cos - strafe * sin;
+        }
+    }
+    let dx = if vx > 0.01 {
+        1
+    } else if vx < -0.01 {
+        -1
+    } else {
+        0
+    };
+    let dz = if vz > 0.01 {
+        1
+    } else if vz < -0.01 {
+        -1
+    } else {
+        0
+    };
+    (dx, dz)
 }
 
 async fn send_flat_world_at(
@@ -27848,12 +27909,25 @@ async fn send_flat_world_at(
         }
     };
 
-    let radius = if official.is_some() || worldgen {
+    let base_radius = if official.is_some() || worldgen {
         state.config.chunk_radius
     } else {
         state.config.flat_radius
-    }
-    .clamp(0, 64);
+    };
+    // Stream at least what the client can render. A server radius smaller than
+    // the client's view distance leaves a permanent void ring that looks like
+    // terrain which never generated. Cap it so a modified client cannot ask
+    // for an unbounded working set.
+    let view_radius = subscription
+        .map(|player| {
+            (player.view_distance() + flatworld::CHUNK_SIZE - 1) / flatworld::CHUNK_SIZE
+        })
+        .unwrap_or(0);
+    let radius = base_radius.max(view_radius).clamp(0, 10);
+    // Capture the direction before generating. A multi-second tile build can
+    // finish after the player pauses, which would otherwise suppress the
+    // speculative request exactly when it is most needed.
+    let prefetch_dir = subscription.map(prefetch_direction).unwrap_or((0, 0));
     let new_chunk_keys: HashSet<(i32, i32, i32)> = (center.0 - radius..=center.0 + radius)
         .flat_map(|x| {
             (center.1 - radius..=center.1 + radius)
@@ -28101,40 +28175,66 @@ async fn send_flat_world_at(
     }
     send_block_overrides_in_chunks(tx, state, &sent_now).await?;
 
-    // Speculatively generate a ring beyond the visible radius. The worldgen
-    // worker keeps encoded fields in its cache, so the next chunk crossing is
-    // served without a multi-second tile build. Only native chunks are
-    // requested; official-save rows are already local.
-    if worldgen && std::env::var_os("VS_WORLDGEN_PREFETCH").is_some() {
-        let prefetch_radius = (radius + 2).min(12);
-        if prefetch_radius > radius {
-            let needs_worldgen = |key: (i32, i32, i32)| {
-                if let Some(world) = &official {
-                    if world.has_chunk(key) || world.has_column(key.0, key.2) {
-                        return false;
+    // Speculatively generate the next aligned worldgen tiles in the direction
+    // the player is moving. Generating a whole tile amortizes the per-tile
+    // setup over 81 columns instead of paying it for every thin streaming
+    // edge, and queueing it a tile early means normal streaming requests hit
+    // the encoded cache instead of stalling for a multi-second build.
+    if worldgen && std::env::var_os("VS_WORLDGEN_NO_PREFETCH").is_none() {
+        if let Some(player) = subscription {
+            // Prefer the direction at the end of generation; the captured
+            // direction can be zero when the request was made just before the
+            // player started moving (for example the join stream).
+            let (mut dx, mut dz) = prefetch_dir;
+            let latest = prefetch_direction(player);
+            if latest != (0, 0) {
+                (dx, dz) = latest;
+            }
+            if dx != 0 || dz != 0 {
+                let prefetch_tile = crate::worldgen::TILE_CHUNKS;
+                let cur_x = center.0.div_euclid(prefetch_tile);
+                let cur_z = center.1.div_euclid(prefetch_tile);
+                let mut tiles: Vec<(i32, i32)> = Vec::with_capacity(3);
+                tiles.push((cur_x + dx, cur_z));
+                if dz != 0 {
+                    tiles.push((cur_x, cur_z + dz));
+                    if dx != 0 {
+                        // The diagonal tile shares an edge with the tile
+                        // above XOR the tile beside it, so it is cheap as
+                        // long as the axis tiles are queued first.
+                        tiles.push((cur_x + dx, cur_z + dz));
                     }
                 }
-                key.1 >= 0 && key.1 < y_count
-            };
-            let mut keys = Vec::new();
-            for z in (center.1 - prefetch_radius)..=(center.1 + prefetch_radius) {
-                for x in (center.0 - prefetch_radius)..=(center.0 + prefetch_radius) {
-                    if (x - center.0).abs() != prefetch_radius
-                        && (z - center.1).abs() != prefetch_radius
-                    {
-                        continue;
-                    }
-                    for y in 0..y_count {
-                        let key = (x, y, z);
-                        if needs_worldgen(key) {
-                            keys.push(key);
+                let needs_worldgen = |key: (i32, i32, i32)| {
+                    if let Some(world) = &official {
+                        if world.has_chunk(key) || world.has_column(key.0, key.2) {
+                            return false;
                         }
                     }
+                    key.1 >= 0 && key.1 < y_count
+                };
+                for (tile_x, tile_z) in tiles {
+                    let origin_x = tile_x * prefetch_tile;
+                    let origin_z = tile_z * prefetch_tile;
+                    let mut keys = Vec::with_capacity((prefetch_tile * prefetch_tile * y_count) as usize);
+                    for z in origin_z..origin_z + prefetch_tile {
+                        for x in origin_x..origin_x + prefetch_tile {
+                            for y in 0..y_count {
+                                let key = (x, y, z);
+                                if needs_worldgen(key) {
+                                    keys.push(key);
+                                }
+                            }
+                        }
+                    }
+                    state
+                        .chunks
+                        .worldgen_prefetch((tile_x, tile_z), keys);
                 }
             }
-            state.chunks.worldgen_prefetch(center, keys);
         }
     }
+
     Ok(())
 }
 

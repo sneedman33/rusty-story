@@ -468,16 +468,46 @@ impl DepositGenerator {
                 chunk_rand.init_position_seed(from_chunk_x, from_chunk_z);
                 let mut pending = Vec::new();
                 for index in 0..self.variants.len() {
-                    let variant = self.variants[index].clone();
-                    let quantity_factor = if variant.with_ore_map {
-                        self.ore_map_factor(&variant, from_chunk_x, from_chunk_z)
+                    // Snapshot the scalar fields needed for the quantity roll
+                    // instead of deep-cloning the variant for every source
+                    // chunk. The full clone is only needed when a deposit is
+                    // actually placed, which is rare.
+                    let (
+                        with_ore_map,
+                        tries_per_chunk,
+                        scale_with_worldheight,
+                        ore_code,
+                        ore_map_scale,
+                        ore_map_contrast,
+                        ore_map_sub,
+                    ) = {
+                        let variant = &self.variants[index];
+                        (
+                            variant.with_ore_map,
+                            variant.tries_per_chunk,
+                            variant.scale_with_worldheight,
+                            variant.code.clone(),
+                            variant.ore_map_scale,
+                            variant.ore_map_contrast,
+                            variant.ore_map_sub,
+                        )
+                    };
+                    let quantity_factor = if with_ore_map {
+                        self.ore_map_factor_code(
+                            &ore_code,
+                            ore_map_scale,
+                            ore_map_contrast,
+                            ore_map_sub,
+                            from_chunk_x,
+                            from_chunk_z,
+                        )
                     } else {
                         1.0
                     };
-                    let q_modified = variant.tries_per_chunk
+                    let q_modified = tries_per_chunk
                         * quantity_factor
                         * self.chance_multiplier
-                        * if variant.scale_with_worldheight {
+                        * if scale_with_worldheight {
                             scale_adjust
                         } else {
                             1.0
@@ -494,7 +524,7 @@ impl DepositGenerator {
                         self.deposit_rand.set_world_seed(crseed as i64);
                         self.deposit_rand
                             .init_position_seed(from_chunk_x, from_chunk_z);
-                        let mut variant = variant.clone();
+                        let mut variant = self.variants[index].clone();
                         self.gen_deposit(
                             chunk_x,
                             chunk_z,
@@ -665,7 +695,11 @@ impl DepositGenerator {
         let x_rad_sq_inv = 1.0 / (radius_x * radius_x) as f32;
         let z_rad_sq_inv = 1.0 / (radius_z * radius_z) as f32;
         let mut parent_block_ok = false;
-        let mut resolved_place_block: Option<ResolvedDepositBlock> = None;
+        // Borrow the resolved block instead of cloning it for every block
+        // position. The old `.cloned()` allocated a fresh Vec for every
+        // candidate block inside large ore veins, which was the dominant cost
+        // of the deposit pass.
+        let mut resolved_place_block: Option<&ResolvedDepositBlock> = None;
         let should_gen_surface = self.deposit_rand.next_float()
             <= variant.attributes.gen_surface_block_chance
             && variant.attributes.surface_block.is_some();
@@ -729,11 +763,11 @@ impl DepositGenerator {
                     }
                     let block_id = column.get_block(lx, posy, lz);
                     if !variant.attributes.ignore_parent_test_per_block || !parent_block_ok {
-                        parent_block_ok = variant.place_by_in_block.contains_key(&block_id);
-                        resolved_place_block = variant.place_by_in_block.get(&block_id).cloned();
+                        resolved_place_block = variant.place_by_in_block.get(&block_id);
+                        parent_block_ok = resolved_place_block.is_some();
                     }
                     if parent_block_ok {
-                        if let Some(resolved) = &resolved_place_block {
+                        if let Some(resolved) = resolved_place_block {
                             if !resolved.blocks.is_empty() {
                                 let grade = (deposit_grade_index.max(0) as usize)
                                     .min(resolved.blocks.len() - 1);
@@ -1170,15 +1204,37 @@ impl DepositGenerator {
         chunk_x: i32,
         chunk_z: i32,
     ) -> f32 {
+        self.ore_map_factor_code(
+            &variant.code,
+            variant.ore_map_scale,
+            variant.ore_map_contrast,
+            variant.ore_map_sub,
+            chunk_x,
+            chunk_z,
+        )
+    }
+
+    /// Same as [`ore_map_factor`], but with the variant's scalar fields passed
+    /// directly so callers can avoid cloning a whole variant just to query it.
+    #[allow(clippy::too_many_arguments)]
+    fn ore_map_factor_code(
+        &mut self,
+        code: &str,
+        ore_map_scale: f32,
+        ore_map_contrast: f32,
+        ore_map_sub: f32,
+        chunk_x: i32,
+        chunk_z: i32,
+    ) -> f32 {
         let region = (chunk_x * 32 / REGION_SIZE, chunk_z * 32 / REGION_SIZE);
-        let key = (region.0, region.1, variant.code.clone());
+        let key = (region.0, region.1, code.to_string());
         if !self.ore_map_cache.contains_key(&key) {
             let map = generate_ore_map(
                 self.seed,
-                &variant.code,
-                variant.ore_map_scale,
-                variant.ore_map_contrast,
-                variant.ore_map_sub,
+                code,
+                ore_map_scale,
+                ore_map_contrast,
+                ore_map_sub,
                 region.0,
                 region.1,
             );
@@ -1192,7 +1248,7 @@ impl DepositGenerator {
         let map2d = Map2D::new(map, 33, 0, 32);
         let factor = (map2d.get_unpadded_color_lerped(pos_x, pos_z) & 0xFF) as f32 / 255.0;
         if std::env::var("VS_ORE_DBG").is_ok()
-            && variant.code.contains("emerald")
+            && code.contains("emerald")
             && chunk_x == 16004
             && chunk_z == 16001
         {

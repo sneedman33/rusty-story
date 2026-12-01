@@ -676,6 +676,16 @@ impl UdpServer {
                 "UDP client {client_id} stale position version {version} < {}",
                 player.position_version.load(Ordering::Relaxed)
             );
+            // A client that missed the join teleport keeps sending an old
+            // version and would freeze in place while its local player keeps
+            // moving, so worldgen never sees the new position. Re-send the
+            // watched attribute so the client can catch up; this does not
+            // relax the teleport-authority check itself.
+            if player.should_resend_position_version() {
+                if let Some(frame) = player.attributes_frame() {
+                    player.outbound.push(Outbound::Frame(frame));
+                }
+            }
             return false;
         }
         let tick = player.next_position_tick();
@@ -763,12 +773,28 @@ impl UdpServer {
         // UDP movement must advance the streamed chunk area too. Previously
         // only TCP position packets did this, so clients using UDP stayed in
         // their initial chunk quad forever.
+        let (_, _, _, _, _, motion) = player.rotation_and_motion();
+        let lead = crate::flatworld::CHUNK_SIZE as f64 * 0.5;
+        let lead_x = if motion.0 > 0.01 {
+            lead
+        } else if motion.0 < -0.01 {
+            -lead
+        } else {
+            0.0
+        };
+        let lead_z = if motion.2 > 0.01 {
+            lead
+        } else if motion.2 < -0.01 {
+            -lead
+        } else {
+            0.0
+        };
         let center = (
-            (position.x / crate::flatworld::CHUNK_SIZE as f64).floor() as i32,
-            (position.z / crate::flatworld::CHUNK_SIZE as f64).floor() as i32,
+            ((position.x + lead_x) / crate::flatworld::CHUNK_SIZE as f64).floor() as i32,
+            ((position.z + lead_z) / crate::flatworld::CHUNK_SIZE as f64).floor() as i32,
         );
-        if player.chunk_center() != Some(center) {
-            player.set_chunk_center(center);
+        if player.stream_target() != Some(center) {
+            player.set_stream_target(center);
             if let Some(state) = self.state.read().expect("udp server state lock").clone() {
                 let player = Arc::clone(&player);
                 tokio::spawn(async move {

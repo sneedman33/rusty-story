@@ -12,7 +12,7 @@
 //! The worker returns encoded `ServerChunk` fields, so large block columns can
 //! be dropped as soon as a tile is complete.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -60,7 +60,7 @@ const CHUNK_SIZE: i32 = 32;
 const BLOCKS_PER_CHUNK: usize = 32 * 32 * 32;
 /// Requested chunks are generated in tiles so a large join radius does not
 /// allocate a full screen's worth of columns at once.
-const TILE_CHUNKS: i32 = 9;
+pub(crate) const TILE_CHUNKS: i32 = 9;
 /// Drop lazily initialized worldgen state after this much idle time. The
 /// schematics and tiled-dungeon caches are several hundred MiB, and a server
 /// playing inside its saved region does not need them resident.
@@ -575,6 +575,7 @@ impl WorldGenHandle {
             );
         }
         let (tx, rx) = mpsc::channel();
+        let idle_world = Arc::clone(&world);
         thread::Builder::new()
             .name("vs-worldgen".to_string())
             .spawn(move || {
@@ -586,6 +587,7 @@ impl WorldGenHandle {
                     .unwrap_or(Duration::from_secs(
                         DEFAULT_WORLDGEN_IDLE_UNLOAD_SECS,
                     ));
+
                 // One registry per process; reusing it keeps idle unload and
                 // lazy re-initialization from leaking a new block table each
                 // cycle. Building it is also deferred until the first request.
@@ -596,8 +598,19 @@ impl WorldGenHandle {
                         match rx.recv_timeout(idle_unload) {
                             Ok(request) => request,
                             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                // Keep the expensive generator/schematic state
+                                // warm while anyone is playing. A mid-session
+                                // cold reinit otherwise costs 8-14 seconds on
+                                // the first chunk after a pause.
+                                if idle_world
+                                    .players()
+                                    .iter()
+                                    .any(|player| player.is_ready())
+                                {
+                                    continue;
+                                }
                                 tracing::info!(
-                                    "unloading idle worldgen worker after {}s",
+                                    "unloading idle worldgen worker after {}s without players",
                                     idle_unload.as_secs()
                                 );
                                 worker = None;
@@ -716,7 +729,7 @@ impl WorldGenHandle {
         let _ = thread::Builder::new()
             .name("vs-worldgen-prefetch".to_string())
             .spawn(move || {
-                thread::sleep(std::time::Duration::from_millis(2500));
+                thread::sleep(std::time::Duration::from_millis(100));
                 let _ = tx.send(Request::Prefetch { keys });
             });
     }
@@ -801,7 +814,12 @@ struct GenWorker {
     /// moves reuse these columns instead of recomputing the entire halo.
     final_cache: HashMap<(i32, i32), vs_worldgen::generator::GeneratedColumn>,
     encoded: HashMap<ChunkKey, Arc<[u8]>>,
+    /// Insertion order for `encoded`. Evicting the oldest quarter keeps a
+    /// moving player's newly prefetched tiles and avoids the old full-cache
+    /// clear that made the next request regenerate the whole visible area.
+    encoded_order: VecDeque<ChunkKey>,
     map_chunks: HashMap<(i32, i32), proto::ServerMapChunk>,
+    map_chunk_order: VecDeque<(i32, i32)>,
     map_regions: HashMap<(i32, i32), proto::MapRegion>,
     reported_claims: HashSet<(i32, i32, i32, i32, i32, i32)>,
     reported_unknown_blocks: HashSet<i32>,
@@ -1190,7 +1208,9 @@ impl GenWorker {
             base_cache: HashMap::new(),
             final_cache: HashMap::new(),
             encoded: HashMap::new(),
+            encoded_order: VecDeque::new(),
             map_chunks: HashMap::new(),
+            map_chunk_order: VecDeque::new(),
             map_regions: HashMap::new(),
             reported_claims: HashSet::new(),
             reported_unknown_blocks: HashSet::new(),
@@ -1429,7 +1449,7 @@ impl GenWorker {
 
         // A full generated column is several MiB. Keep only enough base
         // columns for the current tile plus one short look-ahead.
-        const MAX_BASE_COLUMNS: usize = 48;
+        const MAX_BASE_COLUMNS: usize = 192;
         let keep = MAX_BASE_COLUMNS.saturating_sub(work.len());
         while self.base_cache.len() > keep {
             let Some(key) = self.base_cache.keys().next().copied() else {
@@ -1778,7 +1798,7 @@ impl GenWorker {
         // Keep enough columns for the next few chunk moves without letting
         // the cache grow with exploration. A random count-based cap could
         // evict columns the very next tile still needs.
-        const MARGIN: i32 = 0;
+        const MARGIN: i32 = 3;
         self.final_cache.retain(|&(x, z), _| {
             x >= min_x - MARGIN && x <= max_x + MARGIN && z >= min_z - MARGIN && z <= max_z + MARGIN
         });
@@ -2086,8 +2106,10 @@ impl GenWorker {
 
         let new_columns = self.fill_base_columns(area_min_x, area_min_z, area_max_x, area_max_z);
         tracing::debug!(
-            "worldgen tile {min_x}..{max_x}/{min_z}..{max_z}: base columns ready in {:?}",
-            started.elapsed()
+            "worldgen tile {min_x}..{max_x}/{min_z}..{max_z}: base columns ready in {:?} ({} new of {} area)",
+            started.elapsed(),
+            new_columns.len(),
+            (area_max_x - area_min_x + 1) * (area_max_z - area_min_z + 1)
         );
         // TerrainFeatures, in vanilla ExecuteOrder order.
         let mut phase = std::time::Instant::now();
@@ -2449,10 +2471,7 @@ impl GenWorker {
                     }
                 }
                 let field: Arc<[u8]> = Arc::from(packets::chunk_field(&wire));
-                self.encoded.insert(key, Arc::clone(&field));
-                if self.encoded.len() > 1024 {
-                    self.encoded.clear();
-                }
+                self.cache_encoded(key, Arc::clone(&field));
                 results.insert(key, field);
             }
         }
@@ -2521,10 +2540,10 @@ impl GenWorker {
         let max_rz = max_z.div_euclid(region_chunks);
         // Region and patch maps are large and are cloned into every
         // ColumnGenerator. Keep only the active window plus one neighbour.
-        let keep_min_rx = min_rx - 1;
-        let keep_max_rx = max_rx + 1;
-        let keep_min_rz = min_rz - 1;
-        let keep_max_rz = max_rz + 1;
+        let keep_min_rx = min_rx - 2;
+        let keep_max_rx = max_rx + 2;
+        let keep_min_rz = min_rz - 2;
+        let keep_max_rz = max_rz + 2;
         let keep = |rx: i32, rz: i32| {
             rx >= keep_min_rx
                 && rx <= keep_max_rx
@@ -2910,12 +2929,38 @@ impl GenWorker {
             structures: None,
             moddata: None,
         };
-        self.map_chunks.insert((x, z), map.clone());
-        if self.map_chunks.len() > 1024 {
-            self.map_chunks.clear();
-            self.map_chunks.insert((x, z), map.clone());
-        }
+        self.cache_map_chunk((x, z), map.clone());
         Some(map)
+    }
+
+    /// Store an encoded chunk, evicting the oldest entries instead of wiping
+    /// the whole cache. A clear forced the next movement request to regenerate
+    /// every visible column, which is exactly the multi-second stall a flying
+    /// player sees as "chunks stopped generating".
+    fn cache_encoded(&mut self, key: ChunkKey, field: Arc<[u8]>) {
+        const MAX_ENCODED_CHUNKS: usize = 6144;
+        if self.encoded.insert(key, field).is_none() {
+            self.encoded_order.push_back(key);
+        }
+        while self.encoded.len() > MAX_ENCODED_CHUNKS {
+            let Some(old) = self.encoded_order.pop_front() else {
+                break;
+            };
+            self.encoded.remove(&old);
+        }
+    }
+
+    fn cache_map_chunk(&mut self, key: (i32, i32), map: proto::ServerMapChunk) {
+        const MAX_MAP_CHUNKS: usize = 4096;
+        if self.map_chunks.insert(key, map).is_none() {
+            self.map_chunk_order.push_back(key);
+        }
+        while self.map_chunks.len() > MAX_MAP_CHUNKS {
+            let Some(old) = self.map_chunk_order.pop_front() else {
+                break;
+            };
+            self.map_chunks.remove(&old);
+        }
     }
 
     /// Generate a batch of map chunks for one client area update.

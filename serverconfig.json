@@ -87,7 +87,7 @@
   "flat_world": false,
   "ground_y": 100,
   "flat_radius": 2,
-  "chunk_radius": 4,
+  "chunk_radius": 6,
   "worldgen": true,
   "worldgen_assets": "extracted/assets",
   "worldgen_halo": 1,

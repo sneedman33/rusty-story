@@ -413,7 +413,7 @@ pub struct Config {
     /// This is the equivalent of the server's view distance. Every chunk in
     /// the square is sent on join and after crossing a chunk border, so larger
     /// values cost noticeably more bandwidth and memory.
-    #[arg(long, env = "VS_CHUNK_RADIUS", default_value_t = 4)]
+    #[arg(long, env = "VS_CHUNK_RADIUS", default_value_t = 6)]
     pub chunk_radius: i32,
 
     /// Official Vintage Story save game (`.vcdbs`) to load.

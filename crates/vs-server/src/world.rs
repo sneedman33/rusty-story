@@ -460,8 +460,14 @@ pub struct PlayerHandle {
     /// Set once the client has sent ClientPlaying and can receive entity traffic.
     pub ready: AtomicBool,
     pub chunk_stream: tokio::sync::Mutex<ChunkStreamState>,
-    /// Last chunk centre for which streaming was requested. Packed into i64;
+    /// Newest chunk centre that movement asked to stream. Packed into i64;
     /// `i64::MIN` means no request yet.
+    stream_target: AtomicI64,
+    /// Counts rejected stale position versions so the server can periodically
+    /// re-send `positionVersionNumber` to a client that missed the join
+    /// teleport and would otherwise freeze in place.
+    version_resync: AtomicU32,
+    /// Last chunk centre that was fully streamed. Packed into i64.
     chunk_center: AtomicI64,
     x: AtomicU64,
     y: AtomicU64,
@@ -582,6 +588,8 @@ impl PlayerHandle {
             all_chunks: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             chunk_stream: tokio::sync::Mutex::new(ChunkStreamState::default()),
+            stream_target: AtomicI64::new(i64::MIN),
+            version_resync: AtomicU32::new(0),
             chunk_center: AtomicI64::new(i64::MIN),
             x: AtomicU64::new(position.x.to_bits()),
             y: AtomicU64::new(position.y.to_bits()),
@@ -1024,6 +1032,26 @@ impl PlayerHandle {
     pub fn set_chunk_center(&self, center: (i32, i32)) {
         let packed = ((center.0 as i64) << 32) | (center.1 as u32 as i64);
         self.chunk_center.store(packed, Ordering::Relaxed);
+    }
+
+    pub fn stream_target(&self) -> Option<(i32, i32)> {
+        let packed = self.stream_target.load(Ordering::Relaxed);
+        if packed == i64::MIN {
+            None
+        } else {
+            Some(((packed >> 32) as i32, packed as u32 as i32))
+        }
+    }
+
+    pub fn set_stream_target(&self, center: (i32, i32)) {
+        let packed = ((center.0 as i64) << 32) | (center.1 as u32 as i64);
+        self.stream_target.store(packed, Ordering::Relaxed);
+    }
+
+    /// True roughly once per second at a normal 15 Hz movement rate, used to
+    /// rate-limit re-sending the position version attribute.
+    pub fn should_resend_position_version(&self) -> bool {
+        self.version_resync.fetch_add(1, Ordering::Relaxed) % 15 == 0
     }
 
     pub fn free_move(&self) -> bool {
