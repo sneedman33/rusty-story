@@ -6581,25 +6581,6 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     )
                     .await?;
                 }
-                if let Some(frame) = state.mobs.nearby_spawn_frame(handle.position(), 128.0) {
-                    handle.outbound.push(Outbound::Frame(frame));
-                }
-                for frame in state.mobs.nearby_animation_frames(handle.position(), 128.0) {
-                    handle.outbound.push(Outbound::Frame(frame));
-                }
-                if let Some(frame) = state.entities.nearby_spawn_frame(handle.position(), 128.0) {
-                    handle.outbound.push(Outbound::Frame(frame));
-                }
-                if let Some(frame) = state.generic.nearby_spawn_frame(handle.position(), 128.0) {
-                    handle.outbound.push(Outbound::Frame(frame));
-                }
-                if let Some(frame) = state
-                    .projectiles
-                    .nearby_spawn_frame(handle.position(), 128.0)
-                {
-                    handle.outbound.push(Outbound::Frame(frame));
-                }
-
                 // Global roster: send everyone already online to the new
                 // player, then announce the new player to everyone else.
                 let mut roster_count = 0usize;
@@ -6673,13 +6654,22 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     // Reuse the UDP path so the TCP fallback gets the same
                     // version/tick/sanity rules and mount handling.
                     if udp_packet.id == Some(3) {
-                        udp.apply_mount_position_packet(client_id, position);
+                        udp.apply_mount_position_packet(
+                            client_id,
+                            position,
+                            udp_packet.channel_packet.as_ref(),
+                        );
                     } else {
                         udp.apply_player_position(client_id, position);
                     }
                     continue;
                 }
 
+                if position.position_version.unwrap_or(0)
+                    < handle.position_version.load(Ordering::Relaxed)
+                {
+                    continue;
+                }
                 let controls = position.controls.unwrap_or(0);
                 handle.set_shift_key(controls & 0x8000 != 0);
                 handle.set_ctrl_key(controls & 0x4000 != 0);
@@ -6714,7 +6704,6 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                         "client {client_id} position corrected to {:.2}/{:.2}/{:.2}",
                         pos.x, pos.y, pos.z
                     );
-                    handle.position_version.fetch_add(1, Ordering::Relaxed);
                 }
                 handle.set_position(pos);
                 state.world.set_last_position(&handle.uid, pos);
@@ -26943,6 +26932,15 @@ pub(crate) fn teleport_player(state: &ServerState, player: &PlayerHandle, positi
     player.set_position(position);
     state.world.set_last_position(&player.uid, position);
     player.position_version.fetch_add(1, Ordering::Relaxed);
+    let version = player.position_version.load(Ordering::Relaxed);
+    player.update_attributes(|tree| {
+        treeattr::set_int_path(tree, "positionVersionNumber", version);
+    });
+    // The local player does not appear in its own visibility set, so send the
+    // new version attribute directly before the teleport position packet.
+    if let Some(frame) = player.attributes_frame() {
+        player.outbound.push(Outbound::Frame(frame));
+    }
     const SCALE: f64 = 16_384.0;
     let extra = packets::PositionExtra {
         teleport: true,

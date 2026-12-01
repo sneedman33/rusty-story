@@ -1,5 +1,7 @@
 //! Server packet constructors.
 
+use std::sync::Arc;
+
 use prost::Message;
 use vs_proto as proto;
 use vs_wire::{encode_frame, COMPRESSION_THRESHOLD};
@@ -1201,6 +1203,51 @@ pub fn entity_attribute_update(
         }),
         ..Default::default()
     }
+}
+
+/// `Packet_BulkEntityAttributes` (server id 60). Vanilla batches all
+/// tracked entity full/partial attribute updates into one packet.
+pub fn entity_bulk_attributes(
+    full: Vec<proto::EntityAttributes>,
+    partial: Vec<proto::EntityAttributeUpdate>,
+) -> proto::Server {
+    proto::Server {
+        id: Some(proto::server_id::ENTITY_BULK_ATTRIBUTES),
+        bulk_entity_attributes: Some(proto::BulkEntityAttributes {
+            full_updates: full,
+            partial_updates: partial,
+        }),
+        ..Default::default()
+    }
+}
+
+/// Serialize `BulkAnimationPacket` from already-serialized `AnimationPacket`
+/// payloads. `BulkAnimationPacket.Packets` is repeated field 1.
+pub fn bulk_animation_payload(packets: &[Arc<[u8]>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for packet in packets {
+        write_varint(&mut out, (1 << 3) | 2);
+        write_varint(&mut out, packet.len() as u64);
+        out.extend_from_slice(packet);
+    }
+    out
+}
+
+/// Serialize `EntityTagPacket` for the `EntityAnims` channel
+/// (`ImplicitFields.AllFields`: EntityId=1, TagsBitmask1..4=2..5).
+pub fn entity_tag_payload(entity_id: i64, tags: [u64; 4]) -> Vec<u8> {
+    let mut out = Vec::new();
+    if entity_id != 0 {
+        write_varint(&mut out, 1 << 3);
+        write_varint(&mut out, entity_id as u64);
+    }
+    for (index, value) in tags.iter().enumerate() {
+        if *value != 0 {
+            write_varint(&mut out, ((index as u64 + 2) << 3) as u64);
+            write_varint(&mut out, *value);
+        }
+    }
+    out
 }
 
 pub fn player_death(client_id: i32, lives_left: i32) -> proto::Server {

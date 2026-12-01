@@ -295,6 +295,39 @@ impl EntityManager {
         }
         Some(packets::frame(&packets::entity_spawn(entities), self.compress).into())
     }
+    /// Current non-player entity snapshots for per-observer tracking.
+    pub fn network_snapshots(&self) -> Vec<crate::positions::EntitySnapshot> {
+        self.items
+            .read()
+            .expect("items lock")
+            .values()
+            .map(|item| crate::positions::EntitySnapshot {
+                entity_id: item.entity_id,
+                position: item.position(),
+                range: crate::positions::TRACKING_RANGE,
+                kind: crate::positions::EntityKind::Item,
+                spawn_already_broadcast: false,
+            })
+            .collect()
+    }
+
+    /// One `EntitySpawn` frame for an entity that a client is starting to track.
+    pub fn spawn_frame(&self, entity_id: i64) -> Option<Arc<[u8]>> {
+        let item = self
+            .items
+            .read()
+            .expect("items lock")
+            .get(&entity_id)
+            .cloned()?;
+        let entity = proto::Entity {
+            entity_type: Some("item".to_string()),
+            entity_id: Some(item.entity_id),
+            simulation_range: Some(SIMULATION_RANGE),
+            data: Some(item.data.read().expect("item data lock").to_vec()),
+        };
+        Some(packets::frame(&packets::entity_spawn(vec![entity]), self.compress).into())
+    }
+
     /// Spawn a stack, merging into a nearby identical stack when possible.
     pub fn spawn_item(
         &self,

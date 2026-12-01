@@ -1586,6 +1586,10 @@ impl PlayerHandle {
         });
         self.alive.store(true, Ordering::Release);
         self.position_version.fetch_add(1, Ordering::Relaxed);
+        let version = self.position_version.load(Ordering::Relaxed);
+        self.update_attributes(|tree| {
+            treeattr::set_int_path(tree, "positionVersionNumber", version);
+        });
     }
 
     #[allow(dead_code)]

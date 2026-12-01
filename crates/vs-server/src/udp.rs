@@ -40,6 +40,64 @@ const POSITION_SCALE: f64 = 16_384.0;
 const ROTATION_SCALE: f32 = 1024.0;
 const MAX_PACKET_SIZE: usize = 5_000;
 
+/// Decode the protobuf-net `MountAnimationPacket` carried by
+/// `UdpPacket{Id=3}.ChannelPacket`. `ImplicitFields.AllFields` orders the two
+/// members alphabetically: animPacket (1), gaitCode (2).
+fn parse_mount_animation(data: &[u8]) -> Option<(Option<Vec<u8>>, Option<String>)> {
+    let mut animation = None;
+    let mut gait = None;
+    let mut offset = 0usize;
+    while offset < data.len() {
+        let key = read_varint(data, &mut offset)?;
+        if key == 0 {
+            break;
+        }
+        let field = key >> 3;
+        let wire = key & 7;
+        match (field, wire) {
+            (1, 2) => {
+                let len = read_varint(data, &mut offset)? as usize;
+                let end = offset.checked_add(len)?;
+                animation = Some(data.get(offset..end)?.to_vec());
+                offset = end;
+            }
+            (2, 2) => {
+                let len = read_varint(data, &mut offset)? as usize;
+                let end = offset.checked_add(len)?;
+                gait = data
+                    .get(offset..end)
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                    .map(str::to_string);
+                offset = end;
+            }
+            (_, 0) => {
+                let _ = read_varint(data, &mut offset)?;
+            }
+            (_, 1) => offset = offset.checked_add(8)?,
+            (_, 5) => offset = offset.checked_add(4)?,
+            _ => return None,
+        }
+    }
+    Some((animation, gait))
+}
+
+fn read_varint(data: &[u8], offset: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let byte = *data.get(*offset)?;
+        *offset += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift += 7;
+        if shift >= 64 {
+            return None;
+        }
+    }
+}
+
 fn position_from_packet(packet: &proto::EntityPosition) -> Position {
     Position {
         x: packet.x.unwrap_or(0) as f64 / POSITION_SCALE,
@@ -595,7 +653,7 @@ impl UdpServer {
             );
             return;
         };
-        self.apply_mount_position_packet(client_id, position_packet);
+        self.apply_mount_position_packet(client_id, position_packet, packet.channel_packet.as_ref());
     }
 
     /// Apply a client `UdpPacket{Id=2}` position, shared with the TCP
@@ -612,6 +670,14 @@ impl UdpServer {
             return false;
         };
         self.touch(client_id);
+        let version = packet.position_version.unwrap_or(0);
+        if version < player.position_version.load(Ordering::Relaxed) {
+            debug!(
+                "UDP client {client_id} stale position version {version} < {}",
+                player.position_version.load(Ordering::Relaxed)
+            );
+            return false;
+        }
         let tick = player.next_position_tick();
         let desired = position_from_packet(packet);
         if !desired.x.is_finite()
@@ -656,7 +722,6 @@ impl UdpServer {
                 "UDP client {client_id} position corrected to {:.2}/{:.2}/{:.2}",
                 position.x, position.y, position.z
             );
-            player.position_version.fetch_add(1, Ordering::Relaxed);
         }
         let yaw = position.yaw;
         let pitch = position.pitch;
@@ -746,6 +811,7 @@ impl UdpServer {
         &self,
         client_id: i32,
         packet: &proto::EntityPosition,
+        channel: Option<&proto::CustomPacket>,
     ) -> bool {
         let Some(state) = self.state.read().expect("udp server state lock").clone() else {
             return false;
@@ -765,19 +831,39 @@ impl UdpServer {
         let payload = if state.generic.mounted_boat(client_id) == Some(entity_id)
             || state.generic.mounted_elevator(client_id) == Some(entity_id)
         {
-            if !state.generic.apply_mount_position(entity_id, position) {
+            if !state.generic.apply_mount_position(
+                entity_id,
+                position,
+                packet.mount_controls.unwrap_or(0),
+            ) {
                 return false;
             }
             let tick = self.world.next_tick();
             state.generic.position_payload(entity_id, tick)
-        } else if state.mobs.apply_mount_position(entity_id, client_id, position) {
+        } else if state.mobs.apply_mount_position(
+            entity_id,
+            client_id,
+            position,
+            packet.mount_controls.unwrap_or(0),
+        ) {
             state.mobs.position_payload(entity_id)
         } else {
             return false;
         };
+        let animation_frame = channel
+            .and_then(|channel| channel.data.as_deref())
+            .and_then(parse_mount_animation)
+            .and_then(|(animation, _gait)| animation)
+            .map(|payload| {
+                Arc::<[u8]>::from(packets::frame(
+                    &packets::custom_packet(1, 0, payload),
+                    self.config.compress_packets(),
+                ))
+            });
         if let Some(payload) = payload {
             // Vanilla `HandleMountPosition` relays an accepted mount position
-            // as `UdpPacket{Id=5}` to every other client tracking the mount.
+            // as `UdpPacket{Id=5}` and its animation/gait on `EntityAnims` to
+            // every other client tracking the mount.
             for observer in self.world.players() {
                 if observer.client_id == client_id {
                     continue;
@@ -790,6 +876,9 @@ impl UdpServer {
                     <= crate::positions::TRACKING_RANGE * crate::positions::TRACKING_RANGE
                 {
                     self.send_single_entry(observer.client_id, &payload);
+                    if let Some(frame) = animation_frame.as_ref() {
+                        observer.outbound.push(Outbound::Frame(Arc::clone(frame)));
+                    }
                 }
             }
         }
@@ -919,6 +1008,21 @@ mod tests {
     use super::*;
     use crate::outbound::OutboundQueue;
     use clap::Parser;
+
+    #[test]
+    fn mount_animation_packet_decodes_animation_and_gait() {
+        let animation = [0x08, 0x01];
+        let mut data = Vec::new();
+        data.push(0x0a);
+        data.push(animation.len() as u8);
+        data.extend_from_slice(&animation);
+        data.push(0x12);
+        data.push(4);
+        data.extend_from_slice(b"walk");
+        let (anim, gait) = parse_mount_animation(&data).unwrap();
+        assert_eq!(anim.as_deref(), Some(animation.as_slice()));
+        assert_eq!(gait.as_deref(), Some("walk"));
+    }
 
     #[test]
     fn trims_cito_trailing_zero_padding() {

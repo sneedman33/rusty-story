@@ -1165,6 +1165,10 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         Arc::clone(&state.metrics),
         Arc::clone(&state.positions),
         Arc::clone(&state.position_queue),
+        Arc::clone(&state.entities),
+        Arc::clone(&state.mobs),
+        Arc::clone(&state.generic),
+        Arc::clone(&state.projectiles),
     );
     metrics::spawn_reporter(Arc::clone(&state), config.stats_interval);
 
@@ -1506,16 +1510,18 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
             }
             for (mob_id, item_id) in step.eaten_items {
                 if let Some((position, data)) = mob_state.entities.consume_one(item_id) {
-                    let packet = if let Some(data) = data {
-                        packets::entity_attributes(item_id, data)
+                    if let Some(data) = data {
+                        mob_state.position_queue.push_attribute_full(item_id, data);
                     } else {
-                        packets::entity_despawn(vec![item_id], 6)
-                    };
-                    let frame: Arc<[u8]> =
-                        packets::frame(&packet, mob_state.config.compress_packets()).into();
-                    mob_state
-                        .world
-                        .broadcast_around(position, 96.0, frame, None);
+                        let frame: Arc<[u8]> = packets::frame(
+                            &packets::entity_despawn(vec![item_id], 6),
+                            mob_state.config.compress_packets(),
+                        )
+                        .into();
+                        mob_state
+                            .world
+                            .broadcast_around(position, 96.0, frame, None);
+                    }
                     mob_state.mobs.on_ate(mob_id, 1.0);
                 }
             }
@@ -1559,12 +1565,9 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
             }
             for animation in step.animations {
                 let payload = crate::mobs::animation_payload(animation.entity_id, &animation.codes);
-                let packet = packets::custom_packet(1, 0, payload);
-                let frame: Arc<[u8]> =
-                    packets::frame(&packet, mob_state.config.compress_packets()).into();
                 mob_state
-                    .world
-                    .broadcast_around(animation.position, 96.0, frame, None);
+                    .position_queue
+                    .push_animation(animation.entity_id, payload);
             }
             for (entity_id, client_id) in step.trade_closed {
                 if let Some(player) = mob_state.world.player(client_id) {
@@ -1576,15 +1579,8 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
                     player.outbound.push(crate::outbound::Outbound::Frame(frame));
                 }
             }
-            for (id, position, data) in step.attributes {
-                let frame: Arc<[u8]> = packets::frame(
-                    &packets::entity_attributes(id, data),
-                    mob_state.config.compress_packets(),
-                )
-                .into();
-                mob_state
-                    .world
-                    .broadcast_around(position, 96.0, frame, None);
+            for (id, _position, data) in step.attributes {
+                mob_state.position_queue.push_attribute_full(id, data);
             }
             for (id, position, hitbox_x, hitbox_y) in step.particles {
                 let frame = crate::mobs::decay_particle_frame(
@@ -1847,12 +1843,8 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
                 .projectiles
                 .step(Some(&projectile_state.mobs));
             let compress = projectile_state.config.compress_packets();
-            for (id, position, data) in step.attributes {
-                let frame: Arc<[u8]> =
-                    packets::frame(&packets::entity_attributes(id, data), compress).into();
-                projectile_state
-                    .world
-                    .broadcast_around(position, 128.0, frame, None);
+            for (id, _position, data) in step.attributes {
+                projectile_state.position_queue.push_attribute_full(id, data);
             }
             for (id, position, payload) in step.positions {
                 projectile_state.position_queue.push_entity(

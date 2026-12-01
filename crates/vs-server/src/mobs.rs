@@ -711,6 +711,8 @@ pub struct Mob {
     /// `EntityControls.ToInt()` of vanilla-AI mobs for position packets;
     /// -1 for the legacy engine.
     controls: std::sync::atomic::AtomicI32,
+    /// `Packet_EntityPosition.MountControls` of the riding client.
+    mount_controls: std::sync::atomic::AtomicI32,
     /// Per-entity position packet counter (`Attributes["tick"]`, starting at
     /// 2). The client interpolates over `min(tick - lastTick, 5) / 15` s, so
     /// consecutive packets of one entity must differ by 1.
@@ -1748,6 +1750,7 @@ impl MobManager {
                     despawn_accum: 0.0,
                 }),
                 controls: std::sync::atomic::AtomicI32::new(-1),
+                mount_controls: std::sync::atomic::AtomicI32::new(0),
             pos_tick: std::sync::atomic::AtomicI32::new(2),
             });
             self.mobs.write().expect("mobs lock").insert(entity_id, mob);
@@ -1896,6 +1899,7 @@ impl MobManager {
                 despawn_accum: 0.0,
             }),
             controls: std::sync::atomic::AtomicI32::new(-1),
+            mount_controls: std::sync::atomic::AtomicI32::new(0),
             pos_tick: std::sync::atomic::AtomicI32::new(2),
         });
         let frame: Arc<[u8]> = packets::frame(
@@ -2416,6 +2420,54 @@ impl MobManager {
         Some(packets::frame(&packets::entity_spawn(entities), self.compress).into())
     }
 
+    pub fn network_snapshots(&self) -> Vec<crate::positions::EntitySnapshot> {
+        self.mobs
+            .read()
+            .expect("mobs lock")
+            .values()
+            .map(|mob| crate::positions::EntitySnapshot {
+                entity_id: mob.entity_id,
+                position: mob.position(),
+                range: crate::positions::TRACKING_RANGE,
+                kind: crate::positions::EntityKind::Mob,
+                spawn_already_broadcast: false,
+            })
+            .collect()
+    }
+
+    pub fn spawn_frame(&self, entity_id: i64) -> Option<Arc<[u8]>> {
+        let mob = self
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&entity_id)
+            .cloned()?;
+        let entity = proto::Entity {
+            entity_type: Some(mob.def.code.clone()),
+            entity_id: Some(mob.entity_id),
+            simulation_range: Some(MOB_SIMULATION_RANGE),
+            data: Some(mob.data().to_vec()),
+        };
+        Some(packets::frame(&packets::entity_spawn(vec![entity]), self.compress).into())
+    }
+
+    /// Serialized `AnimationPacket` for one mob, if it has active animations.
+    pub fn animation_payload(&self, entity_id: i64) -> Option<Vec<u8>> {
+        let mob = self
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&entity_id)
+            .cloned()?;
+        let codes = mob
+            .runtime
+            .lock()
+            .expect("mob runtime lock")
+            .last_animation
+            .clone();
+        (!codes.is_empty()).then(|| animation_payload(mob.entity_id, &codes))
+    }
+
     pub fn position_payload(&self, entity_id: i64) -> Option<Arc<[u8]>> {
         let mob = self
             .mobs
@@ -2435,6 +2487,7 @@ impl MobManager {
             motion_x: (motion.0 * SCALE) as i64,
             motion_y: (motion.1 * SCALE) as i64,
             motion_z: (motion.2 * SCALE) as i64,
+            mount_controls: mob.mount_controls.load(Ordering::Relaxed),
             ..Default::default()
         };
         let vanilla_controls = mob.controls.load(Ordering::Relaxed);
@@ -4855,6 +4908,7 @@ impl MobManager {
         entity_id: i64,
         client_id: i32,
         position: Position,
+        mount_controls: i32,
     ) -> bool {
         let Some(mob) = self
             .mobs
@@ -4874,6 +4928,7 @@ impl MobManager {
         }
         mob.set_position(position);
         mob.set_motion((0.0, 0.0, 0.0));
+        mob.mount_controls.store(mount_controls, Ordering::Relaxed);
         mob.rebuild_data(self.total_hours());
         true
     }

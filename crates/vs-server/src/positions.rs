@@ -19,6 +19,7 @@ use crate::outbound::Outbound;
 use crate::packets;
 use crate::udp::UdpServer;
 use crate::world::{PlayerHandle, Position, World};
+use vs_proto as proto;
 
 /// Vanilla `MagicNum.DefaultEntityTrackingRange * ServerChunkSize`.
 pub const TRACKING_RANGE: f64 = 128.0;
@@ -27,8 +28,46 @@ pub const MAX_TRACKED_ENTITIES: usize = 3000;
 /// The official server puts at most eight positions in one UDP datagram.
 pub const MAX_POSITIONS_PER_DATAGRAM: usize = 8;
 
+/// Which manager owns a non-player entity. Used by the visibility workers to
+/// fetch the cached spawn/animation data only when a client starts tracking it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum EntityKind {
+    Item,
+    Mob,
+    Generic,
+    Projectile,
+}
+
+#[derive(Clone, Debug)]
+pub struct EntitySnapshot {
+    pub entity_id: i64,
+    pub position: Position,
+    /// Vanilla `Entity.SimulationRange`; effectively the tracking radius.
+    pub range: f64,
+    pub kind: EntityKind,
+    /// True when the manager already broadcast a complete spawn frame (with
+    /// the initial physics position) at creation. Tracking must not send a
+    /// second spawn frame, or the client resets its interpolation.
+    pub spawn_already_broadcast: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct QueuedAttribute {
+    pub full: Option<proto::EntityAttributes>,
+    pub partial: Option<proto::EntityAttributeUpdate>,
+    pub queued: Instant,
+}
+
+#[derive(Clone, Debug)]
+pub struct QueuedAnimation {
+    /// Serialized `AnimationPacket` payload inside the `EntityAnims` channel.
+    pub payload: Arc<[u8]>,
+    pub queued: Instant,
+}
+
 #[derive(Clone, Debug)]
 pub struct QueuedPosition {
+    pub entity_id: i64,
     pub position: Position,
     /// Tracking radius for this entity type, in blocks.
     pub range: f64,
@@ -47,6 +86,8 @@ pub const POSITION_TTL: Duration = Duration::from_millis(750);
 pub struct PositionQueue {
     players: Mutex<HashMap<i64, QueuedPosition>>,
     entities: Mutex<HashMap<i64, QueuedPosition>>,
+    attributes: Mutex<HashMap<i64, QueuedAttribute>>,
+    animations: Mutex<HashMap<i64, QueuedAnimation>>,
 }
 
 impl PositionQueue {
@@ -62,6 +103,7 @@ impl PositionQueue {
         players.insert(
             entity_id,
             QueuedPosition {
+                entity_id,
                 position,
                 range: TRACKING_RANGE,
                 payload,
@@ -77,12 +119,54 @@ impl PositionQueue {
         entities.insert(
             entity_id,
             QueuedPosition {
+                entity_id,
                 position,
                 range,
                 payload,
                 queued: Instant::now(),
             },
         );
+    }
+
+    /// Queue a full watched-attributes update for a tracked non-player entity.
+    /// The visibility worker batches these into `BulkEntityAttributes`.
+    pub fn push_attribute_full(&self, entity_id: i64, data: Vec<u8>) {
+        self.attributes
+            .lock()
+            .expect("attribute queue lock")
+            .insert(
+                entity_id,
+                QueuedAttribute {
+                    full: Some(proto::EntityAttributes {
+                        entity_id: Some(entity_id),
+                        data: Some(data),
+                    }),
+                    partial: None,
+                    queued: Instant::now(),
+                },
+            );
+    }
+
+    /// Queue a serialized `AnimationPacket` for one tracked entity.
+    pub fn push_animation(&self, entity_id: i64, payload: Vec<u8>) {
+        self.animations
+            .lock()
+            .expect("animation queue lock")
+            .insert(
+                entity_id,
+                QueuedAnimation {
+                    payload: payload.into(),
+                    queued: Instant::now(),
+                },
+            );
+    }
+
+    pub fn take_attributes(&self) -> HashMap<i64, QueuedAttribute> {
+        std::mem::take(&mut *self.attributes.lock().expect("attribute queue lock"))
+    }
+
+    pub fn take_animations(&self) -> HashMap<i64, QueuedAnimation> {
+        std::mem::take(&mut *self.animations.lock().expect("animation queue lock"))
     }
 
     pub fn take_players(&self) -> HashMap<i64, QueuedPosition> {

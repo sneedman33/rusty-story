@@ -30,21 +30,62 @@ use tokio::time::MissedTickBehavior;
 use tracing::{info, warn};
 
 use crate::config::Config;
+use crate::generic_entities::GenericEntityManager;
+use crate::item_entities::EntityManager;
 use crate::metrics::Metrics;
+use crate::mobs::MobManager;
 use crate::outbound::Outbound;
 use crate::packets;
 use crate::positions::{
-    PositionQueue, PositionTransport, QueuedPosition, MAX_TRACKED_ENTITIES, POSITION_TTL,
+    EntityKind, EntitySnapshot, PositionQueue, PositionTransport, QueuedAnimation,
+    QueuedAttribute, QueuedPosition, MAX_TRACKED_ENTITIES, POSITION_TTL,
 };
+use crate::projectiles::ProjectileManager;
 use crate::world::{PlayerHandle, Position, World};
 
 const SCALE: f64 = 16_384.0;
 const ROT_SCALE: f32 = 1024.0;
 /// Existing visible players stay until this factor beyond the tracking range.
 const HYSTERESIS: f64 = 1.15;
+#[derive(Clone)]
+struct EntitySource {
+    items: Arc<EntityManager>,
+    mobs: Arc<MobManager>,
+    generic: Arc<GenericEntityManager>,
+    projectiles: Arc<ProjectileManager>,
+}
+
+impl EntitySource {
+    fn snapshots(&self) -> Vec<EntitySnapshot> {
+        let mut out = self.items.network_snapshots();
+        out.extend(self.mobs.network_snapshots());
+        out.extend(self.generic.network_snapshots());
+        out.extend(self.projectiles.network_snapshots());
+        out
+    }
+
+    fn spawn_frame(&self, kind: EntityKind, entity_id: i64) -> Option<Arc<[u8]>> {
+        match kind {
+            EntityKind::Item => self.items.spawn_frame(entity_id),
+            EntityKind::Mob => self.mobs.spawn_frame(entity_id),
+            EntityKind::Generic => self.generic.spawn_frame(entity_id),
+            EntityKind::Projectile => self.projectiles.spawn_frame(entity_id),
+        }
+    }
+
+    fn animation_payload(&self, kind: EntityKind, entity_id: i64) -> Option<Vec<u8>> {
+        match kind {
+            EntityKind::Mob => self.mobs.animation_payload(entity_id),
+            _ => None,
+        }
+    }
+}
+
 struct TickSnapshot {
     tick: i32,
     players: Vec<Arc<PlayerHandle>>,
+    /// All live non-player entities, used for per-observer tracking.
+    tracked_entities: Vec<EntitySnapshot>,
     /// Entity id -> pre-encoded `EntityPosition` payload for this tick.
     player_positions: HashMap<i64, Arc<[u8]>>,
     /// Moving non-player entities within the tracking radius, pre-encoded.
@@ -53,6 +94,12 @@ struct TickSnapshot {
     attr_updates: HashMap<i64, Arc<[u8]>>,
     /// Entity id -> remote PlayerData update frame (equipment/inventory).
     data_updates: HashMap<i64, Arc<[u8]>>,
+    /// Non-player watched-attribute updates waiting for batching.
+    attribute_updates: HashMap<i64, QueuedAttribute>,
+    /// Non-player `EntityAnims` animation payloads waiting for batching.
+    animation_updates: HashMap<i64, QueuedAnimation>,
+    /// Changed player tag masks (server id 55 on the EntityAnims channel).
+    tag_updates: HashMap<i64, [u64; 4]>,
 }
 
 #[derive(Clone, Copy)]
@@ -76,7 +123,17 @@ impl VisibilityHub {
         metrics: Arc<Metrics>,
         positions: Arc<PositionTransport>,
         position_queue: Arc<PositionQueue>,
+        items: Arc<EntityManager>,
+        mobs: Arc<MobManager>,
+        generic: Arc<GenericEntityManager>,
+        projectiles: Arc<ProjectileManager>,
     ) -> Self {
+        let entity_source = EntitySource {
+            items,
+            mobs,
+            generic,
+            projectiles,
+        };
         let hz = config.snapshot_hz.clamp(1, 120);
         let worker_count = if config.snapshot_workers == 0 {
             let cores = std::thread::available_parallelism()
@@ -117,6 +174,7 @@ impl VisibilityHub {
                 .then(|| topology.pin_order[index % topology.pin_order.len()]);
             let worker_metrics = Arc::clone(&metrics);
             let worker_positions = Arc::clone(&positions);
+            let worker_entities = entity_source.clone();
             std::thread::Builder::new()
                 .name(format!("vs-vis-{index}"))
                 .spawn(move || {
@@ -130,6 +188,7 @@ impl VisibilityHub {
                         worker_config,
                         worker_metrics,
                         worker_positions,
+                        worker_entities,
                     )
                 })
                 .expect("spawn visibility worker");
@@ -137,7 +196,15 @@ impl VisibilityHub {
 
         let ticker_senders = senders.clone();
         tokio::spawn(async move {
-            run_ticker(world, ticker_senders, hz, metrics, position_queue).await;
+            run_ticker(
+                world,
+                ticker_senders,
+                hz,
+                metrics,
+                position_queue,
+                entity_source,
+            )
+            .await;
         });
 
         Self { senders }
@@ -150,6 +217,7 @@ async fn run_ticker(
     hz: u32,
     metrics: Arc<Metrics>,
     queue: Arc<PositionQueue>,
+    entity_source: EntitySource,
 ) {
     let mut interval = tokio::time::interval(Duration::from_secs_f64(1.0 / hz as f64));
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -157,6 +225,7 @@ async fn run_ticker(
     let mut last_position_version: HashMap<i32, i32> = HashMap::new();
     let mut last_attributes: HashMap<i32, u64> = HashMap::new();
     let mut last_data: HashMap<i32, u64> = HashMap::new();
+    let mut last_tags: HashMap<i32, [u64; 4]> = HashMap::new();
     let mut dropped = 0u64;
 
     loop {
@@ -184,8 +253,20 @@ async fn run_ticker(
             player_positions.insert(entity_id, queued.payload);
         }
 
+        let tracked_entities = entity_source.snapshots();
+        let attribute_updates: HashMap<i64, QueuedAttribute> = queue
+            .take_attributes()
+            .into_iter()
+            .filter(|(_, update)| update.queued.elapsed() <= POSITION_TTL)
+            .collect();
+        let animation_updates: HashMap<i64, QueuedAnimation> = queue
+            .take_animations()
+            .into_iter()
+            .filter(|(_, update)| update.queued.elapsed() <= POSITION_TTL)
+            .collect();
         let mut attr_updates = HashMap::new();
         let mut data_updates = HashMap::new();
+        let mut tag_updates = HashMap::new();
         for player in &players {
             if !player.is_ready() {
                 continue;
@@ -219,6 +300,10 @@ async fn run_ticker(
             }
             last_positions.insert(player.client_id, position);
             last_position_version.insert(player.client_id, position_version);
+            let tags = player.tags();
+            if last_tags.insert(player.client_id, tags) != Some(tags) {
+                tag_updates.insert(player.entity_id, tags);
+            }
         }
 
         if last_positions.len() > players.len() {
@@ -227,6 +312,7 @@ async fn run_ticker(
             last_attributes.retain(|client_id, _| ids.contains(client_id));
             last_data.retain(|client_id, _| ids.contains(client_id));
             last_position_version.retain(|client_id, _| ids.contains(client_id));
+            last_tags.retain(|client_id, _| ids.contains(client_id));
         }
 
         let snapshot = Arc::new(TickSnapshot {
@@ -234,8 +320,12 @@ async fn run_ticker(
             players,
             player_positions,
             entity_positions,
+            tracked_entities,
             attr_updates,
             data_updates,
+            attribute_updates,
+            animation_updates,
+            tag_updates,
         });
         metrics.snapshots.fetch_add(1, Ordering::Relaxed);
         metrics.moved_entries.fetch_add(
@@ -265,13 +355,14 @@ fn run_worker(
     config: WorkerConfig,
     metrics: Arc<Metrics>,
     positions: Arc<PositionTransport>,
+    entity_source: EntitySource,
 ) {
     let cell_size = config.cell_size;
     let tracking_sq = (config.tracking_range as f64).powi(2);
     let keep_sq = ((config.tracking_range as f64) * HYSTERESIS).powi(2);
     let cell_radius =
         ((config.tracking_range as f64 * HYSTERESIS) / cell_size as f64).ceil() as i32;
-    let entity_cell_radius = (crate::positions::TRACKING_RANGE / cell_size as f64).ceil() as i32;
+    let tracked_cell_radius = ((128.0 * HYSTERESIS) / cell_size as f64).ceil() as i32;
     let mut observers: HashMap<i32, ObserverState> = HashMap::new();
     let mut candidates: Vec<(f64, usize)> = Vec::new();
     let mut selected: Vec<usize> = Vec::with_capacity(config.visible_players);
@@ -280,12 +371,21 @@ fn run_worker(
     let mut removed: Vec<i64> = Vec::new();
     let mut added: Vec<usize> = Vec::new();
     let mut bulk_entries: Vec<Arc<[u8]>> = Vec::new();
+    let mut tracked_candidates: Vec<(f64, usize)> = Vec::new();
+    let mut tracked_selected: Vec<(f64, usize)> = Vec::new();
+    let mut tracked_chosen: HashSet<i64> = HashSet::new();
+    let mut tracked_next: HashSet<i64> = HashSet::new();
+    let mut tracked_spawned: Vec<usize> = Vec::new();
+    let mut tracked_despawned: Vec<i64> = Vec::new();
+    let mut tracked_index: HashMap<i64, usize> = HashMap::new();
+    let mut entity_positions: HashMap<i64, Arc<[u8]>> = HashMap::new();
+    let mut animation_payloads: Vec<Arc<[u8]>> = Vec::new();
 
     while let Ok(snapshot) = rx.recv() {
-        // Rebuild the spatial grid for this tick. It only contains ready
-        // players, so entities that are still loading never become visible.
+        // Rebuild the spatial grids for this tick. They only contain ready
+        // players/entities, so loading clients never become visible.
         let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
-        let mut entity_grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        let mut tracked_grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
         let mut ready_ids: HashSet<i32> = HashSet::new();
         for (idx, player) in snapshot.players.iter().enumerate() {
             if !player.is_ready() {
@@ -299,12 +399,18 @@ fn run_worker(
             );
             grid.entry(cell).or_default().push(idx);
         }
-        for (idx, queued) in snapshot.entity_positions.iter().enumerate() {
+        tracked_index.clear();
+        for (idx, entity) in snapshot.tracked_entities.iter().enumerate() {
+            tracked_index.insert(entity.entity_id, idx);
             let cell = (
-                (queued.position.x.floor() as i32).div_euclid(cell_size),
-                (queued.position.z.floor() as i32).div_euclid(cell_size),
+                (entity.position.x.floor() as i32).div_euclid(cell_size),
+                (entity.position.z.floor() as i32).div_euclid(cell_size),
             );
-            entity_grid.entry(cell).or_default().push(idx);
+            tracked_grid.entry(cell).or_default().push(idx);
+        }
+        entity_positions.clear();
+        for queued in &snapshot.entity_positions {
+            entity_positions.insert(queued.entity_id, Arc::clone(&queued.payload));
         }
         observers.retain(|client_id, _| ready_ids.contains(client_id));
 
@@ -381,10 +487,6 @@ fn run_worker(
                 metrics
                     .visibility_despawns
                     .fetch_add(removed.len() as u64, Ordering::Relaxed);
-                // Visibility only removes the entity. PlayerData stays cached
-                // so the client's player list does not churn as players walk
-                // in and out of range; a real disconnect broadcasts a
-                // PlayerData deletion once.
                 let frame = packets::frame(
                     &packets::entity_despawn(removed.clone(), 5),
                     config.compress,
@@ -418,6 +520,85 @@ fn run_worker(
 
             std::mem::swap(&mut state.visible, &mut state.next);
 
+            // ---- non-player entity tracking -------------------------------
+            tracked_candidates.clear();
+            for dz in -tracked_cell_radius..=tracked_cell_radius {
+                for dx in -tracked_cell_radius..=tracked_cell_radius {
+                    let Some(cell_entities) = tracked_grid.get(&(cell.0 + dx, cell.1 + dz)) else {
+                        continue;
+                    };
+                    for &entity_idx in cell_entities {
+                        let entity = &snapshot.tracked_entities[entity_idx];
+                        let ddx = entity.position.x - observer_position.x;
+                        let ddy = entity.position.y - observer_position.y;
+                        let ddz = entity.position.z - observer_position.z;
+                        let distance_sq = ddx * ddx + ddy * ddy + ddz * ddz;
+                        let range = entity.range.min(config.tracking_range as f64) * HYSTERESIS;
+                        if distance_sq <= range * range {
+                            tracked_candidates.push((distance_sq, entity_idx));
+                        }
+                    }
+                }
+            }
+            let cap = MAX_TRACKED_ENTITIES.saturating_sub(state.visible.len());
+            select_tracked(
+                &mut tracked_candidates,
+                &snapshot.tracked_entities,
+                &state.tracked_entities,
+                cap,
+                &mut tracked_selected,
+                &mut tracked_chosen,
+            );
+
+            tracked_next.clear();
+            for &(_, entity_idx) in &tracked_selected {
+                tracked_next.insert(snapshot.tracked_entities[entity_idx].entity_id);
+            }
+
+            tracked_despawned.clear();
+            tracked_despawned.extend(
+                state
+                    .tracked_entities
+                    .iter()
+                    .copied()
+                    .filter(|entity_id| !tracked_next.contains(entity_id)),
+            );
+            tracked_despawned.sort_unstable();
+            if !tracked_despawned.is_empty() {
+                let frame = packets::frame(
+                    &packets::entity_despawn(tracked_despawned.clone(), 5),
+                    config.compress,
+                );
+                observer.outbound.push(Outbound::Frame(frame.into()));
+            }
+
+            tracked_spawned.clear();
+            tracked_spawned.extend(tracked_selected.iter().copied().filter_map(
+                |(_, entity_idx)| {
+                    let entity = &snapshot.tracked_entities[entity_idx];
+                    (!state.tracked_entities.contains(&entity.entity_id)).then_some(entity_idx)
+                },
+            ));
+            for &entity_idx in &tracked_spawned {
+                let entity = &snapshot.tracked_entities[entity_idx];
+                if !entity.spawn_already_broadcast {
+                    if let Some(frame) = entity_source.spawn_frame(entity.kind, entity.entity_id) {
+                        observer.outbound.push(Outbound::Frame(frame));
+                    }
+                }
+                if let Some(payload) =
+                    entity_source.animation_payload(entity.kind, entity.entity_id)
+                {
+                    let frame: Arc<[u8]> = packets::frame(
+                        &packets::custom_packet(1, 0, payload),
+                        config.compress,
+                    )
+                    .into();
+                    observer.outbound.push(Outbound::Frame(frame));
+                }
+            }
+            std::mem::swap(&mut state.tracked_entities, &mut tracked_next);
+
             if !snapshot.attr_updates.is_empty() {
                 for entity_id in &state.visible {
                     if let Some(frame) = snapshot.attr_updates.get(entity_id) {
@@ -432,6 +613,42 @@ fn run_worker(
                     }
                 }
             }
+            if !snapshot.tag_updates.is_empty() {
+                for entity_id in &state.visible {
+                    if let Some(tags) = snapshot.tag_updates.get(entity_id) {
+                        let payload = packets::entity_tag_payload(*entity_id, *tags);
+                        let frame: Arc<[u8]> = packets::frame(
+                            &packets::custom_packet(1, 2, payload),
+                            config.compress,
+                        )
+                        .into();
+                        observer.outbound.push(Outbound::Frame(frame));
+                    }
+                }
+            }
+
+            // Non-player attribute updates are batched into server id 60 for
+            // exactly the entities this observer currently tracks.
+            let mut full_updates = Vec::new();
+            let mut partial_updates = Vec::new();
+            for entity_id in &state.tracked_entities {
+                if let Some(update) = snapshot.attribute_updates.get(entity_id) {
+                    if let Some(full) = update.full.clone() {
+                        full_updates.push(full);
+                    }
+                    if let Some(partial) = update.partial.clone() {
+                        partial_updates.push(partial);
+                    }
+                }
+            }
+            if !full_updates.is_empty() || !partial_updates.is_empty() {
+                let frame: Arc<[u8]> = packets::frame(
+                    &packets::entity_bulk_attributes(full_updates, partial_updates),
+                    config.compress,
+                )
+                .into();
+                observer.outbound.push(Outbound::Frame(frame));
+            }
 
             // Vanilla sends each other player's position as a single
             // `UdpPacket{Id=5}` (`HandlePlayerPosition`), while only non-player
@@ -442,26 +659,28 @@ fn run_worker(
                     positions.send_single_to(observer.client_id, entry);
                 }
             }
+
+            animation_payloads.clear();
             bulk_entries.clear();
-            'entities: for dz in -entity_cell_radius..=entity_cell_radius {
-                for dx in -entity_cell_radius..=entity_cell_radius {
-                    let Some(cell_entities) = entity_grid.get(&(cell.0 + dx, cell.1 + dz)) else {
-                        continue;
-                    };
-                    for &entity_idx in cell_entities {
-                        let queued = &snapshot.entity_positions[entity_idx];
-                        let ddx = queued.position.x - observer_position.x;
-                        let ddy = queued.position.y - observer_position.y;
-                        let ddz = queued.position.z - observer_position.z;
-                        if ddx * ddx + ddy * ddy + ddz * ddz > queued.range * queued.range {
-                            continue;
-                        }
-                        bulk_entries.push(Arc::clone(&queued.payload));
+            for &(_, entity_idx) in &tracked_selected {
+                let entity = &snapshot.tracked_entities[entity_idx];
+                if !tracked_spawned.contains(&entity_idx) {
+                    if let Some(payload) = entity_positions.get(&entity.entity_id) {
+                        bulk_entries.push(Arc::clone(payload));
                         if bulk_entries.len() >= MAX_TRACKED_ENTITIES {
-                            break 'entities;
+                            break;
                         }
                     }
                 }
+                if let Some(animation) = snapshot.animation_updates.get(&entity.entity_id) {
+                    animation_payloads.push(Arc::clone(&animation.payload));
+                }
+            }
+            if !animation_payloads.is_empty() {
+                let payload = packets::bulk_animation_payload(&animation_payloads);
+                let frame: Arc<[u8]> =
+                    packets::frame(&packets::custom_packet(1, 1, payload), config.compress).into();
+                observer.outbound.push(Outbound::Frame(frame));
             }
             if !bulk_entries.is_empty() {
                 metrics.bulk_frames.fetch_add(1, Ordering::Relaxed);
@@ -474,10 +693,52 @@ fn run_worker(
     }
 }
 
+/// Select the non-player tracked set for one observer.
+fn select_tracked(
+    candidates: &mut Vec<(f64, usize)>,
+    entities: &[EntitySnapshot],
+    previous: &HashSet<i64>,
+    cap: usize,
+    selected: &mut Vec<(f64, usize)>,
+    chosen: &mut HashSet<i64>,
+) {
+    selected.clear();
+    chosen.clear();
+    candidates.sort_unstable_by(|a, b| {
+        a.0.partial_cmp(&b.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| entities[a.1].entity_id.cmp(&entities[b.1].entity_id))
+    });
+
+    for &(distance_sq, idx) in candidates.iter() {
+        if selected.len() >= cap {
+            break;
+        }
+        let entity = &entities[idx];
+        let keep_sq = (entity.range * HYSTERESIS).powi(2);
+        if previous.contains(&entity.entity_id) && distance_sq <= keep_sq {
+            chosen.insert(entity.entity_id);
+            selected.push((distance_sq, idx));
+        }
+    }
+    for &(distance_sq, idx) in candidates.iter() {
+        if selected.len() >= cap {
+            break;
+        }
+        let entity = &entities[idx];
+        if distance_sq <= entity.range * entity.range
+            && chosen.insert(entity.entity_id)
+        {
+            selected.push((distance_sq, idx));
+        }
+    }
+}
+
 #[derive(Default)]
 struct ObserverState {
     visible: HashSet<i64>,
     next: HashSet<i64>,
+    tracked_entities: HashSet<i64>,
 }
 
 /// Choose the visible set for one observer.
@@ -752,6 +1013,63 @@ mod tests {
         ));
         handle.ready.store(true, Ordering::Release);
         handle
+    }
+
+    #[test]
+    fn tracked_entities_keep_hysteresis_and_fill_nearest_new_ones() {
+        let entities = vec![
+            EntitySnapshot {
+                entity_id: 10,
+                position: Position { x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, pitch: 0.0 },
+                range: 128.0,
+                kind: EntityKind::Mob,
+                spawn_already_broadcast: false,
+            },
+            EntitySnapshot {
+                entity_id: 11,
+                position: Position { x: 130.0, y: 0.0, z: 0.0, yaw: 0.0, pitch: 0.0 },
+                range: 128.0,
+                kind: EntityKind::Mob,
+                spawn_already_broadcast: false,
+            },
+            EntitySnapshot {
+                entity_id: 12,
+                position: Position { x: 20.0, y: 0.0, z: 0.0, yaw: 0.0, pitch: 0.0 },
+                range: 128.0,
+                kind: EntityKind::Mob,
+                spawn_already_broadcast: false,
+            },
+            EntitySnapshot {
+                entity_id: 13,
+                position: Position { x: 400.0, y: 0.0, z: 0.0, yaw: 0.0, pitch: 0.0 },
+                range: 128.0,
+                kind: EntityKind::Mob,
+                spawn_already_broadcast: false,
+            },
+        ];
+        let previous: HashSet<i64> = [11].into_iter().collect();
+        // Entity 11 is beyond the normal 128 range but inside the 1.15
+        // hysteresis; 12 is a new entity inside range; 13 is outside both.
+        let mut candidates = vec![
+            (130.0 * 130.0, 1),
+            (20.0 * 20.0, 2),
+            (400.0 * 400.0, 3),
+        ];
+        let mut selected = Vec::new();
+        let mut chosen = HashSet::new();
+        select_tracked(
+            &mut candidates,
+            &entities,
+            &previous,
+            10,
+            &mut selected,
+            &mut chosen,
+        );
+        let ids: Vec<i64> = selected
+            .iter()
+            .map(|(_, idx)| entities[*idx].entity_id)
+            .collect();
+        assert_eq!(ids, vec![11, 12]);
     }
 
     #[test]

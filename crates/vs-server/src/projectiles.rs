@@ -1074,6 +1074,45 @@ impl ProjectileManager {
         Some(packets::frame(&packets::entity_spawn(entities), self.compress).into())
     }
 
+    pub fn network_snapshots(&self) -> Vec<crate::positions::EntitySnapshot> {
+        self.all()
+            .iter()
+            .map(|projectile| {
+                let body = projectile.body.lock().expect("projectile body lock");
+                crate::positions::EntitySnapshot {
+                    entity_id: projectile.entity_id,
+                    position: Position {
+                        x: body.pos.x,
+                        y: body.pos.y,
+                        z: body.pos.z,
+                        yaw: body.yaw,
+                        pitch: body.pitch,
+                    },
+                    range: crate::positions::TRACKING_RANGE,
+                    kind: crate::positions::EntityKind::Projectile,
+                    spawn_already_broadcast: true,
+                }
+            })
+            .collect()
+    }
+
+    pub fn spawn_frame(&self, entity_id: i64) -> Option<Arc<[u8]>> {
+        let projectile = self
+            .projectiles
+            .read()
+            .expect("projectiles lock")
+            .get(&entity_id)
+            .cloned()?;
+        let body = projectile.body.lock().expect("projectile body lock");
+        let entity = proto::Entity {
+            entity_type: Some(projectile.entity_type.clone()),
+            entity_id: Some(projectile.entity_id),
+            simulation_range: Some(SIMULATION_RANGE),
+            data: Some(build_projectile_data(&projectile, &body)),
+        };
+        Some(packets::frame(&packets::entity_spawn(vec![entity]), self.compress).into())
+    }
+
     pub fn ids(&self) -> Vec<i64> {
         let mut ids: Vec<_> = self
             .projectiles
@@ -2523,6 +2562,12 @@ mod tests {
         let (manager, assets, dir) = manager("snapshot");
         manager.spawn(spear_spawn(&assets), None);
         assert!(manager.nearby_spawn_frame(thrower(), 8.0).is_some());
+        let tracked = manager.network_snapshots();
+        assert_eq!(tracked.len(), 1);
+        assert!(
+            tracked[0].spawn_already_broadcast,
+            "projectiles already send the combined spawn + first physics position"
+        );
         let saved = manager.snapshot();
         assert_eq!(saved.len(), 1);
         assert!(saved[0].vanilla_motion);

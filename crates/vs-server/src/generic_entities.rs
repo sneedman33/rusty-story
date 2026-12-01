@@ -107,6 +107,8 @@ pub struct GenericEntity {
     last_fall_direction: std::sync::atomic::AtomicUsize,
     /// Vanilla `hopUpHeight` retry counter (1..3).
     fall_hops: std::sync::atomic::AtomicI32,
+    /// `Packet_EntityPosition.MountControls` of the riding client.
+    mount_controls: std::sync::atomic::AtomicI32,
     /// Original save blob for opaque/dead entities. `None` for simulated
     /// classes whose wire payload is rebuilt from live state.
     raw: Option<Arc<[u8]>>,
@@ -796,7 +798,12 @@ impl GenericEntityManager {
     /// Accept a client-authoritative mount position (`UdpPacket{Id=3}`).
     /// Vanilla lets the mounted player drive boats/elevators; the server mirrors
     /// the packet and relays the resulting position to observers.
-    pub fn apply_mount_position(&self, entity_id: i64, position: Position) -> bool {
+    pub fn apply_mount_position(
+        &self,
+        entity_id: i64,
+        position: Position,
+        mount_controls: i32,
+    ) -> bool {
         let Some(entity) = self
             .entities
             .read()
@@ -811,6 +818,9 @@ impl GenericEntityManager {
         }
         entity.set_position(position);
         entity.set_motion((0.0, 0.0, 0.0));
+        entity
+            .mount_controls
+            .store(mount_controls, Ordering::Relaxed);
         entity.rebuild_data();
         self.mount_position_at
             .lock()
@@ -1261,6 +1271,7 @@ impl GenericEntityManager {
             can_fall_sideways,
             last_fall_direction: std::sync::atomic::AtomicUsize::new(usize::MAX),
             fall_hops: std::sync::atomic::AtomicI32::new(0),
+            mount_controls: std::sync::atomic::AtomicI32::new(0),
             raw: None,
             raw_tree_offset: None,
             raw_tree_len: None,
@@ -1321,6 +1332,37 @@ impl GenericEntityManager {
         Some(packets::frame(&packets::entity_spawn(entities), self.compress).into())
     }
 
+    pub fn network_snapshots(&self) -> Vec<crate::positions::EntitySnapshot> {
+        self.entities
+            .read()
+            .expect("generic entities lock")
+            .values()
+            .map(|entity| crate::positions::EntitySnapshot {
+                entity_id: entity.entity_id,
+                position: entity.position(),
+                range: crate::positions::TRACKING_RANGE,
+                kind: crate::positions::EntityKind::Generic,
+                spawn_already_broadcast: false,
+            })
+            .collect()
+    }
+
+    pub fn spawn_frame(&self, entity_id: i64) -> Option<Arc<[u8]>> {
+        let entity = self
+            .entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .cloned()?;
+        let spawn = proto::Entity {
+            entity_type: Some(entity.def.code.clone()),
+            entity_id: Some(entity.entity_id),
+            simulation_range: Some(SIMULATION_RANGE),
+            data: Some(entity.data.read().expect("generic data lock").to_vec()),
+        };
+        Some(packets::frame(&packets::entity_spawn(vec![spawn]), self.compress).into())
+    }
+
     pub fn position_payload(&self, entity_id: i64, tick: i32) -> Option<Arc<[u8]>> {
         let entity = self
             .entities
@@ -1337,6 +1379,7 @@ impl GenericEntityManager {
             motion_x: (motion.0 * POSITION_SCALE) as i64,
             motion_y: (motion.1 * POSITION_SCALE) as i64,
             motion_z: (motion.2 * POSITION_SCALE) as i64,
+            mount_controls: entity.mount_controls.load(Ordering::Relaxed),
             ..Default::default()
         };
         let moving = motion.0 * motion.0 + motion.2 * motion.2 > 0.0001;
@@ -1831,6 +1874,7 @@ impl GenericEntityManager {
                     can_fall_sideways: entry.can_fall_sideways,
                     last_fall_direction: std::sync::atomic::AtomicUsize::new(usize::MAX),
                     fall_hops: std::sync::atomic::AtomicI32::new(0),
+            mount_controls: std::sync::atomic::AtomicI32::new(0),
                     raw: None,
                     raw_tree_offset: None,
                     raw_tree_len: None,
@@ -1906,6 +1950,7 @@ impl GenericEntityManager {
                 can_fall_sideways: entry.can_fall_sideways,
                 last_fall_direction: std::sync::atomic::AtomicUsize::new(usize::MAX),
                 fall_hops: std::sync::atomic::AtomicI32::new(0),
+            mount_controls: std::sync::atomic::AtomicI32::new(0),
                 raw: Some(raw.into()),
                 raw_tree_offset: Some(tree_offset),
                 raw_tree_len: Some(tree_len),
