@@ -7969,6 +7969,35 @@ fn tree_block_info(
     info
 }
 
+/// `BlockFruitTreeBranch.GetTreeFellingBehavior`: a fruit tree branch whose
+/// block entity is a `Branch` and whose growth direction is horizontal returns
+/// `NoChop`. Vanilla stops walking at that branch, so a tree leaning over water
+/// does not fell its whole canopy into the lake.
+fn fruit_branch_no_chop(state: &ServerState, info: &TreeBlockInfo, pos: (i32, i32, i32)) -> bool {
+    if info.blockclass != "BlockDynamicTreeBranch" && !info.blockclass.contains("FruitTreeBranch")
+    {
+        return false;
+    }
+    let Some(data) = state.world.official_block_entity_data(pos) else {
+        return false;
+    };
+    let Ok((tree, _)) = vs_treeattr::decode(&data) else {
+        return false;
+    };
+    let int = |key: &str| {
+        tree.iter()
+            .find(|(name, _)| name == key)
+            .and_then(|(_, value)| match value {
+                vs_treeattr::Attr::Int(value) => Some(*value),
+                _ => None,
+            })
+    };
+    let part_type = int("partType");
+    let growth_dir = int("growthDir");
+    // EnumTreePartType::Branch == 1; BlockFacing UP/DOWN are 4/5.
+    matches!(part_type, Some(1)) && matches!(growth_dir, Some(dir) if dir < 4)
+}
+
 /// Port of `ItemAxe.FindTree`: walk the tree's `treeFellingGroupCode` logs,
 /// then the connected leaf group that touches the most logs. The returned
 /// order matches the vanilla stack pop order (leaves first, then logs, both in
@@ -7986,6 +8015,9 @@ fn find_tree(state: &ServerState, start: (i32, i32, i32)) -> Vec<TreeBlock> {
         return Vec::new();
     };
     if !start_info.can_chop || start_info.spread < 2 {
+        return Vec::new();
+    }
+    if fruit_branch_no_chop(state, &start_info, start) {
         return Vec::new();
     }
     // BlockBamboo/BlockPlant override the vanilla spread angle.
@@ -8006,10 +8038,15 @@ fn find_tree(state: &ServerState, start: (i32, i32, i32)) -> Vec<TreeBlock> {
             break;
         }
         let id = crate::blocks::effective_block_id(state, pos);
-        if tree_block_info(assets, id, &mut cache).is_none() {
+        let Some(info) = tree_block_info(assets, id, &mut cache) else {
+            continue;
+        };
+        logs.push(TreeBlock { pos });
+        // Vanilla still breaks a queued NoChop branch, but it does not walk
+        // through it to the rest of the canopy.
+        if fruit_branch_no_chop(state, &info, pos) {
             continue;
         }
-        logs.push(TreeBlock { pos });
 
         for dx in -1..=1 {
             for dy in -1..=1 {
@@ -38459,6 +38496,44 @@ mod tests {
         });
         let max_durability = assets.item(axe).and_then(|item| item.durability).unwrap();
         assert_eq!(durability, Some(max_durability - 3));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fruit_tree_horizontal_branch_stops_the_felling_walk() {
+        let (state, dir) = real_asset_state("fruit-branch-nochop");
+        let assets = state.assets.as_ref().unwrap();
+        let branch = assets
+            .block_by_code("fruittree-branch")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        let info = tree_block_info(assets, branch, &mut HashMap::new()).unwrap();
+        let pos = (10, 100, 10);
+        let encoded = |growth_dir: i32| {
+            vs_treeattr::encode(&vec![
+                (
+                    "partType".to_string(),
+                    vs_treeattr::Attr::Int(1),
+                ),
+                (
+                    "growthDir".to_string(),
+                    vs_treeattr::Attr::Int(growth_dir),
+                ),
+            ])
+        };
+        let column = |growth_dir: i32| crate::world::GeneratedChunkData {
+            solid: vec![Arc::from(vec![0i32; 32 * 32 * 32]); 8],
+            fluid: vec![Arc::from(vec![0i32; 32 * 32 * 32]); 8],
+            rain_height: vec![0; 1024],
+            terrain_height: vec![0; 1024],
+            block_entities: HashMap::from([(pos, encoded(growth_dir))]),
+        };
+        // BlockFacing UP == 4: a vertical branch is choppable.
+        state.world.set_generated_column(0, 0, column(4));
+        assert!(!fruit_branch_no_chop(&state, &info, pos));
+        // A horizontal branch is NoChop and stops the walk.
+        state.world.set_generated_column(0, 0, column(0));
+        assert!(fruit_branch_no_chop(&state, &info, pos));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
