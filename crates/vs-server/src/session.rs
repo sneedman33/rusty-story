@@ -27843,6 +27843,20 @@ pub(crate) async fn stream_world_at(
     Ok(())
 }
 
+/// Chunk radius streamed to a player: the configured minimum, but at least
+/// what the client can actually render, capped to bound the working set.
+/// Snow accumulation and map-region streaming use the same value so the outer
+/// ring is not left looking like a different season.
+pub(crate) fn stream_radius(state: &ServerState, player: &PlayerHandle) -> i32 {
+    let base = if state.world.official().is_some() || state.chunks.has_worldgen() {
+        state.config.chunk_radius
+    } else {
+        state.config.flat_radius
+    };
+    let view = (player.view_distance() + flatworld::CHUNK_SIZE - 1) / flatworld::CHUNK_SIZE;
+    base.max(view).clamp(0, 10)
+}
+
 /// Chunk-axis direction of travel from the player's motion, falling back to
 /// the held movement keys when the client reports zero motion (creative flight
 /// and some passive moves leave `Motion` at zero).
@@ -27916,14 +27930,10 @@ async fn send_flat_world_at(
     };
     // Stream at least what the client can render. A server radius smaller than
     // the client's view distance leaves a permanent void ring that looks like
-    // terrain which never generated. Cap it so a modified client cannot ask
-    // for an unbounded working set.
-    let view_radius = subscription
-        .map(|player| {
-            (player.view_distance() + flatworld::CHUNK_SIZE - 1) / flatworld::CHUNK_SIZE
-        })
-        .unwrap_or(0);
-    let radius = base_radius.max(view_radius).clamp(0, 10);
+    // terrain which never generated.
+    let radius = subscription
+        .map(|player| stream_radius(state, player))
+        .unwrap_or_else(|| base_radius.clamp(0, 10));
     // Capture the direction before generating. A multi-second tile build can
     // finish after the player pauses, which would otherwise suppress the
     // speculative request exactly when it is most needed.

@@ -2620,6 +2620,14 @@ impl GenWorker {
                                         climate_forces,
                                     )
                                 };
+                            // Saved regions must use their persisted
+                            // landform/climate/biome maps. Regenerating them
+                            // from the current config can differ from the
+                            // maps that produced the neighbouring old chunks,
+                            // which shows up as a season/terrain seam.
+                            if let Some(saved) = saved {
+                                Self::apply_saved_region_maps(&mut maps, saved);
+                            }
                             ((*rx, *rz), maps, saved.clone())
                         })
                         .collect::<Vec<_>>()

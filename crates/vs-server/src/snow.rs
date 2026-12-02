@@ -126,12 +126,13 @@ impl SnowAccum {
 
     /// Vanilla enqueues every loaded map chunk every three seconds. This
     /// server only streams chunks around ready players, so the same set is
-    /// derived from `chunk_radius`.
+    /// derived from the radius the player actually has streamed. Using only
+    /// `chunk_radius` left the outer ring (the client's larger view distance)
+    /// without accumulated snow, which looked like a different season.
     pub fn enqueue_around_players(&self, state: &ServerState) {
         if !state.climate().snow_accum {
             return;
         }
-        let radius = state.config.chunk_radius.max(0);
         let mut cache = self
             .region_hour_cache
             .lock()
@@ -141,6 +142,7 @@ impl SnowAccum {
             if !player.is_ready() {
                 continue;
             }
+            let radius = crate::session::stream_radius(state, player.as_ref());
             let position = player.position();
             let center_x = (position.x.floor() as i32).div_euclid(32);
             let center_z = (position.z.floor() as i32).div_euclid(32);
