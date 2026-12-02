@@ -1924,6 +1924,16 @@ pub struct SavedCharacter {
     pub voice_pitch: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct CharacterDates {
+    /// Unix seconds; 0 when the player has never joined.
+    #[serde(default)]
+    pub first_join: i64,
+    /// Unix seconds of the last confirmed character selection; 0 when none.
+    #[serde(default)]
+    pub last_selection: i64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BanEntry {
     #[serde(default)]
@@ -2078,6 +2088,8 @@ struct SaveData {
     #[serde(default)]
     characters: HashMap<String, SavedCharacter>,
     #[serde(default)]
+    character_dates: HashMap<String, CharacterDates>,
+    #[serde(default)]
     names: HashMap<String, String>,
     #[serde(default)]
     roles: HashMap<String, String>,
@@ -2153,6 +2165,9 @@ pub struct World {
     connections: RwLock<HashMap<i32, Arc<OutboundQueue>>>,
     inventories: RwLock<HashMap<String, PlayerInventory>>,
     characters: RwLock<HashMap<String, SavedCharacter>>,
+    /// Vanilla `ServerPlayerData.FirstJoinDate` / `LastCharacterSelectionDate`
+    /// in Unix seconds, used by the class-change policy.
+    character_dates: RwLock<HashMap<String, CharacterDates>>,
     names: RwLock<HashMap<String, String>>,
     roles: RwLock<HashMap<String, String>>,
     game_modes: RwLock<HashMap<String, i32>>,
@@ -2271,6 +2286,7 @@ impl World {
             connections: RwLock::new(HashMap::new()),
             inventories: RwLock::new(HashMap::new()),
             characters: RwLock::new(HashMap::new()),
+            character_dates: RwLock::new(HashMap::new()),
             names: RwLock::new(HashMap::new()),
             roles: RwLock::new(HashMap::new()),
             game_modes: RwLock::new(HashMap::new()),
@@ -2486,6 +2502,10 @@ impl World {
             characters.insert(uid, saved);
         }
         drop(characters);
+        *self
+            .character_dates
+            .write()
+            .expect("character dates lock poisoned") = data.character_dates;
         *self.names.write().expect("names lock poisoned") = data.names;
         *self.roles.write().expect("roles lock poisoned") = data.roles;
         *self.game_modes.write().expect("game modes lock poisoned") = data.game_modes;
@@ -4161,6 +4181,41 @@ impl World {
         self.dirty.store(true, Ordering::Relaxed);
     }
 
+    /// Vanilla `ServerPlayerData.FirstJoinDate` / `LastCharacterSelectionDate`.
+    pub fn character_dates(&self, uid: &str) -> Option<CharacterDates> {
+        self.character_dates
+            .read()
+            .expect("character dates lock poisoned")
+            .get(uid)
+            .copied()
+    }
+
+    /// Record the first join timestamp once and return the stored dates.
+    pub fn touch_character_dates(&self, uid: &str, now: i64) -> CharacterDates {
+        let mut dates = self
+            .character_dates
+            .write()
+            .expect("character dates lock poisoned");
+        let entry = dates.entry(uid.to_string()).or_default();
+        if entry.first_join == 0 {
+            entry.first_join = now;
+        }
+        *entry
+    }
+
+    pub fn set_last_character_selection(&self, uid: &str, now: i64) {
+        let mut dates = self
+            .character_dates
+            .write()
+            .expect("character dates lock poisoned");
+        let entry = dates.entry(uid.to_string()).or_default();
+        if entry.first_join == 0 {
+            entry.first_join = now;
+        }
+        entry.last_selection = now;
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
     pub fn player_name(&self, uid: &str) -> Option<String> {
         self.names
             .read()
@@ -4972,6 +5027,11 @@ impl World {
         } else {
             HashMap::new()
         };
+        let character_dates = self
+            .character_dates
+            .read()
+            .expect("character dates lock poisoned")
+            .clone();
         let mut liquids: Vec<SavedBlock> = if native {
             Vec::new()
         } else {
@@ -5099,6 +5159,7 @@ impl World {
             },
             players,
             characters,
+            character_dates,
             names: {
                 // Include connected players even if their handle was added
                 // concurrently with the save snapshot.
@@ -5238,6 +5299,30 @@ mod tests {
             inventory.hotbar[11].is_none(),
             "the offhand item must leave the player after death"
         );
+    }
+
+    #[test]
+    fn character_dates_survive_save_and_load() {
+        let dir = temp_dir("character-dates");
+        {
+            let world = World::load(&dir, false);
+            let dates = world.touch_character_dates("uid", 1_000);
+            assert_eq!(dates.first_join, 1_000);
+            assert_eq!(dates.last_selection, 0);
+            world.touch_character_dates("uid", 5_000);
+            assert_eq!(
+                world.character_dates("uid").unwrap().first_join,
+                1_000,
+                "the first join timestamp is never overwritten"
+            );
+            world.set_last_character_selection("uid", 2_000);
+            world.save().expect("save world");
+        }
+        let world = World::load(&dir, false);
+        let dates = world.character_dates("uid").expect("character dates");
+        assert_eq!(dates.first_join, 1_000);
+        assert_eq!(dates.last_selection, 2_000);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

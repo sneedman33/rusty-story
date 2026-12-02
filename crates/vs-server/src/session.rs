@@ -4701,6 +4701,9 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                             voice_pitch: selection.voice_pitch.clone(),
                                         },
                                     );
+                                    state
+                                        .world
+                                        .set_last_character_selection(&player.uid, unix_now());
                                     debug!(
                                         "client {client_id} selected a character before ClientPlaying; \
                                          acknowledged and deferring gear until the player is created"
@@ -4812,6 +4815,19 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     continue;
                 }
                 let previous_character = state.world.character(&handle.uid);
+                // `CharacterSystem.onCharacterSelection`: a player who already
+                // selected a character may only change it with an admin grant
+                // (or in creative mode).
+                if previous_character.is_some() && handle.game_mode() != 2 {
+                    crate::commands::send_chat(
+                        &state,
+                        &handle,
+                        "You don't have permission to change you character and class. \
+                         An admin needs to grant you allowcharselonce permission",
+                        7,
+                    );
+                    continue;
+                }
                 let mut class_code = selection
                     .character_class
                     .clone()
@@ -4839,6 +4855,9 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                         voice_pitch: selection.voice_pitch.clone(),
                     },
                 );
+                state
+                    .world
+                    .set_last_character_selection(&handle.uid, unix_now());
                 let gear_changed = crate::survival::apply_character_class(
                     &state,
                     &handle,
@@ -6472,6 +6491,9 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                             voice_pitch: selection.voice_pitch,
                         },
                     );
+                    state
+                        .world
+                        .set_last_character_selection(&player.uid, unix_now());
                     info!(
                         "client {client_id} applied deferred character selection for {}",
                         player.uid
@@ -28425,6 +28447,57 @@ fn decode_network_channels_frame(frame: &[u8]) -> Option<proto::NetworkChannels>
         .and_then(|server| server.network_channels)
 }
 
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn class_change_policy(state: &ServerState) -> (bool, f64) {
+    let Some(official) = state.world.official() else {
+        return (false, -1.0);
+    };
+    let Ok((tree, _)) = treeattr::decode(official.world_config()) else {
+        return (false, -1.0);
+    };
+    let lookup = |key: &str| tree.iter().find(|(name, _)| name == key).map(|(_, value)| value);
+    let one_free = match lookup("allowOneFreeClassChange") {
+        Some(treeattr::Attr::Bool(value)) => *value,
+        Some(treeattr::Attr::Int(value)) => *value != 0,
+        _ => false,
+    };
+    let months = match lookup("allowClassChangeAfterMonths") {
+        Some(treeattr::Attr::Double(value)) => *value,
+        Some(treeattr::Attr::Float(value)) => f64::from(*value),
+        Some(treeattr::Attr::Int(value)) => f64::from(*value),
+        _ => -1.0,
+    };
+    (one_free, months)
+}
+
+/// Vanilla `CharacterSystem.Event_PlayerJoinServer`: grant one free class
+/// change or a change once `allowClassChangeAfterMonths` has elapsed.
+fn grant_free_class_change(state: &ServerState, uid: &str) {
+    let now = unix_now();
+    let dates = state.world.touch_character_dates(uid, now);
+    let (one_free, months) = class_change_policy(state);
+    let mut allowed = one_free && dates.last_selection == 0;
+    if !allowed && months >= 0.0 {
+        let anchor = if dates.last_selection > 0 {
+            dates.last_selection
+        } else {
+            dates.first_join
+        };
+        let months_passed = now.saturating_sub(anchor) as f64 / 86_400.0 / 30.0;
+        allowed = months < months_passed;
+    }
+    if allowed && state.world.character(uid).is_some() {
+        state.world.clear_character(uid);
+        info!("granting {uid} a free character selection");
+    }
+}
+
 async fn send_world_load(
     tx: &Arc<OutboundQueue>,
     state: &ServerState,
@@ -28576,8 +28649,9 @@ async fn send_world_load(
 
     // The client fires Event_PlayerJoin when it processes its own PlayerData,
     // and that event opens the class/skin dialog when DidSelect is false.
-    // Send the persisted selection state first so reconnecting players skip
-    // the dialog instead of having to pick again every session.
+    // Grant the vanilla free/monthly class-change allowance before sending
+    // the persisted selection state.
+    grant_free_class_change(state, &player.uid);
     let character_selected = state.world.character(&player.uid).is_some();
     info!(
         "sending character selected state {} for {}",

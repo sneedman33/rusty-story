@@ -55,7 +55,6 @@ benchmark-results/
 *.pdb
 
 # Personal notes and tool caches
-TODO.md
 node_modules/
 .vscode/
 .idea/

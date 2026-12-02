@@ -994,7 +994,12 @@ fn message_from(args: &[String]) -> String {
     args.join(" ")
 }
 
-fn send_chat(state: &session::ServerState, player: &PlayerHandle, message: &str, chat_type: i32) {
+pub(crate) fn send_chat(
+    state: &session::ServerState,
+    player: &PlayerHandle,
+    message: &str,
+    chat_type: i32,
+) {
     let frame: Arc<[u8]> = packets::frame(
         &packets::chat_line(message, 0, chat_type),
         state.config.compress_packets(),

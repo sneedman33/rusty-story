@@ -58,6 +58,8 @@ reported once at startup and listed below.
 | `WorldConfig.WorldConfiguration.deathPunishment` | `death_punishment` (`drop`/`keep`) |
 | `WorldConfig.WorldConfiguration.allowMap` | `allow_map` |
 | `WorldConfig.WorldConfiguration.allowDeathwaypointing` | `allow_deathwaypointing` |
+| `WorldConfig.WorldConfiguration.allowOneFreeClassChange` | Grants one free character reselection when the player has never confirmed a class |
+| `WorldConfig.WorldConfiguration.allowClassChangeAfterMonths` | Grants a reselection after this many months; `-1` disables it |
 | `WorldConfig.WorldConfiguration.propickNodeSearchRadius` | `propick_node_search_radius`; `0` disables node-search mode |
 | `MaxClientsInQueue` | `max_clients_in_queue`; identified clients wait in a join queue and receive `Packet_QueuePacket` positions |
 | `ClientConnectionTimeout` | `client_connection_timeout_secs`; idle TCP connections are disconnected after this many seconds (`0` disables) |
@@ -828,8 +830,15 @@ startup warning; the comment explains the missing subsystem.
   block activation, mount blocks and variable scopes remain simplified.
 - **Live auth-server validation** — the code path exists but has not been
   validated with a real account.
-- **Class change policy** — changes are admin-gated through
-  `/player <name> allowcharselonce`; vanilla month-based free changes are not.
+- **Class change policy** — implemented from `CharacterSystem`: a player who
+  already selected a character may only change it with
+  `/player <name> allowcharselonce` (or in creative mode); every other live
+  `CharacterSelectionPacket` is rejected with the vanilla permission message.
+  On join the server grants the vanilla free change: one free selection when
+  `allowOneFreeClassChange` is on and no selection is recorded, or a new
+  selection once `allowClassChangeAfterMonths` has elapsed since the last
+  selection/first join. First-join and last-selection timestamps persist in the
+  world state.
 
 ## Mobs and AI
 
