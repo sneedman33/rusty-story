@@ -225,8 +225,8 @@ pub struct OfficialWorld {
     connections: Vec<Mutex<Connection>>,
     next_connection: AtomicUsize,
     chunks: RwLock<CacheState>,
-    chunk_keys: HashSet<ChunkKey>,
-    chunk_columns: HashSet<(i32, i32)>,
+    chunk_keys: RwLock<HashSet<ChunkKey>>,
+    chunk_columns: RwLock<HashSet<(i32, i32)>>,
     has_map_chunks: bool,
     has_map_regions: bool,
     has_player_data: bool,
@@ -874,8 +874,8 @@ impl OfficialWorld {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
             }),
-            chunk_keys,
-            chunk_columns,
+            chunk_keys: RwLock::new(chunk_keys),
+            chunk_columns: RwLock::new(chunk_columns),
             has_map_chunks,
             has_map_regions,
             has_player_data,
@@ -953,15 +953,45 @@ impl OfficialWorld {
     }
 
     pub fn chunk_count(&self) -> usize {
-        self.chunk_keys.len()
+        self.chunk_keys.read().expect("official chunk keys lock").len()
     }
 
     pub fn has_chunk(&self, key: ChunkKey) -> bool {
-        self.chunk_keys.contains(&key)
+        self.chunk_keys
+            .read()
+            .expect("official chunk keys lock")
+            .contains(&key)
     }
 
     pub fn has_column(&self, chunk_x: i32, chunk_z: i32) -> bool {
-        self.chunk_columns.contains(&(chunk_x, chunk_z))
+        self.chunk_columns
+            .read()
+            .expect("official chunk columns lock")
+            .contains(&(chunk_x, chunk_z))
+    }
+
+    /// Forget deleted columns after `/wgen del` removed their save rows.
+    pub fn forget_columns(&self, columns: &[(i32, i32)]) {
+        let deleted: HashSet<(i32, i32)> = columns.iter().copied().collect();
+        let mut chunk_keys = self.chunk_keys.write().expect("official chunk keys lock");
+        let mut chunk_columns = self
+            .chunk_columns
+            .write()
+            .expect("official chunk columns lock");
+        let mut cache = self.chunks.write().expect("official chunk cache lock");
+        chunk_keys.retain(|(cx, _, cz)| !deleted.contains(&(*cx, *cz)));
+        for column in columns {
+            chunk_columns.remove(column);
+        }
+        cache.entries.retain(|(cx, _, cz), _| !deleted.contains(&(*cx, *cz)));
+        cache
+            .order
+            .retain(|(cx, _, cz)| !deleted.contains(&(*cx, *cz)));
+    }
+
+    /// Forget a deleted map region.
+    pub fn forget_map_region(&self, region_x: i32, region_z: i32) {
+        self.invalidate_map_region(region_x, region_z);
     }
 
     /// Return the official spawn, deriving Y from the first solid block when
@@ -989,6 +1019,8 @@ impl OfficialWorld {
 
     fn nearest_column(&self, x: i32, z: i32) -> Option<(i32, i32)> {
         self.chunk_columns
+            .read()
+            .expect("official chunk columns lock")
             .iter()
             .min_by_key(|(chunk_x, chunk_z)| {
                 let dx = (*chunk_x * CHUNK_SIZE + CHUNK_SIZE / 2 - x) as i64;

@@ -17,7 +17,8 @@ use crate::session::ServerState;
 #[derive(Serialize)]
 struct PlaystylePacket<'a> {
     id: &'a str,
-    langCode: &'a str,
+    #[serde(rename = "langCode")]
+    lang_code: &'a str,
 }
 
 #[derive(Serialize)]
@@ -124,7 +125,7 @@ impl MasterServer {
     async fn register(&self, state: &ServerState) -> bool {
         let playstyle = PlaystylePacket {
             id: "surviveandbuild",
-            langCode: "preset-surviveandbuild",
+            lang_code: "preset-surviveandbuild",
         };
         let packet = RegisterRequest {
             port: state.config.port,
@@ -288,7 +289,7 @@ mod tests {
             icon: "",
             playstyle: PlaystylePacket {
                 id: "surviveandbuild",
-                langCode: "preset-surviveandbuild",
+                lang_code: "preset-surviveandbuild",
             },
             max_players: 16,
             game_version: "1.22.7",

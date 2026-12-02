@@ -961,6 +961,78 @@ impl VanillaSave {
         Ok(rows.len())
     }
 
+    /// Delete chunk and map-chunk rows for the given columns, matching
+    /// `WorldManager.DeleteChunkColumn`. Region rows are left alone.
+    pub fn delete_columns(&self, columns: &[(i32, i32)], y_count: i32) -> Result<usize> {
+        if columns.is_empty() {
+            return Ok(0);
+        }
+        let mut connection = self
+            .connection
+            .lock()
+            .expect("vanilla save connection lock");
+        let transaction = connection
+            .transaction()
+            .context("begin chunk deletion transaction")?;
+        let mut deleted = 0usize;
+        {
+            let mut chunk = transaction
+                .prepare_cached("DELETE FROM chunk WHERE position = ?1")
+                .context("prepare chunk deletion")?;
+            let mut map_chunk = transaction
+                .prepare_cached("DELETE FROM mapchunk WHERE position = ?1")
+                .context("prepare map chunk deletion")?;
+            for (cx, cz) in columns {
+                for cy in 0..y_count.max(1) {
+                    deleted += chunk
+                        .execute(params![to_chunk_index(*cx, cy, *cz) as i64])
+                        .context("delete chunk row")?;
+                }
+                map_chunk
+                    .execute(params![to_chunk_index(*cx, 0, *cz) as i64])
+                    .context("delete map chunk row")?;
+            }
+        }
+        transaction
+            .commit()
+            .context("commit chunk deletion transaction")?;
+        *self.entity_chunks.lock().expect("entity chunk cache lock") = None;
+        self.block_entity_positions
+            .lock()
+            .expect("block entity position lock")
+            .clear();
+        Ok(deleted)
+    }
+
+    /// Delete map-region rows (vanilla `WorldManager.DeleteMapRegion`).
+    pub fn delete_map_regions(&self, regions: &[(i32, i32)]) -> Result<usize> {
+        if regions.is_empty() {
+            return Ok(0);
+        }
+        let mut connection = self
+            .connection
+            .lock()
+            .expect("vanilla save connection lock");
+        let transaction = connection
+            .transaction()
+            .context("begin map region deletion transaction")?;
+        let mut deleted = 0usize;
+        {
+            let mut statement = transaction
+                .prepare_cached("DELETE FROM mapregion WHERE position = ?1")
+                .context("prepare map region deletion")?;
+            for (rx, rz) in regions {
+                deleted += statement
+                    .execute(params![to_chunk_index(*rx, 0, *rz) as i64])
+                    .context("delete map region row")?;
+            }
+        }
+        transaction
+            .commit()
+            .context("commit map region deletion transaction")?;
+        Ok(deleted)
+    }
+
     pub fn save(&self, state: &ServerState) -> Result<SaveStats> {
         let official = state
             .world
@@ -2091,5 +2163,65 @@ mod wire_tests {
             i64::from_le_bytes(mob[offset..offset + 8].try_into().unwrap()),
             7
         );
+    }
+
+    #[test]
+    fn chunk_and_region_deletion_removes_the_matching_rows() {
+        let dir = std::env::temp_dir().join(format!("vs-vcdb-delete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("world.vcdbs");
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE playerdata (playeruid TEXT, data BLOB);\
+                     CREATE TABLE chunk (position INTEGER PRIMARY KEY, data BLOB);\
+                     CREATE TABLE mapchunk (position INTEGER PRIMARY KEY, data BLOB);\
+                     CREATE TABLE mapregion (position INTEGER PRIMARY KEY, data BLOB);",
+                )
+                .unwrap();
+            for cy in 0..2 {
+                connection
+                    .execute(
+                        "INSERT INTO chunk (position, data) VALUES (?1, ?2)",
+                        params![to_chunk_index(1, cy, 2) as i64, vec![0u8]],
+                    )
+                    .unwrap();
+            }
+            connection
+                .execute(
+                    "INSERT INTO chunk (position, data) VALUES (?1, ?2)",
+                    params![to_chunk_index(9, 0, 9) as i64, vec![0u8]],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO mapchunk (position, data) VALUES (?1, ?2)",
+                    params![to_chunk_index(1, 0, 2) as i64, vec![0u8]],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO mapregion (position, data) VALUES (?1, ?2)",
+                    params![to_chunk_index(3, 0, 4) as i64, vec![0u8]],
+                )
+                .unwrap();
+        }
+        let save = VanillaSave::open(&path, None).expect("open save");
+        assert_eq!(save.delete_columns(&[(1, 2)], 2).expect("delete chunks"), 2);
+        assert_eq!(save.delete_map_regions(&[(3, 4)]).expect("delete region"), 1);
+        let connection = Connection::open(&path).unwrap();
+        let chunks: i64 = connection
+            .query_row("SELECT COUNT(*) FROM chunk", [], |row| row.get(0))
+            .unwrap();
+        let mapchunks: i64 = connection
+            .query_row("SELECT COUNT(*) FROM mapchunk", [], |row| row.get(0))
+            .unwrap();
+        let regions: i64 = connection
+            .query_row("SELECT COUNT(*) FROM mapregion", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((chunks, mapchunks, regions), (1, 0, 0));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

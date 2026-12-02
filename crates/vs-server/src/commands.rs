@@ -708,8 +708,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "wgen",
         aliases: &[],
-        usage: "/wgen",
-        description: "World generation (not available)",
+        usage: "/wgen <decopass|autogen|gt|pos|pregen|del|delr|delrange|regen|regenk|regenc|regenrange>",
+        description: "World generation tools",
         privilege: Some("controlserver"),
     },
 ];
@@ -931,8 +931,7 @@ async fn dispatch(ctx: &mut Ctx<'_>, line: &str) -> CommandOutcome {
         "sleep" => cmd_sleep(ctx),
         "group" => cmd_group(ctx, rest),
         "groupinvite" => cmd_group_invite(ctx, rest),
-        // missing feature: no world generator; flat worlds are fixed at startup.
-        "wgen" => ctx.reply("World generation commands are not implemented; the flat-world generator is fixed at startup."),
+        "wgen" => cmd_wgen(ctx, rest).await,
         "wipedata" => ctx.reply("Usage: /player <player> wipedata"),
         other => {
             if let Some(macro_def) = ctx.state.macros.get(other) {
@@ -4388,6 +4387,326 @@ async fn cmd_macro(ctx: &mut Ctx<'_>, args: &[String]) {
     }
 }
 
+async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
+    if !ctx.require("controlserver") {
+        return;
+    }
+    let Some(sub) = args.first().map(|value| value.to_ascii_lowercase()) else {
+        ctx.reply("Usage: /wgen <decopass|autogen|gt|pos|pregen|del|delr|delrange|regen|regenk|regenc|regenrange>");
+        return;
+    };
+    let rest = &args[1..];
+    match sub.as_str() {
+        "decopass" => {
+            let value = rest
+                .first()
+                .and_then(|value| parse_bool(value))
+                .unwrap_or(!ctx.state.chunks.decoration());
+            ctx.state.chunks.set_decoration(value);
+            ctx.reply(format!(
+                "Decopass now {}",
+                if value { "on" } else { "off" }
+            ));
+        }
+        "autogen" => {
+            let value = rest
+                .first()
+                .and_then(|value| parse_bool(value))
+                .unwrap_or(!ctx.state.chunks.auto_generate());
+            ctx.state.chunks.set_auto_generate(value);
+            ctx.reply(format!(
+                "Autogen now {}",
+                if value { "on" } else { "off" }
+            ));
+        }
+        "gt" => {
+            let value = rest
+                .first()
+                .and_then(|value| parse_bool(value))
+                .unwrap_or(!ctx.state.chunks.vegetation());
+            ctx.state.chunks.set_vegetation(value);
+            ctx.reply(format!(
+                "Generate trees now {}",
+                if value { "on" } else { "off" }
+            ));
+        }
+        "pos" => wgen_pos(ctx, rest),
+        "del" | "delr" | "delrange" | "regen" | "regenk" | "regenc" | "regenrange"
+        | "pregen" => wgen_range_command(ctx, &sub, rest).await,
+        other => ctx.error(format!("Unknown /wgen subcommand '{other}'.")),
+    }
+}
+
+/// Parse an integer chunk range argument (vanilla `IntRange(0, 50)`).
+fn wgen_range(value: &str) -> Option<i32> {
+    value.parse::<i32>().ok().filter(|range| (0..=50).contains(range))
+}
+
+/// Chunk coordinates around the caller (or the world centre for console and
+/// `regenc`), matching `WgenCommands.GetCoordsFromRange`.
+fn wgen_coords(
+    ctx: &Ctx<'_>,
+    range: i32,
+    world_centre: bool,
+) -> (Vec<(i32, i32)>, Vec<(i32, i32)>) {
+    let (mid_x, mid_z) = if world_centre {
+        (
+            ctx.state.config.map_size_x / 32 / 2,
+            ctx.state.config.map_size_z / 32 / 2,
+        )
+    } else {
+        match ctx.position() {
+            Some(position) => (position.x as i32 / 32, position.z as i32 / 32),
+            None => (
+                ctx.state.config.map_size_x / 32 / 2,
+                ctx.state.config.map_size_z / 32 / 2,
+            ),
+        }
+    };
+    let mut columns = Vec::new();
+    let mut regions = Vec::new();
+    for dx in -range..=range {
+        for dz in -range..=range {
+            let cx = mid_x + dx;
+            let cz = mid_z + dz;
+            columns.push((cx, cz));
+            regions.push((cx / 16, cz / 16));
+        }
+    }
+    regions.sort_unstable();
+    regions.dedup();
+    (columns, regions)
+}
+
+async fn wgen_range_command(ctx: &mut Ctx<'_>, sub: &str, rest: &[String]) {
+    let (columns, regions, delete, delete_regions, generate) = if sub == "delrange"
+        || sub == "regenrange"
+    {
+        if rest.len() < 4 {
+            ctx.error("Usage: /wgen delrange <x_start> <z_start> <x_end> <z_end>");
+            return;
+        }
+        let (Some(x1), Some(z1), Some(x2), Some(z2)) = (
+            rest[0].parse::<i32>().ok(),
+            rest[1].parse::<i32>().ok(),
+            rest[2].parse::<i32>().ok(),
+            rest[3].parse::<i32>().ok(),
+        ) else {
+            ctx.error("Chunk coordinates must be integers.");
+            return;
+        };
+        let mut columns = Vec::new();
+        let mut regions = Vec::new();
+        for x in x1.min(x2)..=x1.max(x2) {
+            for z in z1.min(z2)..=z1.max(z2) {
+                columns.push((x, z));
+                regions.push((x / 16, z / 16));
+            }
+        }
+        regions.sort_unstable();
+        regions.dedup();
+        (
+            columns,
+            regions,
+            true,
+            false,
+            sub == "regenrange",
+        )
+    } else {
+        let Some(range) = rest.first().and_then(|value| wgen_range(value)) else {
+            ctx.reply("Usage: /wgen <del|delr|regen|regenk|regenc|pregen> <chunk_range 0-50>");
+            return;
+        };
+        if rest.len() > 1 {
+            ctx.reply("Landform overrides are not supported; regenerating with the saved landform.");
+        }
+        let world_centre = sub == "regenc";
+        let (columns, regions) = wgen_coords(ctx, range, world_centre);
+        let delete = sub != "pregen";
+        let delete_regions = matches!(sub, "delr" | "regen" | "regenc");
+        let generate = sub != "del" && sub != "delr";
+        (columns, regions, delete, delete_regions, generate)
+    };
+
+    let state = Arc::clone(ctx.state);
+    let count = columns.len();
+    if delete {
+        if let Err(err) = wgen_delete(&state, &columns, &regions, delete_regions).await {
+            ctx.error(err);
+            return;
+        }
+    }
+    if generate {
+        let state = Arc::clone(&state);
+        let keys = wgen_keys(&state, &columns);
+        tokio::spawn(async move {
+            wgen_generate(state, keys).await;
+        });
+        ctx.reply(format!(
+            "{} {count} chunk columns{}",
+            if delete {
+                "Reloaded landforms and regenerating"
+            } else {
+                "Queued"
+            },
+            if delete_regions { " and regions" } else { "" }
+        ));
+    } else {
+        ctx.reply(format!(
+            "Deleted {count} chunk columns{}",
+            if delete_regions { " and regions" } else { "" }
+        ));
+    }
+}
+
+fn wgen_keys(state: &Arc<session::ServerState>, columns: &[(i32, i32)]) -> Vec<(i32, i32, i32)> {
+    let y_count = state
+        .world
+        .official()
+        .as_ref()
+        .map(|world| world.chunk_y_count())
+        .unwrap_or_else(|| (state.config.map_size_y / 32).max(1));
+    columns
+        .iter()
+        .flat_map(|(x, z)| (0..y_count).map(move |y| (*x, y, *z)))
+        .collect()
+}
+
+async fn wgen_delete(
+    state: &Arc<session::ServerState>,
+    columns: &[(i32, i32)],
+    regions: &[(i32, i32)],
+    delete_regions: bool,
+) -> Result<(), String> {
+    let save = state
+        .vanilla_save
+        .read()
+        .expect("vanilla save lock")
+        .clone();
+    if columns.is_empty() {
+        return Ok(());
+    }
+    let Some(save) = save else {
+        return Err("This world has no writable official save to delete chunks from.".to_string());
+    };
+    let y_count = state
+        .world
+        .official()
+        .as_ref()
+        .map(|world| world.chunk_y_count())
+        .unwrap_or_else(|| (state.config.map_size_y / 32).max(1));
+    let columns_owned = columns.to_vec();
+    let regions_owned = if delete_regions {
+        regions.to_vec()
+    } else {
+        Vec::new()
+    };
+    tokio::task::spawn_blocking(move || {
+        save.delete_columns(&columns_owned, y_count)?;
+        save.delete_map_regions(&regions_owned)?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .await
+    .map_err(|err| format!("chunk deletion task failed: {err}"))?
+    .map_err(|err| format!("chunk deletion failed: {err:#}"))?;
+
+    for (cx, cz) in columns {
+        state.world.forget_column(*cx, *cz);
+    }
+    if let Some(official) = state.world.official() {
+        official.forget_columns(columns);
+        if delete_regions {
+            for (rx, rz) in regions {
+                official.forget_map_region(*rx, *rz);
+            }
+        }
+    }
+    state
+        .chunks
+        .forget(columns, if delete_regions { regions } else { &[] });
+    Ok(())
+}
+
+async fn wgen_generate(state: Arc<session::ServerState>, keys: Vec<(i32, i32, i32)>) {
+    if state.chunks.has_worldgen() {
+        let _ = state.chunks.worldgen_chunks(&keys).await;
+    } else if state.config.flat_world {
+        let block_id = crate::session::default_surface_block_id(&state);
+        let _ = state
+            .chunks
+            .flat_chunks(&keys, state.config.ground_y, block_id)
+            .await;
+    }
+}
+
+fn wgen_pos(ctx: &mut Ctx<'_>, args: &[String]) {
+    let Some(position) = ctx.position() else {
+        ctx.reply("This command needs a player position.");
+        return;
+    };
+    let Some(sub) = args.first().map(|value| value.to_ascii_lowercase()) else {
+        ctx.reply("Usage: /wgen pos <ymax|coords|latitude|height|climate>");
+        return;
+    };
+    let chunk_x = position.x as i32 / 32;
+    let chunk_z = position.z as i32 / 32;
+    let region_x = position.x as i32 / 512;
+    let region_z = position.z as i32 / 512;
+    match sub.as_str() {
+        "ymax" => {
+            let ymax = ctx
+                .state
+                .world
+                .official()
+                .as_ref()
+                .and_then(|world| world.map_chunk(chunk_x, chunk_z))
+                .and_then(|chunk| chunk.ymax);
+            ctx.reply(format!(
+                "YMax: {}",
+                ymax.map(|value| value.to_string())
+                    .unwrap_or_else(|| "unknown".to_string())
+            ));
+        }
+        "coords" => ctx.reply(format!(
+            "Chunk X/Z: {chunk_x}/{chunk_z}, Region X/Z: {region_x},{region_z}"
+        )),
+        "latitude" => {
+            let latitude = ctx.state.climate().latitude(position.z);
+            ctx.reply(format!(
+                "Latitude: {:.2}°, {}",
+                latitude * 90.0,
+                if latitude < 0.0 {
+                    "Southern Hemisphere"
+                } else {
+                    "Northern Hemisphere"
+                }
+            ));
+        }
+        "height" => {
+            let rain = ctx
+                .state
+                .world
+                .rain_height_at(position.x as i32, position.z as i32)
+                .unwrap_or(0);
+            ctx.reply(format!("Rain y={rain}"));
+        }
+        "climate" => {
+            let sample = ctx.state.climate().sample(&ctx.state, position);
+            ctx.reply(format!(
+                "Temperature: {:.1}°C, Year avg: {:.1}°C, Avg. Rainfall: {}%, Geologic Activity: {}%, Fertility: {}%",
+                sample.temperature,
+                sample.worldgen_temperature,
+                (sample.worldgen_rainfall * 100.0) as i32,
+                0,
+                0
+            ));
+        }
+        other => ctx.error(format!(
+            "/wgen pos does not support '{other}' in this build."
+        )),
+    }
+}
+
 async fn cmd_chunk(ctx: &mut Ctx<'_>, args: &[String]) {
     if !ctx.require("controlserver") {
         return;
@@ -6480,6 +6799,53 @@ mod tests {
             .replies
             .iter()
             .any(|line| line.contains("Usage: /chunk forceload")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn wgen_toggles_and_deletion_report_vanilla_messages() {
+        let dir = std::env::temp_dir().join(format!("vs-commands-wgen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = Config::parse_from(["vs-server", "--flat-world", "--ground-y", "100"]);
+        let state = Arc::new(session::ServerState::new(
+            config,
+            crate::fixtures::Fixtures::default(),
+            None,
+            Arc::new(crate::world::World::load(&dir, false)),
+            Arc::new(crate::metrics::Metrics::default()),
+            None,
+        ));
+        let deco = execute_console(&state, "wgen decopass").await;
+        assert!(deco
+            .replies
+            .iter()
+            .any(|line| line.contains("Decopass now off")));
+        assert!(!state.chunks.decoration());
+        let auto = execute_console(&state, "wgen autogen false").await;
+        assert!(auto
+            .replies
+            .iter()
+            .any(|line| line.contains("Autogen now off")));
+        assert!(!state.chunks.auto_generate());
+        let trees = execute_console(&state, "wgen gt 1").await;
+        assert!(trees
+            .replies
+            .iter()
+            .any(|line| line.contains("Generate trees now on")));
+
+        // Flat worlds have no writable official save, matching a world that
+        // cannot delete chunk rows.
+        let del = execute_console(&state, "wgen delrange 0 0 1 1").await;
+        assert!(
+            del.replies
+                .iter()
+                .any(|line| line.contains("no writable official save")),
+            "{:?}",
+            del.replies
+        );
+        assert!(wgen_range("51").is_none());
+        assert_eq!(wgen_range("7"), Some(7));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

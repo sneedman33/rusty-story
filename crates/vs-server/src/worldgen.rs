@@ -518,7 +518,7 @@ fn fail_request(request: Request) {
         Request::MapRegion { reply, .. } => {
             let _ = reply.send(None);
         }
-        Request::Prefetch { .. } => {}
+        Request::Prefetch { .. } | Request::Forget { .. } => {}
     }
 }
 
@@ -544,11 +544,32 @@ enum Request {
     /// Generate chunks ahead of the player without a reply. The encoded
     /// fields stay in the worker cache for the next streaming request.
     Prefetch { keys: Vec<ChunkKey> },
+    /// Drop cached columns/regions after `/wgen del` deleted save rows.
+    Forget {
+        columns: Vec<(i32, i32)>,
+        regions: Vec<(i32, i32)>,
+    },
+}
+
+/// Runtime toggles exposed by `/wgen decopass` and `/wgen gt`.
+pub struct GenerationFlags {
+    pub decoration: std::sync::atomic::AtomicBool,
+    pub vegetation: std::sync::atomic::AtomicBool,
+}
+
+impl Default for GenerationFlags {
+    fn default() -> Self {
+        Self {
+            decoration: std::sync::atomic::AtomicBool::new(true),
+            vegetation: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
 }
 
 #[derive(Clone)]
 pub struct WorldGenHandle {
     tx: Sender<Request>,
+    flags: Arc<GenerationFlags>,
 }
 
 impl WorldGenHandle {
@@ -575,6 +596,8 @@ impl WorldGenHandle {
             );
         }
         let (tx, rx) = mpsc::channel();
+        let flags = Arc::new(GenerationFlags::default());
+        let worker_flags = Arc::clone(&flags);
         let idle_world = Arc::clone(&world);
         thread::Builder::new()
             .name("vs-worldgen".to_string())
@@ -644,6 +667,7 @@ impl WorldGenHandle {
                             official.clone(),
                             vanilla_save.clone(),
                             Arc::clone(&world),
+                            Arc::clone(&worker_flags),
                         ) {
                             Ok(initialized) => {
                                 tracing::info!("native worldgen worker initialized lazily");
@@ -664,7 +688,7 @@ impl WorldGenHandle {
                 }
             })
             .context("spawn worldgen worker")?;
-        Ok(Self { tx })
+        Ok(Self { tx, flags })
     }
 
     pub fn chunks(&self, keys: &[ChunkKey]) -> Vec<Option<Arc<[u8]>>> {
@@ -734,6 +758,24 @@ impl WorldGenHandle {
             });
     }
 
+    pub fn set_decoration(&self, enabled: bool) {
+        self.flags
+            .decoration
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn set_vegetation(&self, enabled: bool) {
+        self.flags
+            .vegetation
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Forget worker caches after `/wgen` deleted save rows, so the next
+    /// request regenerates the columns from scratch.
+    pub fn forget(&self, columns: Vec<(i32, i32)>, regions: Vec<(i32, i32)>) {
+        let _ = self.tx.send(Request::Forget { columns, regions });
+    }
+
     pub fn map_region(&self, x: i32, z: i32) -> Option<proto::MapRegion> {
         let (reply, rx) = oneshot::channel();
         if self.tx.send(Request::MapRegion { x, z, reply }).is_err() {
@@ -793,6 +835,7 @@ struct GenWorker {
     snow_max_temp: i32,
     snow_transition: i32,
     meta: SchematicMetaBlocks,
+    flags: Arc<GenerationFlags>,
 
     region_maps: HashMap<(i32, i32), RegionMaps>,
     patch_maps: HashMap<(i32, i32), HashMap<String, PatchMap>>,
@@ -834,6 +877,7 @@ impl GenWorker {
         official: Option<Arc<crate::official::OfficialWorld>>,
         vanilla_save: Option<Arc<crate::vcdb::VanillaSave>>,
         world: Arc<World>,
+        flags: Arc<GenerationFlags>,
     ) -> Result<Self> {
         let assets_root = config.worldgen_assets.clone();
         if !assets_root.is_dir() {
@@ -1196,6 +1240,7 @@ impl GenWorker {
             snow_max_temp,
             snow_transition,
             meta,
+            flags,
             region_maps: HashMap::from([(initial_region, initial_maps)]),
             patch_maps: HashMap::new(),
             landform_forces,
@@ -1257,6 +1302,22 @@ impl GenWorker {
             }
             Request::Prefetch { keys } => {
                 let _ = catch_unwind(AssertUnwindSafe(|| self.generate_chunks(&keys)));
+            }
+            Request::Forget { columns, regions } => {
+                let columns: std::collections::HashSet<(i32, i32)> =
+                    columns.into_iter().collect();
+                self.encoded
+                    .retain(|key, _| !columns.contains(&(key.0, key.2)));
+                self.encoded_order
+                    .retain(|key| !columns.contains(&(key.0, key.2)));
+                self.base_cache.retain(|key, _| !columns.contains(key));
+                self.final_cache.retain(|key, _| !columns.contains(key));
+                for region in regions {
+                    self.saved_regions.remove(&region);
+                    self.authoritative_regions.remove(&region);
+                    self.region_maps.remove(&region);
+                    self.patch_maps.remove(&region);
+                }
             }
         }
     }
@@ -2274,7 +2335,7 @@ impl GenWorker {
         // ponds, but those dependency columns skip decoration. Only the
         // explicitly requested columns place story, vegetation and rivulets.
         let requested_set: HashSet<(i32, i32)> = requested_columns.iter().copied().collect();
-        let decorated_columns: Vec<(i32, i32)> = structure_order
+        let mut decorated_columns: Vec<(i32, i32)> = structure_order
             .iter()
             .copied()
             .filter(|key| requested_set.contains(key) && area_columns.contains(key))
@@ -2286,6 +2347,11 @@ impl GenWorker {
         }
         tracing::debug!("worldgen pass story: {:?}", phase.elapsed());
         phase = std::time::Instant::now();
+        if !self.flags.decoration.load(std::sync::atomic::Ordering::Relaxed)
+            || !self.flags.vegetation.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            decorated_columns.clear();
+        }
         if self.parallel_vegetation && decorated_columns.len() >= 2 {
             self.apply_vegetation_parallel(&decorated_columns);
         } else {

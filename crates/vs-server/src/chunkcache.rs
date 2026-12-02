@@ -7,6 +7,7 @@
 //! rebuilt per batch.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tracing::warn;
@@ -20,7 +21,6 @@ pub type ChunkKey = (i32, i32, i32);
 
 const BATCH_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
-#[derive(Default)]
 pub struct ChunkCache {
     chunks: Mutex<HashMap<ChunkKey, Arc<[u8]>>>,
     map_chunks: Mutex<HashMap<(i32, i32), Arc<[u8]>>>,
@@ -34,6 +34,29 @@ pub struct ChunkCache {
     /// Worldgen tiles that already have a speculative request queued or done.
     /// Tiles are global 9-chunk squares, so the key is the tile index.
     prefetch_tiles: Mutex<HashSet<(i32, i32)>>,
+    /// Vanilla `AutoGenerateChunks`: generate missing columns on demand.
+    auto_generate: AtomicBool,
+    /// Vanilla `DoDecorationPass`: run the vegetation/decoration pass.
+    decoration: AtomicBool,
+    /// Vanilla `GenerateVegetation`: place trees and shrubs.
+    vegetation: AtomicBool,
+}
+
+impl Default for ChunkCache {
+    fn default() -> Self {
+        Self {
+            chunks: Mutex::new(HashMap::new()),
+            map_chunks: Mutex::new(HashMap::new()),
+            map_regions: Mutex::new(HashMap::new()),
+            batches: Mutex::new((HashMap::new(), 0)),
+            worldgen: Mutex::new(None),
+            worldgen_map_chunks: Mutex::new(HashMap::new()),
+            prefetch_tiles: Mutex::new(HashSet::new()),
+            auto_generate: AtomicBool::new(true),
+            decoration: AtomicBool::new(true),
+            vegetation: AtomicBool::new(true),
+        }
+    }
 }
 
 impl ChunkCache {
@@ -43,7 +66,79 @@ impl ChunkCache {
     }
 
     pub fn set_worldgen(&self, handle: Arc<WorldGenHandle>) {
+        handle.set_decoration(self.decoration.load(Ordering::Relaxed));
+        handle.set_vegetation(self.vegetation.load(Ordering::Relaxed));
         *self.worldgen.lock().expect("worldgen handle lock") = Some(handle);
+    }
+
+    pub fn set_auto_generate(&self, enabled: bool) {
+        self.auto_generate.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn auto_generate(&self) -> bool {
+        self.auto_generate.load(Ordering::Relaxed)
+    }
+
+    pub fn set_decoration(&self, enabled: bool) {
+        self.decoration.store(enabled, Ordering::Relaxed);
+        if let Some(handle) = self
+            .worldgen
+            .lock()
+            .expect("worldgen handle lock")
+            .as_ref()
+        {
+            handle.set_decoration(enabled);
+        }
+    }
+
+    pub fn decoration(&self) -> bool {
+        self.decoration.load(Ordering::Relaxed)
+    }
+
+    pub fn set_vegetation(&self, enabled: bool) {
+        self.vegetation.store(enabled, Ordering::Relaxed);
+        if let Some(handle) = self
+            .worldgen
+            .lock()
+            .expect("worldgen handle lock")
+            .as_ref()
+        {
+            handle.set_vegetation(enabled);
+        }
+    }
+
+    pub fn vegetation(&self) -> bool {
+        self.vegetation.load(Ordering::Relaxed)
+    }
+
+    /// Drop encoded chunks, map chunks and worker caches for deleted columns.
+    pub fn forget(&self, columns: &[(i32, i32)], regions: &[(i32, i32)]) {
+        let deleted: HashSet<(i32, i32)> = columns.iter().copied().collect();
+        self.chunks
+            .lock()
+            .expect("chunk cache poisoned")
+            .retain(|(x, _, z), _| !deleted.contains(&(*x, *z)));
+        self.map_chunks
+            .lock()
+            .expect("map chunk cache poisoned")
+            .retain(|key, _| !deleted.contains(key));
+        self.worldgen_map_chunks
+            .lock()
+            .expect("worldgen map chunk cache poisoned")
+            .retain(|key, _| !deleted.contains(key));
+        self.batches.lock().expect("batch cache poisoned").0.clear();
+        self.prefetch_tiles
+            .lock()
+            .expect("prefetch tile lock")
+            .clear();
+        if let Some(handle) = self
+            .worldgen
+            .lock()
+            .expect("worldgen handle lock")
+            .as_ref()
+        {
+            handle.forget(columns.to_vec(), regions.to_vec());
+        }
     }
 
     pub fn has_worldgen(&self) -> bool {
@@ -80,6 +175,9 @@ impl ChunkCache {
     }
 
     pub async fn worldgen_chunks(&self, keys: &[ChunkKey]) -> Vec<Option<Arc<[u8]>>> {
+        if !self.auto_generate() {
+            return vec![None; keys.len()];
+        }
         let Some(handle) = self.worldgen.lock().expect("worldgen handle lock").clone() else {
             return vec![None; keys.len()];
         };

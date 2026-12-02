@@ -2568,6 +2568,108 @@ impl World {
             .sum()
     }
 
+    /// Drop every runtime override for one chunk column after `/wgen` deleted
+    /// its save rows. The column regenerates from scratch on the next visit.
+    pub fn forget_column(&self, chunk_x: i32, chunk_z: i32) {
+        let in_column = |pos: &(i32, i32, i32)| {
+            pos.0.div_euclid(32) == chunk_x && pos.2.div_euclid(32) == chunk_z
+        };
+        self.blocks
+            .write()
+            .expect("blocks lock poisoned")
+            .retain(|key, _| key.0 != chunk_x || key.2 != chunk_z);
+        self.liquids
+            .write()
+            .expect("liquids lock poisoned")
+            .retain(|key, _| key.0 != chunk_x || key.2 != chunk_z);
+        self.microblocks
+            .write()
+            .expect("microblocks lock poisoned")
+            .retain(|pos, _| !in_column(pos));
+        self.microblock_dirty
+            .write()
+            .expect("microblock dirty lock")
+            .retain(|pos| !in_column(pos));
+        self.microblock_checked
+            .write()
+            .expect("microblock checked lock")
+            .retain(|pos| !in_column(pos));
+        self.generated
+            .write()
+            .expect("generated lock poisoned")
+            .remove(&(chunk_x, chunk_z));
+        self.reinforcements
+            .write()
+            .expect("reinforcements lock")
+            .retain(|pos, _| !in_column(pos));
+        self.signs
+            .write()
+            .expect("signs lock")
+            .retain(|pos, _| !in_column(pos));
+        self.support_beams
+            .write()
+            .expect("support beams lock")
+            .retain(|pos, _| !in_column(pos));
+        self.doors
+            .write()
+            .expect("doors lock")
+            .retain(|pos, _| !in_column(pos));
+        self.trapdoors
+            .write()
+            .expect("trapdoors lock")
+            .retain(|pos, _| !in_column(pos));
+        self.covers
+            .write()
+            .expect("covers lock")
+            .retain(|pos, _| !in_column(pos));
+        self.reinforcement_chunks
+            .write()
+            .expect("reinforcement chunks lock")
+            .retain(|pos| !in_column(pos));
+        self.support_beams_edited
+            .write()
+            .expect("support beams edited lock")
+            .retain(|pos| !in_column(pos));
+        self.anvil_part_tops
+            .write()
+            .expect("anvil part tops lock")
+            .retain(|pos| !in_column(pos));
+        self.clay_forms
+            .lock()
+            .expect("clay forms lock")
+            .retain(|pos, _| !in_column(pos));
+        self.light_dirty
+            .lock()
+            .expect("light dirty lock")
+            .retain(|pos| !in_column(pos));
+        self.mechanical_dirty
+            .lock()
+            .expect("mechanical dirty lock")
+            .retain(|pos| !in_column(pos));
+        self.decor_edits
+            .write()
+            .expect("decor lock poisoned")
+            .retain(|key, _| {
+                let mut parts = key.split(',');
+                let Some(x) = parts.next().and_then(|value| value.parse::<i32>().ok()) else {
+                    return true;
+                };
+                let _ = parts.next();
+                let Some(z) = parts.next().and_then(|value| value.parse::<i32>().ok()) else {
+                    return true;
+                };
+                !(x == chunk_x && z == chunk_z)
+            });
+        self.rain_heights
+            .write()
+            .expect("rain heights lock")
+            .retain(|(x, z), _| x.div_euclid(32) != chunk_x || z.div_euclid(32) != chunk_z);
+        self.snow_column_changes
+            .lock()
+            .expect("snow column lock")
+            .retain(|((x, z), _)| x.div_euclid(32) != chunk_x || z.div_euclid(32) != chunk_z);
+    }
+
     /// True when native worldgen has installed at least one chunk column.
     /// A fresh generated world has no block edits yet, but the generated
     /// terrain is still authoritative for collision.

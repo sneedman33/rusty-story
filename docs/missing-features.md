@@ -386,6 +386,11 @@ startup warning; the comment explains the missing subsystem.
 - **Non-overworld dimensions** — only dimension 0 is loaded.
 - **Older chunk formats** — only the 1.22.7 version-2 chunk layer format is
   decoded.
+- **Chunk deletion/regeneration** — `/wgen` deletes `chunk`/`mapchunk`/`mapregion`
+  rows from the writable save, drops the official reader caches, the process
+  chunk cache and the worldgen worker's column/region caches, then regenerates
+  the requested columns through the native worker. Debug-only map bitmaps and
+  structure/village test commands are still missing.
 - **Modded saves/classes/assets** — unknown blocks, items, entities and custom
   block classes are unsupported.
 - **Collision in captured replay worlds** — replay chunks are opaque bytes, so
@@ -1043,7 +1048,6 @@ startup warning; the comment explains the missing subsystem.
   managers; agent entities use `/spawnmob`.
 - **LAN discovery/mod database** — LAN clients discover servers through the existing UDP query answer; `/allowlan` gates non-loopback connections at runtime. There is no mod database (mod support is intentionally unsupported). Command macros are implemented in `crates/vs-server/src/macros.rs` and `servermacros.json`.
 - **Chunk force-loading** — `/chunk forceload <x1> <z1> <x2> <z2>` generates every column in the inclusive rectangle and keeps it in the process chunk cache, matching vanilla `LoadChunkColumnFast(KeepLoaded)`.
-- **`/chunk forceload`, `/wgen`** — stubs only.
 - **`/weather`** — reports the active region pattern, transition blend, wind,
   event and precipitation; supports `setprecip`, `setprecipa`, `cloudypos`,
   `acp`, `lp`, `t`, `c`, `set`, `setir`, `setw`, `setev` and `stoprain`.
@@ -1051,16 +1055,16 @@ startup warning; the comment explains the missing subsystem.
 
 ## Command stubs
 
-These commands are registered so `/help` is honest about the surface, but the
-underlying system does not exist. Each has a `missing feature:` comment near its
-handler in `crates/vs-server/src/commands.rs`.
+All previously registered stubs now have working implementations except the
+two below. `/land`, `/sleep`, `/group`, `/groupinvite`, `/macro`,
+`/chunk forceload` and the operational `/wgen` subcommands are implemented.
 
 - `/moddb` — no mod installation (mod support is intentionally unsupported).
-- `/npc`, `/npcs` — the vanilla commands operate on `EntityAnimalBot` entities. That class is supplied by the survival mod entity assets, which the extracted `ServerAssets` frame does not contain, so the commands remain unsupported; use `/spawnmob` for ordinary mobs.
-- `/land` — implemented (`new/start/end/add/save/cancel/list/info/load/free/grant/revoke/grantgroup/revokegroup/protection/allowuse/allowtraverse/grow/shrink`).
-- `/sleep` — implemented.
-- `/group`, `/groupinvite` — implemented (`create/list/info/invite/acceptinvite/join/leave/kick/op/deop/rename/joinpolicy/disband/confirmdisband/addplayer/removeplayer`).
-- `/wgen` — no world generation commands. Regeneration depends on deleting chunk and map-region rows plus invalidating the official reader and the worldgen worker caches; that destructive path is not implemented.
+- `/npc`, `/npcs` — the vanilla commands operate on `EntityAnimalBot`
+  entities. That class is supplied by the survival mod entity assets, which the
+  extracted `ServerAssets` frame and the generated `entity-ai.json` catalog do
+  not contain, so the commands remain unsupported; use `/spawnmob` for ordinary
+  mobs.
 
 ## Approximations in implemented systems
 
