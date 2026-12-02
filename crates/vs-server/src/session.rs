@@ -27843,6 +27843,32 @@ pub(crate) async fn stream_world_at(
     Ok(())
 }
 
+/// Chunk centre used for streaming: advanced half a chunk in the direction of
+/// travel so generation starts before the player reaches the border.
+pub(crate) fn stream_center(player: &PlayerHandle) -> (i32, i32) {
+    let position = player.position();
+    let (_, _, _, _, _, motion) = player.rotation_and_motion();
+    let lead = flatworld::CHUNK_SIZE as f64 * 0.5;
+    let lead_x = if motion.0 > 0.01 {
+        lead
+    } else if motion.0 < -0.01 {
+        -lead
+    } else {
+        0.0
+    };
+    let lead_z = if motion.2 > 0.01 {
+        lead
+    } else if motion.2 < -0.01 {
+        -lead
+    } else {
+        0.0
+    };
+    (
+        ((position.x + lead_x) / flatworld::CHUNK_SIZE as f64).floor() as i32,
+        ((position.z + lead_z) / flatworld::CHUNK_SIZE as f64).floor() as i32,
+    )
+}
+
 /// Chunk radius streamed to a player: the configured minimum, but at least
 /// what the client can actually render, capped to bound the working set.
 /// Snow accumulation and map-region streaming use the same value so the outer

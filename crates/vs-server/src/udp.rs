@@ -773,26 +773,7 @@ impl UdpServer {
         // UDP movement must advance the streamed chunk area too. Previously
         // only TCP position packets did this, so clients using UDP stayed in
         // their initial chunk quad forever.
-        let (_, _, _, _, _, motion) = player.rotation_and_motion();
-        let lead = crate::flatworld::CHUNK_SIZE as f64 * 0.5;
-        let lead_x = if motion.0 > 0.01 {
-            lead
-        } else if motion.0 < -0.01 {
-            -lead
-        } else {
-            0.0
-        };
-        let lead_z = if motion.2 > 0.01 {
-            lead
-        } else if motion.2 < -0.01 {
-            -lead
-        } else {
-            0.0
-        };
-        let center = (
-            ((position.x + lead_x) / crate::flatworld::CHUNK_SIZE as f64).floor() as i32,
-            ((position.z + lead_z) / crate::flatworld::CHUNK_SIZE as f64).floor() as i32,
-        );
+        let center = crate::session::stream_center(&player);
         if player.stream_target() != Some(center) {
             player.set_stream_target(center);
             if let Some(state) = self.state.read().expect("udp server state lock").clone() {

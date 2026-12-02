@@ -143,9 +143,7 @@ impl SnowAccum {
                 continue;
             }
             let radius = crate::session::stream_radius(state, player.as_ref());
-            let position = player.position();
-            let center_x = (position.x.floor() as i32).div_euclid(32);
-            let center_z = (position.z.floor() as i32).div_euclid(32);
+            let (center_x, center_z) = crate::session::stream_center(player.as_ref());
             for dx in -radius..=radius {
                 for dz in -radius..=radius {
                     let cx = center_x + dx;
