@@ -2682,6 +2682,25 @@ pub(crate) fn decode_proto_double(data: &[u8]) -> Option<f64> {
     Some(f64::from_le_bytes(bytes.try_into().ok()?))
 }
 
+/// Return map-region moddata with the live `weatherState` entry. The client
+/// creates a region's weather simulation from this value; without it a newly
+/// generated region starts from a random pattern and can show different
+/// weather than the neighbouring old regions.
+pub(crate) fn moddata_with_weather_state(
+    moddata: Option<&[u8]>,
+    weather_state: &[u8],
+) -> Vec<u8> {
+    let mut entries = moddata
+        .and_then(decode_moddata_dictionary)
+        .unwrap_or_default();
+    entries.retain(|entry| entry.key.as_deref() != Some("weatherState"));
+    entries.push(ChunkModEntry {
+        key: Some("weatherState".to_string()),
+        value: Some(weather_state.to_vec()),
+    });
+    encode_moddata(&entries)
+}
+
 /// Serialize a dictionary<string, byte[]> the way `SerializerUtil.Serialize`
 /// (protobuf-net) does. Empty output is a valid empty dictionary.
 fn encode_moddata(entries: &[ChunkModEntry]) -> Vec<u8> {
@@ -4618,6 +4637,31 @@ mod tests {
         let decoded = ModDataMessage::decode(bytes.as_slice()).unwrap();
         assert_eq!(decoded.entries, entries);
         assert!(encode_moddata(&[]).is_empty());
+    }
+
+    #[test]
+    fn map_region_moddata_replaces_the_live_weather_state() {
+        let existing = encode_moddata(&[ChunkModEntry {
+            key: Some("keep".to_string()),
+            value: Some(vec![9]),
+        }]);
+        let bytes = moddata_with_weather_state(Some(&existing), &[1, 2, 3]);
+        let entries = decode_moddata_dictionary(&bytes).unwrap();
+        assert!(entries
+            .iter()
+            .any(|entry| entry.key.as_deref() == Some("keep")));
+        let weather = entries
+            .iter()
+            .find(|entry| entry.key.as_deref() == Some("weatherState"))
+            .expect("weather state entry");
+        assert_eq!(weather.value.as_deref(), Some(&[1, 2, 3][..]));
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.key.as_deref() == Some("weatherState"))
+                .count(),
+            1
+        );
     }
 
     #[test]

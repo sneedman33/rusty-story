@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use tracing::warn;
+use vs_proto as proto;
 
 use crate::flatworld;
 use crate::packets;
@@ -93,20 +94,27 @@ impl ChunkCache {
         }
     }
 
-    pub async fn worldgen_map_region_frame(
+    pub async fn worldgen_map_region(
         &self,
         key: (i32, i32),
-        compress: bool,
-    ) -> Option<Arc<[u8]>> {
+    ) -> Option<proto::MapRegion> {
         let handle = self
             .worldgen
             .lock()
             .expect("worldgen handle lock")
             .clone()?;
-        let region = tokio::task::spawn_blocking(move || handle.map_region(key.0, key.1))
+        tokio::task::spawn_blocking(move || handle.map_region(key.0, key.1))
             .await
             .ok()
-            .flatten()?;
+            .flatten()
+    }
+
+    pub async fn worldgen_map_region_frame(
+        &self,
+        key: (i32, i32),
+        compress: bool,
+    ) -> Option<Arc<[u8]>> {
+        let region = self.worldgen_map_region(key).await?;
         let frame: Arc<[u8]> = packets::frame(&packets::map_region(region), compress).into();
         Some(frame)
     }

@@ -1250,6 +1250,23 @@ impl WeatherSystem {
         self.regions.lock().expect("weather regions lock").len()
     }
 
+    /// Encoded `weatherState` for one region, creating the simulation on
+    /// demand. Used as map-region moddata so a client initialising a new
+    /// region reproduces the server's current weather instead of a random
+    /// pattern.
+    pub fn weather_state_for(
+        &self,
+        state: &ServerState,
+        rx: i32,
+        rz: i32,
+    ) -> Option<Vec<u8>> {
+        let total_hours = state.world.total_seconds() as f64 / 3600.0;
+        let mut regions = self.regions.lock().expect("weather regions lock");
+        self.ensure_region(state, &mut regions, rx, rz, total_hours);
+        let region = regions.get(&(rx, rz))?;
+        Some(encode_saved_weather_state(region))
+    }
+
     /// Encode every live region in the vanilla map-region `weatherState`
     /// format. Includes the snow-accumulation snapshot ring.
     pub fn native_states(&self) -> Vec<(i32, i32, Vec<u8>)> {

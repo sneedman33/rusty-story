@@ -6324,7 +6324,11 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 .await?;
 
                 if streamed_world(&state) {
+                    // Captured map regions belong to the fixture world. A
+                    // native worldgen world must send its own regions instead,
+                    // even though the playing fixture also has captures.
                     if state.world.official().is_none()
+                        && !state.chunks.has_worldgen()
                         && !state.fixtures.map_region_frames.is_empty()
                     {
                         debug!(
@@ -27916,6 +27920,24 @@ fn prefetch_direction(player: &PlayerHandle) -> (i32, i32) {
     (dx, dz)
 }
 
+/// Embed the live weather simulation in a map-region packet. The client
+/// creates a region's weather simulation from this moddata; without it a newly
+/// generated region starts from a random pattern and visibly differs from the
+/// neighbouring old regions.
+fn attach_region_weather(
+    state: &ServerState,
+    key: (i32, i32),
+    region: &mut proto::MapRegion,
+) {
+    let Some(weather) = state.weather.weather_state_for(state, key.0, key.1) else {
+        return;
+    };
+    region.moddata = Some(crate::official::moddata_with_weather_state(
+        region.moddata.as_deref(),
+        &weather,
+    ));
+}
+
 async fn send_flat_world_at(
     tx: &Arc<OutboundQueue>,
     state: &ServerState,
@@ -28014,17 +28036,15 @@ async fn send_flat_world_at(
             if sent_map_regions.contains(key) {
                 continue;
             }
-            if let Some(region) = official.map_region(key.0, key.1) {
+            if let Some(mut region) = official.map_region(key.0, key.1) {
+                attach_region_weather(state, *key, &mut region);
                 send(tx, state, &packets::map_region(region)).await?;
                 sent_map_regions.insert(*key);
                 new_map_regions += 1;
             } else if worldgen {
-                if let Some(frame) = state
-                    .chunks
-                    .worldgen_map_region_frame(*key, state.config.compress_packets())
-                    .await
-                {
-                    send_raw_frame(tx, &frame).await?;
+                if let Some(mut region) = state.chunks.worldgen_map_region(*key).await {
+                    attach_region_weather(state, *key, &mut region);
+                    send(tx, state, &packets::map_region(region)).await?;
                     sent_map_regions.insert(*key);
                     new_map_regions += 1;
                 }
@@ -28069,18 +28089,24 @@ async fn send_flat_world_at(
             center.0, center.1
         );
     } else {
-        if state.fixtures.map_region_frames.is_empty() {
+        // Native worldgen always has real regions to send. The captured
+        // frames only substitute for them in captured/flat worlds; using them
+        // here left every newly explored region without a climate map, so the
+        // client rendered it with its default (wrong-season) climate.
+        if worldgen || state.fixtures.map_region_frames.is_empty() {
             let mut new_map_regions = 0;
             for key in &new_region_keys {
                 if sent_map_regions.insert(*key) {
                     new_map_regions += 1;
                     let frame = if worldgen {
-                        match state
-                            .chunks
-                            .worldgen_map_region_frame(*key, state.config.compress_packets())
-                            .await
-                        {
-                            Some(frame) => frame,
+                        match state.chunks.worldgen_map_region(*key).await {
+                            Some(mut region) => {
+                                attach_region_weather(state, *key, &mut region);
+                                Arc::from(packets::frame(
+                                    &packets::map_region(region),
+                                    state.config.compress_packets(),
+                                ))
+                            }
                             None => state
                                 .chunks
                                 .map_region_frame(*key, state.config.compress_packets()),
