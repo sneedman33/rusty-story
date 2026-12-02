@@ -19,7 +19,10 @@ reported once at startup and listed below.
 | --- | --- |
 | `ServerName` | `server_name`; advertised in identification and query answers |
 | `ServerDescription` | `server_description`; query-answer MOTD |
-| `ServerUrl` | Stored and shown in `/serverconfig`; no master-server heartbeat is sent |
+| `ServerUrl` | Stored, shown in `/serverconfig` and sent to the master server |
+| `AdvertiseServer` | `advertise_server`; registers with `MasterserverUrl`, heartbeats every 120 s and unregisters on shutdown |
+| `MasterserverUrl` | `masterserver_url`; base URL for register/heartbeat/unregister |
+| `VhIdentifier` | `vh_identifier`; sent with the registration request |
 | `WelcomeMessage` | Chat template on join; `{playername}` is substituted |
 | `Ip`, `Port` | `bind`, `port` |
 | `MaxClients` | `max_clients` |
@@ -69,7 +72,6 @@ startup warning; the comment explains the missing subsystem.
 
 | Vanilla key | Comment |
 | --- | --- |
-| `AdvertiseServer` | No master-server heartbeat/list registration. The query answer still works for direct queries. |
 | `EntityDebugMode` | No debug entity metadata stream. |
 | `TickTime` | Simulation ticks are fixed by the Rust loops (10–60 Hz depending on subsystem). |
 | `SpawnCapPlayerScaling` | The vanilla default (0.5) is used by the spawner; `mob_cap` remains a hard safety bound. |
@@ -1039,7 +1041,8 @@ startup warning; the comment explains the missing subsystem.
   stage spawns `boat-sailed-<wood>`. The launch animation itself is not
   replayed. Classes with dedicated item/projectile payloads use their existing
   managers; agent entities use `/spawnmob`.
-- **LAN discovery/mod database/macros** — command stubs only. UPnP IGD port mapping is implemented (`/upnp`); NAT-PMP is not.
+- **LAN discovery/mod database** — LAN clients discover servers through the existing UDP query answer; `/allowlan` gates non-loopback connections at runtime. There is no mod database (mod support is intentionally unsupported). Command macros are implemented in `crates/vs-server/src/macros.rs` and `servermacros.json`.
+- **Chunk force-loading** — `/chunk forceload <x1> <z1> <x2> <z2>` generates every column in the inclusive rectangle and keeps it in the process chunk cache, matching vanilla `LoadChunkColumnFast(KeepLoaded)`.
 - **`/chunk forceload`, `/wgen`** — stubs only.
 - **`/weather`** — reports the active region pattern, transition blend, wind,
   event and precipitation; supports `setprecip`, `setprecipa`, `cloudypos`,
@@ -1052,14 +1055,12 @@ These commands are registered so `/help` is honest about the surface, but the
 underlying system does not exist. Each has a `missing feature:` comment near its
 handler in `crates/vs-server/src/commands.rs`.
 
-- `/allowlan` — no LAN discovery. `/upnp` is implemented, not a stub.
-- `/moddb`, `/macro` — no mod installation or command macros.
-- `/npc`, `/npcs` — use `/spawnmob` instead.
+- `/moddb` — no mod installation (mod support is intentionally unsupported).
+- `/npc`, `/npcs` — the vanilla commands operate on `EntityAnimalBot` entities. That class is supplied by the survival mod entity assets, which the extracted `ServerAssets` frame does not contain, so the commands remain unsupported; use `/spawnmob` for ordinary mobs.
 - `/land` — implemented (`new/start/end/add/save/cancel/list/info/load/free/grant/revoke/grantgroup/revokegroup/protection/allowuse/allowtraverse/grow/shrink`).
 - `/sleep` — implemented.
 - `/group`, `/groupinvite` — implemented (`create/list/info/invite/acceptinvite/join/leave/kick/op/deop/rename/joinpolicy/disband/confirmdisband/addplayer/removeplayer`).
-- `/wgen` — no world generation commands.
-- `/chunk forceload` — no chunk force-loading.
+- `/wgen` — no world generation commands. Regeneration depends on deleting chunk and map-region rows plus invalidating the official reader and the worldgen worker caches; that destructive path is not implemented.
 
 ## Approximations in implemented systems
 

@@ -16,10 +16,10 @@ approximations.
 | TCP framing, zstd, protobuf | Implemented | Big-endian framing, compression and negative-int workarounds |
 | Official client login and join | Implemented | Token query, identification, RequestJoin, world load and ClientPlaying |
 | Official `ServerAssets` registry | Partial | Frame ingestion and `vsxtool` implemented; full asset generation from vanilla JSON is not |
-| Chat, server commands and terminal console | Implemented | Broadcast/group chat, stdin-only console and command surface |
+| Chat, server commands and terminal console | Implemented | Broadcast/group chat, stdin-only console, `/macro` server macros and the command surface |
 | UDP movement with TCP fallback | Implemented | Token handshake, position batching and fallback after timeout |
 | Custom channels | Implemented | Waypoints, world map, prospecting, entity/block-entity and station channels |
-| Server browser query | Partial | Query answers work; master-server advertisement is missing |
+| Server browser query | Implemented | Query answers, master-server registration/heartbeat and unregister |
 | Mod loading and mod assets | Not planned (vanilla) | Vanilla mods and modded save classes are intentionally unsupported; native Rust server modding is planned ([FAQ](../FAQ.md)) |
 
 ## World, assets and persistence
@@ -69,8 +69,10 @@ approximations.
 | 5,000 players / 512 visible | Missing | Requires larger hardware and further zone work |
 | Admission control and AFK handling | Implemented | Join queue, login flood protection, temporary IP blocks, idle TCP timeout and vanilla AFK warning/kick timers |
 | UPnP port mapping | Implemented | IGD discovery, TCP/UDP mappings, 600 s lease renewal and `/upnp` |
-| Master-server advertisement | Missing | Use `ServerUrl`/direct queries; no heartbeat |
+| Master-server advertisement | Implemented | Vanilla register/heartbeat (120 s)/unregister against `MasterserverUrl` |
 | Zone actors and cross-zone handoff | Missing | Mobs/entities are not yet split into independent zone simulations |
+| Chunk force-loading | Implemented | `/chunk forceload <x1> <z1> <x2> <z2>` generates and pins columns for the process lifetime |
+| LAN connection toggle | Implemented | `/allowlan` admits or rejects non-loopback peers at runtime |
 
 ## Validation and tooling
 
@@ -80,4 +82,4 @@ approximations.
 | Automated tests | Implemented | Rust workspace tests, worldgen references and native save round trips |
 | Vanilla worldgen comparison | Implemented | Region maps, terrain and selected chunks compared against 1.22.7 fixtures |
 | Official-client visual validation | Partial | Connection and gameplay tested; large-scale and visual parity checks remain |
-| Continuous integration | Missing | No GitHub Actions workflow yet |
+| Continuous integration | Implemented | GitHub Actions builds and tests the workspace |

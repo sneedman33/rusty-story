@@ -57,7 +57,18 @@ const ITEMS_PER_SECOND: f32 = 23.0;
 const PLAYER_DROP_PICKUP_DELAY: f64 = 1.0;
 const ITEM_LIFETIME_SECS: f64 = 600.0;
 const MAX_STACK: i32 = 64;
-const GRAVITY: f64 = 18.0;
+/// `GlobalConstants.GravityPerSecond` (1.22.7).
+const GRAVITY_PER_SECOND: f64 = 0.37;
+/// `GlobalConstants.AirDragAlways`.
+const AIR_DRAG: f64 = 0.983;
+/// `GlobalConstants.WaterDrag`.
+const WATER_DRAG: f64 = 0.92;
+/// `EntityBehaviorPassivePhysics.Init`: `GroundDragValue = 0.3 * factor`.
+const GROUND_DRAG: f64 = 0.3;
+/// Server entity physics tick, matching vanilla's 30 Hz entity tick.
+const PHYSICS_TICK: f64 = 1.0 / 30.0;
+/// `Entity.SelectionBox.Y2 - Entity.SwimmingOffsetY` for the item hitbox.
+const SWIM_LINE_OFFSET: f64 = 0.25 - 0.25 * 0.66;
 
 pub struct SpawnOutcome {
     #[allow(dead_code)]
@@ -129,6 +140,8 @@ pub struct EntityManager {
     ground_y: i32,
     compress: bool,
     pickup_budget: Mutex<HashMap<i32, f32>>,
+    /// Fixed-step accumulator for the vanilla 30 Hz entity physics tick.
+    physics_accum: Mutex<f64>,
 }
 
 impl EntityManager {
@@ -145,6 +158,7 @@ impl EntityManager {
             ground_y: config.ground_y,
             compress: config.compress_packets(),
             pickup_budget: Mutex::new(HashMap::new()),
+            physics_accum: Mutex::new(0.0),
         }
     }
 
@@ -650,6 +664,18 @@ impl EntityManager {
             moved: Vec::new(),
             expired: Vec::new(),
         };
+        // Vanilla entity physics runs on a fixed 30 Hz tick; callers may step
+        // at any cadence, so carry the remainder between calls.
+        let ticks = {
+            let mut accum = self.physics_accum.lock().expect("physics accum lock");
+            *accum += dt.max(0.0);
+            let ticks = (*accum / PHYSICS_TICK).floor() as usize;
+            *accum -= ticks as f64 * PHYSICS_TICK;
+            ticks
+        };
+        if ticks == 0 {
+            return result;
+        }
         let collision = Collision::from_parts(
             &self.world,
             self.assets.as_deref(),
@@ -726,36 +752,7 @@ impl EntityManager {
                 0.0,
                 ITEM_HEIGHT,
             );
-            if let Some(fluid) = fluid.as_ref() {
-                // Port of `EntityBehaviorPassivePhysics.MotionAndCollision`
-                // liquid handling: water drag, flow push and buoyancy.
-                let drag = 0.92f64.powf(dt * 33.0);
-                mx *= drag;
-                my *= drag;
-                mz *= drag;
-                let density = self.stack_density(&item.stack());
-                if let Some((px, py, pz)) = fluid.push {
-                    let strength = 300.0 / density.clamp(750.0, 2500.0) * dt * 60.0;
-                    mx += px * strength;
-                    my += py * strength;
-                    mz += pz * strength;
-                }
-                if age > 0.25 {
-                    let surface = fluid.surface;
-                    let submerged = ((surface - previous.y) / ITEM_HEIGHT).clamp(0.0, 1.0);
-                    let boyancy = (1.0 - density / fluid.density).clamp(-1.0, 1.0);
-                    let strength = (60.0 * boyancy * submerged).clamp(-0.5, 1.5) - 1.0;
-                    my += GRAVITY * dt * strength;
-                }
-            } else if grounded {
-                mx = 0.0;
-                my = 0.0;
-                mz = 0.0;
-            } else if age > 0.25 {
-                my -= GRAVITY * dt;
-                mx *= 0.985;
-                mz *= 0.985;
-            }
+            // Cooling liquid contact (`EntityItem.OnGameTick`).
             if let Some(fluid) = fluid.as_ref() {
                 if let Some(target_temp) = fluid.cooling_temp {
                     let hours = self.world.total_seconds() as f64 / 3600.0;
@@ -768,37 +765,99 @@ impl EntityManager {
                     }
                 }
             }
-            let desired = Position {
-                x: previous.x + mx * dt,
-                y: previous.y + my * dt,
-                z: previous.z + mz * dt,
-                yaw: previous.yaw,
-                pitch: previous.pitch,
-            };
-            let (next, corrected) = collision.resolve_box(
-                previous,
-                desired,
-                ITEM_HALF_WIDTH,
-                0.0,
-                ITEM_HEIGHT,
-            );
-            if corrected {
-                if next.y > desired.y + 1e-4 {
-                    // Landed on the ground this tick. Kill horizontal
-                    // momentum too, otherwise the next tick can fail the
-                    // 2 cm support probe and the item keeps sliding as if it
-                    // were on ice.
-                    mx = 0.0;
-                    my = 0.0;
-                    mz = 0.0;
+            // Vanilla `EntityBehaviorPassivePhysics.MotionAndCollision` on the
+            // fixed 30 Hz entity tick; `dtFactor = 60 * dt`.
+            let density = self.stack_density(&item.stack());
+            let mut pos = previous;
+            for _ in 0..ticks {
+                let tick = PHYSICS_TICK;
+                let dt_factor = 60.0 * tick;
+                let fluid = self.fluid_at(pos.x, pos.y, pos.z);
+                let feet_in_liquid = fluid.is_some();
+                let on_ground = grounded
+                    || collision.supported(
+                        pos.x,
+                        pos.y,
+                        pos.z,
+                        ITEM_HALF_WIDTH,
+                        0.0,
+                        ITEM_HEIGHT,
+                    );
+                if on_ground {
+                    if (mx * mx + mz * mz).sqrt() < 1e-5 {
+                        mx = 0.0;
+                        mz = 0.0;
+                    } else if !feet_in_liquid {
+                        // `friction = 1 - GroundDragValue * belowBlock.DragMultiplier`
+                        let friction = 1.0 - GROUND_DRAG;
+                        mx *= friction;
+                        mz *= friction;
+                    }
                 }
+                if let Some(fluid) = fluid.as_ref() {
+                    let drag = WATER_DRAG.powf(tick * 33.0);
+                    mx *= drag;
+                    my *= drag;
+                    mz *= drag;
+                    if let Some((px, py, pz)) = fluid.push {
+                        let strength = 300.0
+                            / density.clamp(750.0, 2500.0)
+                            * (dt_factor);
+                        mx += px * strength;
+                        my += py * strength;
+                        mz += pz * strength;
+                    }
+                    if age > 0.25 {
+                        let boyancy = (1.0 - density / fluid.density).clamp(-1.0, 1.0);
+                        let submerged =
+                            (fluid.surface - pos.y - SWIM_LINE_OFFSET).clamp(0.0, 1.0);
+                        let boyancy_strength =
+                            (60.0 * boyancy * submerged).clamp(-0.5, 1.5) - 1.0;
+                        let water_drag = (10.0
+                            * ((mx * mx + my * my + mz * mz).sqrt() * (dt_factor)).abs()
+                            - 0.019_999_999_552_965_164)
+                            .clamp(1.0, 1.25);
+                        my += GRAVITY_PER_SECOND / 60.0 * (dt_factor) * boyancy_strength;
+                        mx /= water_drag;
+                        my /= water_drag;
+                        mz /= water_drag;
+                    }
+                } else {
+                    let drag = AIR_DRAG.powf(tick * 33.0);
+                    mx *= drag;
+                    my *= drag;
+                    mz *= drag;
+                    if age > 0.25 {
+                        my -= GRAVITY_PER_SECOND / 60.0 * (dt_factor);
+                    }
+                }
+                let desired = Position {
+                    x: pos.x + mx * (dt_factor),
+                    y: pos.y + my * (dt_factor),
+                    z: pos.z + mz * (dt_factor),
+                    yaw: pos.yaw,
+                    pitch: pos.pitch,
+                };
+                let (next, corrected) = collision.resolve_box(
+                    pos,
+                    desired,
+                    ITEM_HALF_WIDTH,
+                    0.0,
+                    ITEM_HEIGHT,
+                );
                 if (next.x - desired.x).abs() > 1e-4 {
                     mx = 0.0;
+                }
+                if (next.y - desired.y).abs() > 1e-4 {
+                    my = 0.0;
                 }
                 if (next.z - desired.z).abs() > 1e-4 {
                     mz = 0.0;
                 }
+                pos = next;
+                let _ = corrected;
             }
+            let next = pos;
             *item.motion.write().expect("item motion lock") = (mx, my, mz);
             let moved = (next.x - previous.x).abs() > 1e-4
                 || (next.y - previous.y).abs() > 1e-4
@@ -1323,7 +1382,9 @@ mod tests {
             yaw: 0.0,
             pitch: 0.0,
         };
-        manager.spawn_item_unmerged(stack, position, (3.0, 0.0, 0.0));
+        // Vanilla item velocities are blocks per 1/60 s tick; 0.05 is a
+        // typical player-drop toss (3 blocks/s).
+        manager.spawn_item_unmerged(stack, position, (0.05, 0.0, 0.0));
         std::thread::sleep(std::time::Duration::from_millis(300));
         let mut trace = Vec::new();
         let mut last_motion = None;

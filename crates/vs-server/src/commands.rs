@@ -659,8 +659,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "macro",
         aliases: &[],
-        usage: "/macro",
-        description: "Macros (not available)",
+        usage: "/macro <addcmd|setcmd|desc|priv|discard|save|delete|list|show|showwip>",
+        description: "Manage server-side command macros",
         privilege: Some("controlserver"),
     },
     CommandSpec {
@@ -730,6 +730,9 @@ struct Ctx<'a> {
     replies: Vec<String>,
     shutdown: Option<i32>,
     hard: bool,
+    /// Nested macro expansion depth; vanilla has no cap, this prevents a
+    /// self-referential macro from overflowing the stack.
+    macro_depth: usize,
 }
 
 impl<'a> Ctx<'a> {
@@ -794,12 +797,14 @@ pub async fn execute_chat(
         replies: Vec::new(),
         shutdown: None,
         hard: false,
+        macro_depth: 0,
     };
     let outcome = dispatch(&mut ctx, line).await;
     let mut replies = outcome.replies;
     if let Some(code) = outcome.shutdown {
         let state = Arc::clone(state);
         tokio::spawn(async move {
+            state.master_server.unregister().await;
             if !outcome.hard {
                 let save_state = Arc::clone(&state);
                 let _ = tokio::task::spawn_blocking(move || {
@@ -829,6 +834,7 @@ pub async fn execute_console(state: &Arc<session::ServerState>, line: &str) -> C
         replies: Vec::new(),
         shutdown: None,
         hard: false,
+        macro_depth: 0,
     };
     let mut outcome = dispatch(&mut ctx, line).await;
     if outcome.replies.is_empty() && outcome.shutdown.is_none() {
@@ -873,7 +879,7 @@ async fn dispatch(ctx: &mut Ctx<'_>, line: &str) -> CommandOutcome {
         "seed" => cmd_seed(ctx),
         "worldconfig" | "wc" => cmd_worldconfig(ctx, rest),
         "serverconfig" | "sc" => cmd_serverconfig(ctx, rest),
-        "chunk" => cmd_chunk(ctx, rest),
+        "chunk" => cmd_chunk(ctx, rest).await,
         "debug" => cmd_debug(ctx, rest),
         "gamemode" | "gm" => cmd_gamemode(ctx, rest).await,
         "tp" => cmd_tp(ctx, rest).await,
@@ -911,14 +917,12 @@ async fn dispatch(ctx: &mut Ctx<'_>, line: &str) -> CommandOutcome {
         "save" | "autosavenow" => cmd_save(ctx).await,
         "stop" => cmd_stop(ctx, rest, false),
         "hardstop" => cmd_stop(ctx, rest, true),
-        // missing feature: no LAN discovery/state. See docs/missing-features.md.
-        "allowlan" => ctx.reply("This server binds directly and has no LAN-toggle state to change."),
+        "allowlan" => cmd_allowlan(ctx, rest),
         "upnp" => cmd_upnp(ctx, rest),
         "ipblock" => cmd_ipblock(ctx, rest),
         // missing feature: no mod loader/mod database. See docs/missing-features.md.
         "moddb" => ctx.reply("moddb is not implemented: this server does not install mods."),
-        // missing feature: no command macro system.
-        "macro" => ctx.reply("Server macros are not implemented in this build."),
+        "macro" => cmd_macro(ctx, rest).await,
         // missing feature: NPCs are covered by the mob system; no dialogue/schedules.
         "npc" | "npcs" => ctx.reply("Use /spawnmob <entity-code>, /moblist and /clearmobs for mobs."),
         "waypoint" => cmd_waypoint(ctx, rest).await,
@@ -930,7 +934,13 @@ async fn dispatch(ctx: &mut Ctx<'_>, line: &str) -> CommandOutcome {
         // missing feature: no world generator; flat worlds are fixed at startup.
         "wgen" => ctx.reply("World generation commands are not implemented; the flat-world generator is fixed at startup."),
         "wipedata" => ctx.reply("Usage: /player <player> wipedata"),
-        other => ctx.error(format!("Unknown command /{other}. Try /help.")),
+        other => {
+            if let Some(macro_def) = ctx.state.macros.get(other) {
+                run_macro(ctx, &macro_def, rest).await;
+            } else {
+                ctx.error(format!("Unknown command /{other}. Try /help."));
+            }
+        }
     }
     let replies = std::mem::take(&mut ctx.replies);
     CommandOutcome {
@@ -1185,6 +1195,20 @@ fn cmd_help(ctx: &mut Ctx<'_>, args: &[String]) {
                         .join(", ")
                 ));
             }
+        } else if let Some(macro_def) = ctx.state.macros.get(&name) {
+            if !ctx.has(&macro_def.privilege) {
+                ctx.error(format!(
+                    "/{} requires the '{}' privilege.",
+                    macro_def.name, macro_def.privilege
+                ));
+                return;
+            }
+            ctx.reply(format!(
+                "/{} {} - {}",
+                macro_def.name,
+                macro_def.syntax(),
+                macro_def.description()
+            ));
         } else {
             ctx.error(format!("Unknown command /{name}."));
         }
@@ -1198,6 +1222,19 @@ fn cmd_help(ctx: &mut Ctx<'_>, args: &[String]) {
             .unwrap_or(true)
         {
             ctx.reply(format!("/{:<14} {}", spec.name, spec.description));
+        }
+    }
+    let macros = ctx.state.macros.list();
+    if !macros.is_empty() {
+        ctx.reply("Macros:");
+        for macro_def in macros {
+            if ctx.has(&macro_def.privilege) {
+                ctx.reply(format!(
+                    "/{:<14} {}",
+                    macro_def.name,
+                    macro_def.description()
+                ));
+            }
         }
     }
 }
@@ -4128,7 +4165,230 @@ fn cmd_serverconfig(ctx: &mut Ctx<'_>, args: &[String]) {
     }
 }
 
-fn cmd_chunk(ctx: &mut Ctx<'_>, args: &[String]) {
+async fn run_macro(ctx: &mut Ctx<'_>, macro_def: &crate::macros::ServerCommandMacro, args: &[String]) {
+    if !ctx.has(&macro_def.privilege) {
+        ctx.error(format!(
+            "You need the '{}' privilege to run /{}.",
+            macro_def.privilege, macro_def.name
+        ));
+        return;
+    }
+    if ctx.macro_depth >= 16 {
+        ctx.error("Macro recursion limit reached.");
+        return;
+    }
+    let lines = macro_def.expand(args);
+    if lines.is_empty() {
+        ctx.error("No commands defined for this macro.");
+        return;
+    }
+    let total = lines.len();
+    let mut success = 0usize;
+    ctx.macro_depth += 1;
+    for line in lines {
+        let line = line.trim_start();
+        let outcome = Box::pin(dispatch(ctx, line)).await;
+        let failed = outcome
+            .replies
+            .iter()
+            .any(|reply| reply.starts_with("Error: "));
+        if !failed {
+            success += 1;
+        }
+        ctx.replies.extend(outcome.replies);
+        if outcome.shutdown.is_some() {
+            ctx.shutdown = outcome.shutdown;
+        }
+        ctx.hard |= outcome.hard;
+    }
+    ctx.macro_depth -= 1;
+    ctx.reply(format!(
+        "Macro executed. {success}/{total} commands successful."
+    ));
+}
+
+/// `CmdToggleAllowLan` (1.22.7). The dedicated server has a single listening
+/// socket, so the toggle gates whether non-loopback peers are admitted.
+fn cmd_allowlan(ctx: &mut Ctx<'_>, args: &[String]) {
+    if !ctx.require("controlserver") {
+        return;
+    }
+    let current = ctx
+        .state
+        .allow_lan
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let Some(requested) = args.first().and_then(|value| parse_bool(value)) else {
+        ctx.reply(format!(
+            "LAN connections are currently {}",
+            if current { "enabled" } else { "disabled" }
+        ));
+        return;
+    };
+    if requested {
+        if current {
+            ctx.reply("LAN connections was already enabled");
+        } else {
+            ctx.state
+                .allow_lan
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            ctx.reply("LAN connections enabled, players in the local network can now connect");
+        }
+    } else if !current {
+        ctx.reply("LAN connections was already disabled");
+    } else {
+        ctx.state
+            .allow_lan
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        ctx.reply("LAN connections disabled");
+    }
+}
+
+async fn cmd_macro(ctx: &mut Ctx<'_>, args: &[String]) {
+    if !ctx.require("controlserver") {
+        return;
+    }
+    let key = ctx
+        .handle
+        .as_ref()
+        .map(|handle| handle.uid.clone())
+        .unwrap_or_else(|| "_console".to_string());
+    let Some(sub) = args.first().map(|value| value.to_ascii_lowercase()) else {
+        ctx.reply("Usage: /macro <addcmd|setcmd|desc|priv|discard|save|delete|list|show|showwip>");
+        return;
+    };
+    let rest = args[1..].join(" ");
+    match sub.as_str() {
+        "addcmd" | "setcmd" => {
+            if rest.trim().is_empty() {
+                ctx.error("Usage: /macro addcmd <command>");
+                return;
+            }
+            let mut macro_def = ctx.state.macros.wip_or_create(&key);
+            if sub == "setcmd" {
+                macro_def.commands.clear();
+            }
+            macro_def.commands.push_str(&rest);
+            macro_def.commands.push('\n');
+            ctx.state.macros.set_wip(&key, macro_def);
+            ctx.reply("Ok, command added.");
+        }
+        "desc" => {
+            let mut macro_def = ctx.state.macros.wip_or_create(&key);
+            macro_def.description = Some(rest);
+            ctx.state.macros.set_wip(&key, macro_def);
+            ctx.reply("Ok, description set");
+        }
+        "priv" => {
+            if rest.trim().is_empty() {
+                ctx.error("Usage: /macro priv <privilege>");
+                return;
+            }
+            let mut macro_def = ctx.state.macros.wip_or_create(&key);
+            macro_def.privilege = rest.trim().to_string();
+            ctx.state.macros.set_wip(&key, macro_def);
+            ctx.reply("Ok, privilege set");
+        }
+        "discard" => {
+            ctx.state.macros.discard_wip(&key);
+            ctx.reply("wip macro discarded");
+        }
+        "save" => {
+            let name = rest.trim();
+            if name.is_empty() || name.contains(' ') {
+                ctx.error("Usage: /macro save <name>");
+                return;
+            }
+            if COMMANDS.iter().any(|spec| {
+                spec.name.eq_ignore_ascii_case(name)
+                    || spec
+                        .aliases
+                        .iter()
+                        .any(|alias| alias.eq_ignore_ascii_case(name))
+            }) || ctx.state.macros.get(name).is_some()
+            {
+                ctx.error(format!(
+                    "Command /{name} is already taken, please choose another name"
+                ));
+                return;
+            }
+            let Some(mut macro_def) = ctx.state.macros.wip(&key) else {
+                ctx.error("No commands defined for this macro. Add at least 1 command first.");
+                return;
+            };
+            if macro_def.commands.trim().is_empty() {
+                ctx.error("No commands defined for this macro. Add at least 1 command first.");
+                return;
+            }
+            if macro_def.privilege.trim().is_empty() {
+                ctx.error("No privilege defined for this macro. Set privilege with /macro priv.");
+                return;
+            }
+            macro_def.name = name.to_string();
+            macro_def.created_by_player_uid = Some(key.clone());
+            ctx.state.macros.save_macro(macro_def);
+            ctx.state.macros.discard_wip(&key);
+            ctx.reply("Ok, command created. You can use it now.");
+        }
+        "delete" => {
+            let name = rest.trim();
+            if name.is_empty() {
+                ctx.error("Usage: /macro delete <name>");
+                return;
+            }
+            if ctx.state.macros.delete(name) {
+                ctx.reply("Ok, macro deleted");
+            } else {
+                ctx.error("No such macro found");
+            }
+        }
+        "list" => {
+            let macros = ctx.state.macros.list();
+            if macros.is_empty() {
+                ctx.error("No macros defined on this server");
+            } else {
+                for macro_def in macros {
+                    ctx.reply(format!(
+                        "  /{} {} - {}",
+                        macro_def.name,
+                        macro_def.syntax(),
+                        macro_def.description()
+                    ));
+                }
+                ctx.reply("Type /macro show [name] to see more info about a particular macro");
+            }
+        }
+        "show" => {
+            let name = rest.trim();
+            if let Some(macro_def) = ctx.state.macros.get(name) {
+                ctx.reply(format!(
+                    "Name: {}\nDescription: {}\nRequired privilege: {}\nCommands: {}",
+                    macro_def.name,
+                    macro_def.description(),
+                    macro_def.privilege,
+                    macro_def.commands
+                ));
+            } else {
+                ctx.error("No such macro found");
+            }
+        }
+        "showwip" => {
+            if let Some(macro_def) = ctx.state.macros.wip(&key) {
+                ctx.reply(format!(
+                    "Name: {}\nDescription: {}\nRequired privilege: {}\nCommands: {}",
+                    macro_def.name,
+                    macro_def.description(),
+                    macro_def.privilege,
+                    macro_def.commands
+                ));
+            } else {
+                ctx.error("No macro in wip");
+            }
+        }
+        other => ctx.error(format!("Unknown /macro subcommand '{other}'.")),
+    }
+}
+
+async fn cmd_chunk(ctx: &mut Ctx<'_>, args: &[String]) {
     if !ctx.require("controlserver") {
         return;
     }
@@ -4137,10 +4397,7 @@ fn cmd_chunk(ctx: &mut Ctx<'_>, args: &[String]) {
         .map(|value| value.eq_ignore_ascii_case("forceload"))
         == Some(true)
     {
-        // missing feature: no force-load/keep-loaded chunk set.
-        ctx.reply(
-            "Forceloading is not implemented; flat-world chunks are streamed by radius and cached by the ChunkCache.",
-        );
+        force_load_chunks(ctx, &args[1..]).await;
         return;
     }
     let Some(position) = ctx.position() else {
@@ -4160,6 +4417,101 @@ fn cmd_chunk(ctx: &mut Ctx<'_>, args: &[String]) {
         ctx.state.chunks.chunk_count(),
         ctx.state.world.block_count()
     ));
+}
+
+/// `/chunk forceload <position1> <position2>` (vanilla `CmdChunk`).
+///
+/// Both corners are inclusive. Positions accept the vanilla `~` relative
+/// prefix and can be written as `x,z` or as two separate numbers. Every chunk
+/// column in the rectangle is generated and permanently cached: the ChunkCache
+/// never evicts entries, which is the vanilla `KeepLoaded` lifetime (until the
+/// server restarts).
+async fn force_load_chunks(ctx: &mut Ctx<'_>, args: &[String]) {
+    let center_x = f64::from(ctx.state.config.map_size_x) / 2.0;
+    let center_z = f64::from(ctx.state.config.map_size_z) / 2.0;
+    // Vanilla executes console commands around the world centre; players use
+    // their own position as the base for `~` coordinates.
+    let (base_x, base_z) = ctx
+        .position()
+        .map(|position| (position.x, position.z))
+        .unwrap_or((center_x, center_z));
+    let tokens: Vec<String> = args
+        .iter()
+        .flat_map(|value| value.split(','))
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect();
+    if tokens.len() != 4 {
+        ctx.reply("Usage: /chunk forceload <x1> <z1> <x2> <z2>");
+        return;
+    }
+    let parsed = (|| {
+        let x1 = parse_coordinate(&tokens[0], base_x, center_x)?;
+        let z1 = parse_coordinate(&tokens[1], base_z, center_z)?;
+        let x2 = parse_coordinate(&tokens[2], base_x, center_x)?;
+        let z2 = parse_coordinate(&tokens[3], base_z, center_z)?;
+        Ok::<(f64, f64, f64, f64), String>((x1, z1, x2, z2))
+    })();
+    let (x1, z1, x2, z2) = match parsed {
+        Ok(values) => values,
+        Err(err) => {
+            ctx.error(err);
+            return;
+        }
+    };
+    let min_cx = (x1.min(x2).floor() as i32).div_euclid(32);
+    let max_cx = (x1.max(x2).floor() as i32).div_euclid(32);
+    let min_cz = (z1.min(z2).floor() as i32).div_euclid(32);
+    let max_cz = (z1.max(z2).floor() as i32).div_euclid(32);
+    let y_count = ctx
+        .state
+        .world
+        .official()
+        .as_ref()
+        .map(|world| world.chunk_y_count())
+        .unwrap_or_else(|| (ctx.state.config.map_size_y / 32).max(1));
+    let mut columns = Vec::new();
+    let mut keys = Vec::new();
+    for cx in min_cx..=max_cx {
+        for cz in min_cz..=max_cz {
+            columns.push((cx, cz));
+            for cy in 0..y_count {
+                keys.push((cx, cy, cz));
+            }
+        }
+    }
+    let worldgen = ctx.state.chunks.has_worldgen();
+    if worldgen {
+        let generated = ctx.state.chunks.worldgen_chunks(&keys).await;
+        let loaded = generated.iter().filter(|chunk| chunk.is_some()).count();
+        ctx.reply(format!(
+            "Ok, will force load {} chunk columns ({loaded} chunks generated)",
+            columns.len()
+        ));
+    } else if let Some(official) = ctx.state.world.official() {
+        // Vanilla `LoadChunkColumnFast(KeepLoaded)` reads the whole column and
+        // keeps it resident. The official reader has an LRU of decoded chunk
+        // fields, so reading every section warms that cache.
+        let official = Arc::clone(&official);
+        let loaded = official.chunk_fields(&keys).await;
+        let loaded = loaded.iter().filter(|chunk| chunk.is_some()).count();
+        ctx.reply(format!(
+            "Ok, will force load {} chunk columns ({loaded} chunks loaded)",
+            columns.len()
+        ));
+    } else {
+        let block_id = crate::session::default_surface_block_id(ctx.state);
+        let generated = ctx
+            .state
+            .chunks
+            .flat_chunks(&keys, ctx.state.config.ground_y, block_id)
+            .await;
+        let loaded = generated.iter().filter(|chunk| chunk.is_some()).count();
+        ctx.reply(format!(
+            "Ok, will force load {} chunk columns ({loaded} chunks generated)",
+            columns.len()
+        ));
+    }
 }
 
 fn cmd_debug(ctx: &mut Ctx<'_>, args: &[String]) {
@@ -5878,6 +6230,7 @@ async fn cmd_executeas(ctx: &mut Ctx<'_>, args: &[String]) {
         replies: Vec::new(),
         shutdown: None,
         hard: false,
+        macro_depth: 0,
     };
     let result = Box::pin(dispatch(&mut inner, &command_line)).await;
     ctx.replies.extend(result.replies);
@@ -6039,6 +6392,94 @@ mod tests {
             .iter()
             .any(|line| line.contains("Removed generic entity")));
         assert_eq!(state.generic.count(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn macros_are_created_persisted_and_executed() {
+        let dir = std::env::temp_dir().join(format!("vs-commands-macro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("serverconfig.json");
+        let config = Config::parse_from([
+            "vs-server",
+            "--config",
+            config_path.to_str().expect("config path"),
+        ]);
+        let state = Arc::new(session::ServerState::new(
+            config,
+            crate::fixtures::Fixtures::default(),
+            None,
+            Arc::new(crate::world::World::load(&dir, false)),
+            Arc::new(crate::metrics::Metrics::default()),
+            None,
+        ));
+        let add = execute_console(&state, "macro addcmd announce hello {param1}").await;
+        assert!(add.replies.iter().any(|line| line.contains("command added")));
+        execute_console(&state, "macro desc Greets someone").await;
+        execute_console(&state, "macro priv controlserver").await;
+        let save = execute_console(&state, "macro save greet").await;
+        assert!(
+            save.replies
+                .iter()
+                .any(|line| line.contains("command created")),
+            "{:?}",
+            save.replies
+        );
+        assert!(dir.join("servermacros.json").exists());
+
+        let run = execute_console(&state, "greet world").await;
+        assert!(
+            run.replies
+                .iter()
+                .any(|line| line.contains("Macro executed. 1/1")),
+            "{:?}",
+            run.replies
+        );
+
+        // Macro names cannot shadow a built-in command.
+        execute_console(&state, "macro addcmd announce x").await;
+        execute_console(&state, "macro priv controlserver").await;
+        let conflict = execute_console(&state, "macro save give").await;
+        assert!(conflict
+            .replies
+            .iter()
+            .any(|line| line.contains("already taken")));
+
+        let delete = execute_console(&state, "macro delete greet").await;
+        assert!(delete.replies.iter().any(|line| line.contains("macro deleted")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn chunk_forceload_generates_the_requested_columns() {
+        let dir = std::env::temp_dir().join(format!("vs-commands-chunk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = Config::parse_from(["vs-server", "--flat-world", "--ground-y", "100"]);
+        let state = Arc::new(session::ServerState::new(
+            config,
+            crate::fixtures::Fixtures::default(),
+            None,
+            Arc::new(crate::world::World::load(&dir, false)),
+            Arc::new(crate::metrics::Metrics::default()),
+            None,
+        ));
+        let reply = execute_console(&state, "chunk forceload 512000 512000 512031 512031").await;
+        assert!(
+            reply
+                .replies
+                .iter()
+                .any(|line| line.contains("force load 1 chunk columns (8 chunks generated)")),
+            "{:?}",
+            reply.replies
+        );
+        assert!(state.chunks.chunk_count() >= 8);
+        let usage = execute_console(&state, "chunk forceload 1 2").await;
+        assert!(usage
+            .replies
+            .iter()
+            .any(|line| line.contains("Usage: /chunk forceload")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -17,9 +17,11 @@ mod flatworld;
 mod food;
 mod generic_entities;
 mod groups;
+mod heartbeat;
 mod heating;
 mod item_entities;
 mod light;
+mod macros;
 mod mechanical;
 mod metalworking;
 mod metrics;
@@ -2114,11 +2116,13 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
     if state.config.upnp {
         state.upnp.start();
     }
+    crate::heartbeat::start(Arc::clone(&state));
 
     // Save on Ctrl-C / SIGTERM because RUN.sh execs this process directly.
     let ctrl_state = Arc::clone(&state);
     tokio::spawn(async move {
         wait_for_shutdown().await;
+        ctrl_state.master_server.unregister().await;
         ctrl_state.upnp.shutdown().await;
         let save_ctrl_state = Arc::clone(&ctrl_state);
         if let Ok(Err(err)) =
@@ -2151,6 +2155,12 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
             Err(err) if err.raw_os_error() == Some(libc::ECONNABORTED) => continue,
             Err(err) => return Err(err.into()),
         };
+        if !state.allow_lan.load(std::sync::atomic::Ordering::Relaxed) && !peer.ip().is_loopback()
+        {
+            debug!("rejecting LAN connection from {peer:?}: /allowlan is off");
+            drop(socket);
+            continue;
+        }
         if state.login_flood.is_blocked(peer.ip()) {
             debug!("rejecting connection from {peer:?}: temporary IP block");
             drop(socket);

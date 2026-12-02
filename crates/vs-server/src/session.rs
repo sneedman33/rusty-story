@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
@@ -2732,6 +2732,12 @@ pub struct ServerState {
     pub(crate) login_flood: LoginFloodGuard,
     /// Prospecting pick readings, ore map layer and `oremap` channel state.
     pub prospecting: Arc<crate::prospecting::ProspectingWorkspace>,
+    /// Vanilla `/macro` definitions persisted in `servermacros.json`.
+    pub macros: Arc<crate::macros::MacroRegistry>,
+    /// Vanilla `/allowlan` runtime toggle for non-loopback connections.
+    pub allow_lan: AtomicBool,
+    /// Public master-server registration and heartbeat state.
+    pub master_server: Arc<crate::heartbeat::MasterServer>,
     /// Vanilla calendar-time climate (seasons, day/night, weather rainfall).
     pub climate: crate::climate::WorldClimate,
     /// Vanilla hourly snow accumulation snapshots and per-chunk snow depth.
@@ -2921,6 +2927,14 @@ impl ServerState {
             auctions.remap_to_server(official);
         }
         let prospecting = Arc::new(crate::prospecting::ProspectingWorkspace::default());
+        let macros = Arc::new(crate::macros::MacroRegistry::load(&config.config));
+        let allow_lan = AtomicBool::new(!matches!(
+            config.bind.as_str(),
+            "127.0.0.1" | "localhost" | "::1"
+        ));
+        let master_server = Arc::new(crate::heartbeat::MasterServer::new(
+            config.masterserver_url.clone(),
+        ));
         Self {
             config,
             fixtures,
@@ -2952,6 +2966,9 @@ impl ServerState {
             admission,
             login_flood,
             prospecting,
+            macros,
+            allow_lan,
+            master_server,
             climate,
             snow,
             groups,
@@ -7017,7 +7034,7 @@ fn is_loopback(ip: IpAddr) -> bool {
 }
 
 /// The block generated for unexplored flat terrain.
-fn default_surface_block_id(state: &ServerState) -> i32 {
+pub(crate) fn default_surface_block_id(state: &ServerState) -> i32 {
     state
         .assets
         .as_ref()

@@ -36,6 +36,22 @@ pub struct Config {
     #[arg(long, env = "VS_SERVER_URL", default_value = "")]
     pub server_url: String,
 
+    /// Register with the public Vintage Story master server.
+    #[arg(long, env = "VS_ADVERTISE_SERVER", default_value_t = false)]
+    pub advertise_server: bool,
+
+    /// Master server API base URL (vanilla `MasterserverUrl`).
+    #[arg(
+        long,
+        env = "VS_MASTERSERVER_URL",
+        default_value = "http://masterserver.vintagestory.at/api/v1/servers/"
+    )]
+    pub masterserver_url: String,
+
+    /// Vanilla `VhIdentifier` sent with the master-server registration.
+    #[arg(long, env = "VS_VH_IDENTIFIER", default_value = "")]
+    pub vh_identifier: String,
+
     /// Welcome chat template. `{playername}` is replaced with the player name.
     #[arg(long, env = "VS_WELCOME_MESSAGE", default_value = "")]
     pub welcome_message: String,
@@ -608,6 +624,9 @@ pub fn apply_file() -> Result<LoadedConfig> {
         &file.server_description,
     ));
     applied += usize::from(apply_value("VS_SERVER_URL", &file.server_url));
+    applied += usize::from(apply_value("VS_ADVERTISE_SERVER", &file.advertise_server));
+    applied += usize::from(apply_value("VS_MASTERSERVER_URL", &file.masterserver_url));
+    applied += usize::from(apply_value("VS_VH_IDENTIFIER", &file.vh_identifier));
     applied += usize::from(apply_value("VS_WELCOME_MESSAGE", &file.welcome_message));
     applied += usize::from(apply_value(
         "VS_PLAYER_HEALTH_POINTS",
@@ -1236,6 +1255,12 @@ struct FileConfig {
     server_description: Option<String>,
     #[serde(default, alias = "ServerUrl")]
     server_url: Option<String>,
+    #[serde(default, alias = "AdvertiseServer")]
+    advertise_server: Option<bool>,
+    #[serde(default, alias = "MasterserverUrl")]
+    masterserver_url: Option<String>,
+    #[serde(default, alias = "VhIdentifier")]
+    vh_identifier: Option<String>,
     #[serde(default, alias = "WelcomeMessage")]
     welcome_message: Option<String>,
     #[serde(default, alias = "MaxClients")]
