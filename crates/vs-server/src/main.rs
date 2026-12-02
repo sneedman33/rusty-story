@@ -25,6 +25,7 @@ mod macros;
 mod mechanical;
 mod metalworking;
 mod metrics;
+mod monitor;
 mod microblock;
 mod mob_activities;
 mod mobs;
@@ -822,6 +823,10 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         udp.clone(),
     ));
     state.upnp.attach_state(&state);
+    if let Some(message) = crate::monitor::startup_disk_error(&state) {
+        tracing::error!("{message}");
+        std::process::exit(1);
+    }
     state.mobs.set_item_entities(Arc::clone(&state.entities));
     {
         // Vanilla AI climate (`GetClimateAt(..., ForSuppliedDate_TemperatureOnly)`)
@@ -2116,6 +2121,7 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
     if state.config.upnp {
         state.upnp.start();
     }
+    crate::monitor::start(Arc::clone(&state));
     crate::heartbeat::start(Arc::clone(&state));
 
     // Save on Ctrl-C / SIGTERM because RUN.sh execs this process directly.

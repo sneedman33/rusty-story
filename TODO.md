@@ -38,6 +38,9 @@
   the player is in creative mode or an admin granted `allowcharselonce`, and
   joins grant the vanilla one-free/`allowClassChangeAfterMonths` allowance.
   First-join and last-selection timestamps persist in the world state.
+- Resource guards from `ServerSystemMonitor`: startup disk-space check,
+  60 s RSS warning at 90% and soft-stop above `DieAboveMemoryUsageMb`, and
+  soft-stop above `DieAboveErrorCount` using a tracing error-count layer.
 - Added a GitHub Actions workflow that builds and tests the workspace.
 - All workspace tests pass. Remaining known gaps are unchanged: vanilla
   `/npc` needs `EntityAnimalBot` assets that are not in this server's entity

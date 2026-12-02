@@ -52,6 +52,18 @@ pub struct Config {
     #[arg(long, env = "VS_VH_IDENTIFIER", default_value = "")]
     pub vh_identifier: String,
 
+    /// Shut down when free save-disk space drops below this many MiB (-1 off).
+    #[arg(long, env = "VS_DIE_BELOW_DISK_SPACE_MB", default_value_t = 400)]
+    pub die_below_disk_space_mb: i64,
+
+    /// Shut down when resident memory exceeds this many MiB (-1 off).
+    #[arg(long, env = "VS_DIE_ABOVE_MEMORY_USAGE_MB", default_value_t = 50_000)]
+    pub die_above_memory_usage_mb: i64,
+
+    /// Shut down after this many logged errors (-1 off).
+    #[arg(long, env = "VS_DIE_ABOVE_ERROR_COUNT", default_value_t = 100_000)]
+    pub die_above_error_count: i64,
+
     /// Welcome chat template. `{playername}` is replaced with the player name.
     #[arg(long, env = "VS_WELCOME_MESSAGE", default_value = "")]
     pub welcome_message: String,
@@ -627,6 +639,18 @@ pub fn apply_file() -> Result<LoadedConfig> {
     applied += usize::from(apply_value("VS_ADVERTISE_SERVER", &file.advertise_server));
     applied += usize::from(apply_value("VS_MASTERSERVER_URL", &file.masterserver_url));
     applied += usize::from(apply_value("VS_VH_IDENTIFIER", &file.vh_identifier));
+    applied += usize::from(apply_value(
+        "VS_DIE_BELOW_DISK_SPACE_MB",
+        &file.die_below_disk_space_mb,
+    ));
+    applied += usize::from(apply_value(
+        "VS_DIE_ABOVE_MEMORY_USAGE_MB",
+        &file.die_above_memory_usage_mb,
+    ));
+    applied += usize::from(apply_value(
+        "VS_DIE_ABOVE_ERROR_COUNT",
+        &file.die_above_error_count,
+    ));
     applied += usize::from(apply_value("VS_WELCOME_MESSAGE", &file.welcome_message));
     applied += usize::from(apply_value(
         "VS_PLAYER_HEALTH_POINTS",
@@ -1261,6 +1285,12 @@ struct FileConfig {
     masterserver_url: Option<String>,
     #[serde(default, alias = "VhIdentifier")]
     vh_identifier: Option<String>,
+    #[serde(default, alias = "DieBelowDiskSpaceMb")]
+    die_below_disk_space_mb: Option<i64>,
+    #[serde(default, alias = "DieAboveMemoryUsageMb")]
+    die_above_memory_usage_mb: Option<i64>,
+    #[serde(default, alias = "DieAboveErrorCount")]
+    die_above_error_count: Option<i64>,
     #[serde(default, alias = "WelcomeMessage")]
     welcome_message: Option<String>,
     #[serde(default, alias = "MaxClients")]

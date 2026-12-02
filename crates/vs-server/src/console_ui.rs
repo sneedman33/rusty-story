@@ -97,6 +97,7 @@ fn init_tracing() {
         .with(filter)
         .with(terminal_layer)
         .with(file_layer)
+        .with(crate::monitor::ErrorCountLayer)
         .init();
 }
 

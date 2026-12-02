@@ -65,6 +65,9 @@ reported once at startup and listed below.
 | `ClientConnectionTimeout` | `client_connection_timeout_secs`; idle TCP connections are disconnected after this many seconds (`0` disables) |
 | `LoginFloodProtection`, `TemporaryIpBlockList` | `login_flood_protection`, `temporary_ip_block_list`; rapid login-token queries are rejected and repeat offenders can be temporarily blocked |
 | `WarnClientsAfterAfkSeconds`, `KickClientsAfterAfkSeconds` | `warn_clients_after_afk_seconds`, `kick_clients_after_afk_seconds`; one-time AFK warning and kick, counting only `PlayerReady` and movement-key changes as activity |
+| `DieBelowDiskSpaceMb` | `die_below_disk_space_mb`; fatal at startup when free save-disk space is below the threshold (`-1` disables) |
+| `DieAboveMemoryUsageMb` | `die_above_memory_usage_mb`; warns at 90% every 60 s and soft-stops above the limit (`-1` disables) |
+| `DieAboveErrorCount` | `die_above_error_count`; counts `ERROR` log events and soft-stops above the threshold (`-1` disables) |
 | `Upnp`, `UpnpInfiniteLifetime` | `upnp`, `upnp_infinite_lifetime`; UPnP IGD TCP/UDP mapping with a 600 s lease (renewed every 540 s) or an infinite lease. NAT-PMP is not implemented. |
 
 ### Accepted but not implemented
@@ -84,7 +87,6 @@ startup warning; the comment explains the missing subsystem.
 | `AntiAbuse*` | No vanilla block-burst anti-abuse system. This server has its own melee/projectile cooldowns. |
 | `HostedMode`, `HostedModeAllowMods` | No hosted-mode feature gating. |
 | `RepairMode`, `AnalyzeMode`, `RegenerateCorruptChunks`, `CorruptionProtection` | No save repair/corruption analysis mode. |
-| `DieBelowDiskSpaceMb`, `DieAboveMemoryUsageMb`, `DieAboveErrorCount` | No resource-based shutdown guards; use the service manager. |
 | `LogBlockBreakPlace`, `LogFileSplitAfterLine` | No audit log for block edits and no log rotation. |
 | `DefaultSpawn` | Obsolete in vanilla; spawns come from the save or `spawn_*` plus bed spawns. |
 | `ConfigVersion`, `FileEditWarning`, `LastLaunchMods`, `LastLaunchPlaystyle`, `ServerIdentifier`, `VhIdentifier`, `ServerLanguage`, `MasterserverUrl`, `ModDbUrl` | Metadata accepted for compatibility; values are preserved only in the file. |

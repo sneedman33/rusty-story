@@ -70,6 +70,7 @@ approximations.
 | 5,000 players / 512 visible | Missing | Requires larger hardware and further zone work |
 | Admission control and AFK handling | Implemented | Join queue, login flood protection, temporary IP blocks, idle TCP timeout and vanilla AFK warning/kick timers |
 | UPnP port mapping | Implemented | IGD discovery, TCP/UDP mappings, 600 s lease renewal and `/upnp` |
+| Resource shutdown guards | Implemented | Disk-space startup check, 90%/100% memory warning/soft-stop and error-count soft-stop |
 | Master-server advertisement | Implemented | Vanilla register/heartbeat (120 s)/unregister against `MasterserverUrl` |
 | Zone actors and cross-zone handoff | Missing | Mobs/entities are not yet split into independent zone simulations |
 | Chunk force-loading | Implemented | `/chunk forceload <x1> <z1> <x2> <z2>` generates and pins columns for the process lifetime |
