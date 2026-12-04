@@ -521,6 +521,9 @@ fn fail_request(request: Request) {
         Request::Structures { reply } => {
             let _ = reply.send(Vec::new());
         }
+        Request::StructuresAt { reply, .. } => {
+            let _ = reply.send(Vec::new());
+        }
         Request::Prefetch { .. } | Request::Forget { .. } => {}
     }
 }
@@ -548,6 +551,12 @@ enum Request {
     /// `structures.json` and its schematic files.
     Structures {
         reply: oneshot::Sender<Vec<vs_worldgen::structuregen::StructureInfo>>,
+    },
+    /// `/wgen pos structures`: generated structures whose bounding box
+    /// contains this position.
+    StructuresAt {
+        pos: (i32, i32, i32),
+        reply: oneshot::Sender<Vec<String>>,
     },
     /// Generate chunks ahead of the player without a reply. The encoded
     /// fields stay in the worker cache for the next streaming request.
@@ -782,6 +791,14 @@ impl WorldGenHandle {
     /// request regenerates the columns from scratch.
     pub fn forget(&self, columns: Vec<(i32, i32)>, regions: Vec<(i32, i32)>) {
         let _ = self.tx.send(Request::Forget { columns, regions });
+    }
+
+    pub async fn structures_at(&self, pos: (i32, i32, i32)) -> Vec<String> {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(Request::StructuresAt { pos, reply }).is_err() {
+            return Vec::new();
+        }
+        rx.await.unwrap_or_default()
     }
 
     pub async fn structures(&self) -> Vec<vs_worldgen::structuregen::StructureInfo> {
@@ -1328,6 +1345,22 @@ impl GenWorker {
                     .filter_map(|index| self.structures.structure_info(index))
                     .collect();
                 let _ = reply.send(list);
+            }
+            Request::StructuresAt { pos, reply } => {
+                let codes = self
+                    .generated_structures
+                    .iter()
+                    .filter(|structure| {
+                        pos.0 >= structure.x1
+                            && pos.0 < structure.x2
+                            && pos.1 >= structure.y1
+                            && pos.1 < structure.y2
+                            && pos.2 >= structure.z1
+                            && pos.2 < structure.z2
+                    })
+                    .map(|structure| structure.code.clone())
+                    .collect();
+                let _ = reply.send(codes);
             }
             Request::Forget { columns, regions } => {
                 let columns: std::collections::HashSet<(i32, i32)> =

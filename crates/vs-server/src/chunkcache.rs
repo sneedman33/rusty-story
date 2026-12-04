@@ -72,6 +72,18 @@ impl ChunkCache {
     }
 
     /// Metadata for `/wgen structures list`.
+    pub async fn structures_at(&self, pos: (i32, i32, i32)) -> Vec<String> {
+        let handle = self
+            .worldgen
+            .lock()
+            .expect("worldgen handle lock")
+            .clone();
+        match handle {
+            Some(handle) => handle.structures_at(pos).await,
+            None => Vec::new(),
+        }
+    }
+
     pub async fn structures(&self) -> Vec<vs_worldgen::structuregen::StructureInfo> {
         let handle = self
             .worldgen

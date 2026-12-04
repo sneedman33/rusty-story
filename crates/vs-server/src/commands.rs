@@ -4457,7 +4457,7 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
                 if value { "on" } else { "off" }
             ));
         }
-        "pos" => wgen_pos(ctx, rest),
+        "pos" => wgen_pos(ctx, rest).await,
         "structures" => wgen_structures(ctx, rest).await,
         "del" | "delr" | "delrange" | "regen" | "regenk" | "regenc" | "regenrange"
         | "pregen" => wgen_range_command(ctx, &sub, rest).await,
@@ -4711,13 +4711,13 @@ async fn wgen_generate(state: Arc<session::ServerState>, keys: Vec<(i32, i32, i3
     }
 }
 
-fn wgen_pos(ctx: &mut Ctx<'_>, args: &[String]) {
+async fn wgen_pos(ctx: &mut Ctx<'_>, args: &[String]) {
     let Some(position) = ctx.position() else {
         ctx.reply("This command needs a player position.");
         return;
     };
     let Some(sub) = args.first().map(|value| value.to_ascii_lowercase()) else {
-        ctx.reply("Usage: /wgen pos <ymax|coords|latitude|height|climate>");
+        ctx.reply("Usage: /wgen pos <ymax|coords|latitude|height|climate|structures>");
         return;
     };
     let chunk_x = position.x as i32 / 32;
@@ -4761,6 +4761,20 @@ fn wgen_pos(ctx: &mut Ctx<'_>, args: &[String]) {
                 .rain_height_at(position.x as i32, position.z as i32)
                 .unwrap_or(0);
             ctx.reply(format!("Rain y={rain}"));
+        }
+        "structures" => {
+            let codes = ctx
+                .state
+                .chunks
+                .structures_at((position.x as i32, position.y as i32, position.z as i32))
+                .await;
+            if codes.is_empty() {
+                ctx.reply("No structures at this position");
+            } else {
+                for code in codes {
+                    ctx.reply(format!("Structure with code {code} at this position"));
+                }
+            }
         }
         "climate" => {
             let sample = ctx.state.climate().sample(&ctx.state, position);

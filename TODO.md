@@ -55,6 +55,8 @@
   count/duration and ban days are mapped from `serverconfig.json`. Breaks are
   recorded per player, checked every second, and a burst inside the window
   adds a timed ban and disconnects the player (gamemode/controlserver exempt).
+- `/wgen pos structures`: reports every generated structure whose bounding
+  box contains the caller, matching the vanilla message.
 - `/wgen structures list [index]`: metadata comes from the lazily initialized
   worldgen worker (`StructureGen`), matching the vanilla two-line listing and
   per-structure schematic-file listing. Structure spawning and `testvillage`
