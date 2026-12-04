@@ -38,6 +38,11 @@
   the player is in creative mode or an admin granted `allowcharselonce`, and
   joins grant the vanilla one-free/`allowClassChangeAfterMonths` allowance.
   First-join and last-selection timestamps persist in the world state.
+- Block audit logging: `LogBlockBreakPlace` writes vanilla-shaped
+  `d.M.yyyy HH:mm:ss [Build] player placed/removed ... at x/y/z` lines to
+  `Logs/server-build.log` for player breaks (including felled trees) and
+  placements, with `LogFileSplitAfterLine` rotation to
+  `server-build-N.log`. Chisel voxel edits are not written yet.
 - Save repair/analyze mode: an opt-in startup scan validates every
   `chunk`/`mapchunk`/`mapregion` row with the loader's own decoders.
   `RepairMode`/`RegenerateCorruptChunks` delete corrupt rows so worldgen

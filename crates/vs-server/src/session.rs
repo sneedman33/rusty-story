@@ -2738,6 +2738,8 @@ pub struct ServerState {
     pub allow_lan: AtomicBool,
     /// Public master-server registration and heartbeat state.
     pub master_server: Arc<crate::heartbeat::MasterServer>,
+    /// Vanilla `/LogBlockBreakPlace` audit log.
+    pub block_log: Arc<crate::blocklog::BlockLog>,
     /// Vanilla calendar-time climate (seasons, day/night, weather rainfall).
     pub climate: crate::climate::WorldClimate,
     /// Vanilla hourly snow accumulation snapshots and per-chunk snow depth.
@@ -2935,6 +2937,17 @@ impl ServerState {
         let master_server = Arc::new(crate::heartbeat::MasterServer::new(
             config.masterserver_url.clone(),
         ));
+        let logs_dir = config
+            .world_dir
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("Logs");
+        let block_log = Arc::new(crate::blocklog::BlockLog::new(
+            config.log_block_break_place,
+            &logs_dir,
+            config.log_file_split_after_line,
+        ));
         Self {
             config,
             fixtures,
@@ -2969,6 +2982,7 @@ impl ServerState {
             macros,
             allow_lan,
             master_server,
+            block_log,
             climate,
             snow,
             groups,
@@ -4115,6 +4129,15 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                             state.worldsim.on_block_change(&state, change.pos);
                             state.mechanical.refresh_multiblock_part(&state, change.pos);
                         }
+                        if state.block_log.enabled() {
+                            let code = state
+                                .assets
+                                .as_deref()
+                                .and_then(|assets| assets.block(break_id))
+                                .and_then(|block| block.code.clone())
+                                .unwrap_or_default();
+                            state.block_log.removed(&handle.name, &code, pos);
+                        }
                         state.worldsim.on_block_broken(&state, pos, break_id);
                         if broken_crop {
                             state.worldsim.on_crop_removed((pos.0, pos.1 - 1, pos.2));
@@ -4218,10 +4241,28 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                     )
                                 });
                             let placed_held = handle.inventory().active_stack().cloned();
+                            let previous_id = crate::blocks::effective_block_id(&state, pos);
                             for change in
                                 crate::blocks::place_block_rotated(&state, pos, id, rotation)
                             {
                                 state.worldsim.set_block(&state, change.pos, change.id);
+                            }
+                            if state.block_log.enabled() {
+                                let block_code = |block_id: i32| {
+                                    state
+                                        .assets
+                                        .as_deref()
+                                        .and_then(|assets| assets.block(block_id))
+                                        .and_then(|block| block.code.clone())
+                                };
+                                let new_code = block_code(id).unwrap_or_default();
+                                let old_code = block_code(previous_id);
+                                state.block_log.placed(
+                                    &handle.name,
+                                    &new_code,
+                                    old_code.as_deref(),
+                                    pos,
+                                );
                             }
                             if let Some(assets) = state.assets.as_deref() {
                                 if crate::blocks::is_trapdoor_block(assets, id) {
@@ -8509,6 +8550,9 @@ async fn try_fell_tree(
             if !is_clayform {
                 grant_block_drops_scaled(tx, state, player, drop_pos, multiplier).await?;
             }
+        }
+        if state.block_log.enabled() {
+            state.block_log.removed(&player.name, code, entry.pos);
         }
         for change in crate::blocks::break_block(state, entry.pos) {
             state.world.set_block(change.pos, change.id);

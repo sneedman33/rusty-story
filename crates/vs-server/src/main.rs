@@ -2,6 +2,7 @@ mod ai;
 mod auction;
 mod aiming;
 mod binary;
+mod blocklog;
 mod blocks;
 mod chunkcache;
 mod claims;

@@ -80,6 +80,14 @@ pub struct Config {
     #[arg(long, env = "VS_CORRUPTION_PROTECTION", default_value_t = true)]
     pub corruption_protection: bool,
 
+    /// Log block break/place events to `Logs/server-build.log`.
+    #[arg(long, env = "VS_LOG_BLOCK_BREAK_PLACE", default_value_t = false)]
+    pub log_block_break_place: bool,
+
+    /// Rotate the build log after this many lines.
+    #[arg(long, env = "VS_LOG_FILE_SPLIT_AFTER_LINE", default_value_t = 500_000)]
+    pub log_file_split_after_line: u64,
+
     /// Welcome chat template. `{playername}` is replaced with the player name.
     #[arg(long, env = "VS_WELCOME_MESSAGE", default_value = "")]
     pub welcome_message: String,
@@ -676,6 +684,14 @@ pub fn apply_file() -> Result<LoadedConfig> {
     applied += usize::from(apply_value(
         "VS_CORRUPTION_PROTECTION",
         &file.corruption_protection,
+    ));
+    applied += usize::from(apply_value(
+        "VS_LOG_BLOCK_BREAK_PLACE",
+        &file.log_block_break_place,
+    ));
+    applied += usize::from(apply_value(
+        "VS_LOG_FILE_SPLIT_AFTER_LINE",
+        &file.log_file_split_after_line,
     ));
     applied += usize::from(apply_value("VS_WELCOME_MESSAGE", &file.welcome_message));
     applied += usize::from(apply_value(
@@ -1325,6 +1341,10 @@ struct FileConfig {
     regenerate_corrupt_chunks: Option<bool>,
     #[serde(default, alias = "CorruptionProtection")]
     corruption_protection: Option<bool>,
+    #[serde(default, alias = "LogBlockBreakPlace")]
+    log_block_break_place: Option<bool>,
+    #[serde(default, alias = "LogFileSplitAfterLine")]
+    log_file_split_after_line: Option<u64>,
     #[serde(default, alias = "WelcomeMessage")]
     welcome_message: Option<String>,
     #[serde(default, alias = "MaxClients")]

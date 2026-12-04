@@ -65,6 +65,8 @@ reported once at startup and listed below.
 | `ClientConnectionTimeout` | `client_connection_timeout_secs`; idle TCP connections are disconnected after this many seconds (`0` disables) |
 | `LoginFloodProtection`, `TemporaryIpBlockList` | `login_flood_protection`, `temporary_ip_block_list`; rapid login-token queries are rejected and repeat offenders can be temporarily blocked |
 | `WarnClientsAfterAfkSeconds`, `KickClientsAfterAfkSeconds` | `warn_clients_after_afk_seconds`, `kick_clients_after_afk_seconds`; one-time AFK warning and kick, counting only `PlayerReady` and movement-key changes as activity |
+| `LogBlockBreakPlace` | `log_block_break_place`; writes `[Build]` entries to `Logs/server-build.log` for player block breaks and placements |
+| `LogFileSplitAfterLine` | `log_file_split_after_line`; rotates the build log to `server-build-N.log` at the threshold |
 | `RepairMode` | `repair_mode`; scans the writable save at startup and deletes rows that fail chunk/mapchunk/mapregion deserialization |
 | `AnalyzeMode` | `analyze_mode`; logs corrupt rows and continues without deleting them |
 | `RegenerateCorruptChunks` | `regenerate_corrupt_chunks`; deletes corrupt rows so worldgen rebuilds them |
@@ -90,7 +92,6 @@ startup warning; the comment explains the missing subsystem.
 | `ModPaths`, `ModIdWhiteList`, `ModIdBlackList`, `DisableModSafetyCheck`, `DisableAutoRemap` | No vanilla mod loader, mod asset merge, or save remap support. Vanilla mods are intentionally unsupported; native Rust server modding is planned ([FAQ](../FAQ.md)). |
 | `AntiAbuse*` | No vanilla block-burst anti-abuse system. This server has its own melee/projectile cooldowns. |
 | `HostedMode`, `HostedModeAllowMods` | No hosted-mode feature gating. |
-| `LogBlockBreakPlace`, `LogFileSplitAfterLine` | No audit log for block edits and no log rotation. |
 | `DefaultSpawn` | Obsolete in vanilla; spawns come from the save or `spawn_*` plus bed spawns. |
 | `ConfigVersion`, `FileEditWarning`, `LastLaunchMods`, `LastLaunchPlaystyle`, `ServerIdentifier`, `VhIdentifier`, `ServerLanguage`, `MasterserverUrl`, `ModDbUrl` | Metadata accepted for compatibility; values are preserved only in the file. |
 | `WorldConfig.AllowCreativeMode` | Creative mode is always available through roles/game mode. |
