@@ -86,15 +86,15 @@ startup warning; the comment explains the missing subsystem.
 
 | Vanilla key | Comment |
 | --- | --- |
-| `EntityDebugMode` | No debug entity metadata stream. |
-| `TickTime` | Simulation ticks are fixed by the Rust loops (10–60 Hz depending on subsystem). |
+| `EntityDebugMode` | Vanilla only enables `PhysicsManager` collision-debug traces; it has no gameplay effect. |
+| `TickTime` | Vanilla only lengthens the main-thread sleep when no clients are connected; the Rust loops are fixed-rate and already idle cheaply. |
 | `MaxMainThreadBlockTicks`, `BlockTickInterval` | Block ticks are fixed at 10 Hz and capped per simulation pass; the chunk range and sample count are configurable. |
 | `SkipEveryChunkRow`, `SkipEveryChunkRowWidth` | No chunk-row skipping; streaming radius is controlled by `chunk_radius`/`flat_radius`. |
 | `ModPaths`, `ModIdWhiteList`, `ModIdBlackList`, `DisableModSafetyCheck`, `DisableAutoRemap` | No vanilla mod loader, mod asset merge, or save remap support. Vanilla mods are intentionally unsupported; native Rust server modding is planned ([FAQ](../FAQ.md)). |
 | `HostedMode`, `HostedModeAllowMods` | No hosted-mode feature gating. |
 | `DefaultSpawn` | Obsolete in vanilla; spawns come from the save or `spawn_*` plus bed spawns. |
 | `ConfigVersion`, `FileEditWarning`, `LastLaunchMods`, `LastLaunchPlaystyle`, `ServerIdentifier`, `VhIdentifier`, `ServerLanguage`, `MasterserverUrl`, `ModDbUrl` | Metadata accepted for compatibility; values are preserved only in the file. |
-| `WorldConfig.AllowCreativeMode` | Creative mode is always available through roles/game mode. |
+| `WorldConfig.AllowCreativeMode` | Matches vanilla: the server does not gate creative mode; the value is consumed by the client UI. Roles/game mode remain the server-side control. |
 | `WorldConfig.PlayStyle`, `WorldConfig.PlayStyleLangCode`, `WorldConfig.WorldType`, `WorldConfig.WorldName` | The official save or the flat-world startup mode determines the actual world. |
 | Other `WorldConfig.WorldConfiguration` keys | **Cave-ins and temporal rifts are now simulated** (`caveIns`/`allowFallingBlocks`/`VS_CAVE_INS`, `temporalRifts`/`VS_TEMPORAL_RIFTS`); sleeping and other world rules are still not simulated. Land claiming, farming and weather have mapped options. |
 
