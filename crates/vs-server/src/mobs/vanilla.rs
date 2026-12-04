@@ -64,6 +64,17 @@ pub const SUPPORTED_TASKS: &[&str] = &[
     "turretmode",
     "bellalarm",
     "seekblockandlay",
+    "lookatentity",
+    "eidolonmeleeattack",
+    "eidolonslam",
+    "flywander",
+    "flyleave",
+    "flycircle",
+    "flycircleifentity",
+    "flycircletarget",
+    "firefeathersattack",
+    "flyswoopattack",
+    "flydiveattack",
 ];
 
 pub struct VanillaAi {
@@ -161,10 +172,7 @@ impl VanillaShared {
 }
 
 pub fn supported(def: &MobDefinition) -> bool {
-    if matches!(
-        def.class.as_str(),
-        "EntityVillager" | "EntityTrader" | "EntityErel" | "EntityEidolon"
-    ) {
+    if matches!(def.class.as_str(), "EntityVillager" | "EntityTrader") {
         return false;
     }
     def.has_behavior("taskai")
@@ -1277,6 +1285,7 @@ impl MobManager {
                 teleported: false,
                 guarded_entity: None,
                 command_sit: rt.behavior.command_sit,
+                last_attack_ms: 0,
                 left_hand: None,
                 eye_height: crate::ai::task::json_get(&mob.def.props, "eyeHeight")
                     .and_then(|v| v.as_f64())

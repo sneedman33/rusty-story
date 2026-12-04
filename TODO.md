@@ -69,6 +69,12 @@
   grounded creatures within 9 blocks and drops boulders on nearby players.
   The dormant "inactive" start state still needs the boss behaviour; screen
   shake has no packet yet.
+- Erel flight: `EntityErel` now runs the vanilla AI with all seven flight
+  tasks ported (`flywander`, `flyleave`, `flycircle`, `flycircleifentity`,
+  `flycircletarget`, `flyswoopattack`, `flydiveattack`,
+  `firefeathersattack`). Flying agents no longer apply gravity, so
+  `Controls.WalkVector` drives `PModuleInAir` like vanilla. Tower boss mode,
+  `annoyed`/flyleave activation and dimension switching remain.
 - Block audit logging: `LogBlockBreakPlace` writes vanilla-shaped
   `d.M.yyyy HH:mm:ss [Build] player placed/removed ... at x/y/z` lines to
   `Logs/server-build.log` for player breaks (including felled trees) and

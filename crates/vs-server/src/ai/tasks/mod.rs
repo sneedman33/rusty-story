@@ -4,6 +4,7 @@ pub mod basic;
 pub mod butterfly;
 pub mod combat;
 mod eidolon;
+mod erel;
 pub mod fish;
 pub mod follow;
 pub mod misc;
@@ -104,6 +105,16 @@ pub fn create_task(
         "useinventory" => Box::new(misc::UseInventory::new(base, &c)),
         "throwatentity" => Box::new(misc::ThrowAtEntity::new(base, &c)),
         "eidolonslam" => Box::new(eidolon::EidolonSlam::new(base, &c)),
+        "flywander" => Box::new(erel::FlyWander::new(base, &c)),
+        "flyleave" => Box::new(erel::FlyLeave::new(base, &c)),
+        "flycircle" => Box::new(erel::FlyCircle::new(base, &c)),
+        "flycircleifentity" => Box::new(erel::FlyCircleIfEntity::new(base, &c)),
+        "flycircletarget" => Box::new(erel::FlyCircleTarget::new(base, &c)),
+        "firefeathersattack" => Box::new(erel::FireFeathersAttack::new(base, &c)),
+        "flyswoopattack" => Box::new(erel::FlySwoopAttack::new(base, &c)),
+        "flydiveattack" => Box::new(erel::FlyDiveAttack::new(base, &c)),
+        "lookatentity" => Box::new(erel::LookAtEntity::new(base, &c, cx)),
+        "eidolonmeleeattack" => Box::new(combat::MeleeAttack::new(base, &c, GuardKind::None)),
         "stayinrange" => Box::new(misc::StayInRange::new(base, &c, index)),
         "turretmode" => Box::new(misc::TurretMode::new(base, &c)),
         "bellalarm" => Box::new(misc::BellAlarm::new(base, &c, cx)),

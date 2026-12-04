@@ -914,8 +914,11 @@ startup warning; the comment explains the missing subsystem.
   drops) and `AiTaskEidolonMeleeAttack` (6-block cleave with half knockback,
   4.25-block reach, no turning) are ported as AI tasks. The dormant
   "inactive" start state still needs the boss behaviour that wakes the
-  eidolon; erel phases remain generic. Screen shake from the slam has no
-  packet in this port yet.
+  eidolon. The erel now runs `flywander`, `flycircle`, `flycircleifentity`,
+  `flycircletarget`, `flyswoopattack`, `flydiveattack` and
+  `firefeathersattack` (all seven flight tasks); its tower boss mode,
+  `annoyed`/`flyleave` trigger and dimension switching are still missing.
+  Screen shake from the slam has no packet in this port yet.
 - **Mob animation trees** — movement/attack animations come from the active
   AI task (Walk/Canter/Run/attack-withwindup), with metadata speed overrides,
   hurt blending, the death animation and join-time state. Hurt/death sounds

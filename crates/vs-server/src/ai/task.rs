@@ -535,6 +535,8 @@ pub struct Body {
     pub guarded_entity: Option<i64>,
     /// Watched `commandSit`.
     pub command_sit: bool,
+    /// `EntityErel.LastAttackTime`, shared by its attack tasks.
+    pub last_attack_ms: i64,
 }
 
 impl Body {

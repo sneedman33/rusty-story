@@ -10678,6 +10678,23 @@ mod tests {
     }
 
     #[test]
+    fn erel_and_eidolon_tasks_are_supported_by_the_vanilla_ai() {
+        let path = if std::path::Path::new("data/entity-ai.json").exists() {
+            std::path::Path::new("data/entity-ai.json")
+        } else {
+            std::path::Path::new("../../data/entity-ai.json")
+        };
+        let catalog = load_catalog(path).expect("mob catalog");
+        for code in ["erel-corrupted", "erel-pristine", "eidolon-immobilized"] {
+            let def = catalog.get(code).expect("definition");
+            assert!(
+                crate::mobs::vanilla::supported(def),
+                "{code} must run the vanilla AI"
+            );
+        }
+    }
+
+    #[test]
     fn crop_diet_matches_vanilla_food_tags() {
         let (manager, dir) = test_manager("diet");
         let assets =
