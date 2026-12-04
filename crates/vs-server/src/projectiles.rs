@@ -1172,6 +1172,7 @@ fn push_hits(
             knockback_strength: hit.knockback,
             y_dir_knockback_div: hit.y_dir_knockback_div,
             ignore_inv_frames: projectile.ignore_inv_frames,
+            thrown_boulder: projectile.entity_type.starts_with("thrownboulder"),
         };
         match hit.target.client_id {
             Some(victim) => result.hits.push((

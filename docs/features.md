@@ -50,7 +50,7 @@ approximations.
 | Survival systems | Implemented | Hunger, body temperature, wetness, temporal stability, classes and traits |
 | Land claims and permissions | Implemented | `/land`, protection, groups and persistence |
 | Waypoints, map and prospecting | Implemented | Native marker storage, map layers, ore readings and propick node search |
-| Mobs, animals and combat | Partial | Vanilla AI, spawning, gear and combat implemented; scripted boss phases and some uncommon actions remain |
+| Mobs, animals and combat | Partial | Vanilla AI, spawning, gear and combat implemented, including eidolon damage scaling and drop duplication; scripted boss slam/summon phases and some uncommon actions remain |
 | Villagers and trading | Implemented | Local buy/sell GUI, trade lists, stock/price rolls, currency, restock, persistence, dialogue triggers, the auction house and official-save treasure locator maps |
 | Mechanical power and vehicles | Partial | Networks, pulverizers, helve hammers and brakes implemented; broader vehicle behavior is incomplete |
 | Chiseling and microblocks | Partial | Chiseled block entities stream and persist; server-side microblock simulation is limited |

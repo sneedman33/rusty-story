@@ -673,6 +673,8 @@ struct MobRuntime {
     last_hurt: Instant,
     /// `SetActivityRunning("invulnerable", 500)` after a hit above 0.05.
     invulnerable_until: Option<Instant>,
+    /// Vanilla `EntityEidolon.hurtByPlayerUids`, used to duplicate drops.
+    hurt_by_player_uids: HashSet<String>,
     /// Set when the active seek-block-and-lay task reaches its nest.
     laying: Option<(Position, Instant)>,
     breath_damage_accum: f32,
@@ -816,6 +818,9 @@ pub struct EntityHit {
     pub knockback_strength: f32,
     pub y_dir_knockback_div: f32,
     pub ignore_inv_frames: bool,
+    /// Vanilla `EntityEidolon.ReceiveDamage`: `thrownboulder` projectiles are
+    /// ignored entirely.
+    pub thrown_boulder: bool,
 }
 
 /// `EntityProperties.KnockbackResistance`.
@@ -915,6 +920,8 @@ pub struct MobManager {
     spawning: bool,
     cap: usize,
     per_player: usize,
+    /// Vanilla `SpawnCapPlayerScaling`.
+    spawn_cap_player_scaling: f32,
     rng: Mutex<u64>,
     /// Independent vanilla-`Random` stream for trader stock/prices so trade
     /// generation does not perturb the AI/spawn RNG sequence.
@@ -982,6 +989,7 @@ impl MobManager {
             spawning: config.mob_spawning,
             cap: config.mob_cap,
             per_player: config.mobs_per_player.max(1),
+            spawn_cap_player_scaling: config.spawn_cap_player_scaling,
             rng: Mutex::new(0x9e37_79b9_7f4a_7c15),
             trader_rng: Mutex::new(crate::ai::Rng::new(
                 config.seed as u64 ^ 0x7472_6164_6572_5253,
@@ -996,7 +1004,10 @@ impl MobManager {
             player_attack_cooldowns: Mutex::new(HashMap::new()),
             activity_cache: Mutex::new(HashMap::new()),
             pending_alarms: Mutex::new(Vec::new()),
-            vanilla: vanilla::VanillaShared::new(assets_for_vanilla.as_deref()),
+            vanilla: vanilla::VanillaShared::new(
+                assets_for_vanilla.as_deref(),
+                config.spawn_cap_player_scaling,
+            ),
         }
     }
 
@@ -1713,7 +1724,8 @@ impl MobManager {
                     },
                     emotion: restored_emotion,
                     last_attacker: None,
-                    active_task: (behavior.active_task >= 0).then_some((
+                    hurt_by_player_uids: HashSet::new(),
+                active_task: (behavior.active_task >= 0).then_some((
                         behavior.active_task as usize,
                         def.tasks
                             .get(behavior.active_task as usize)
@@ -1867,6 +1879,7 @@ impl MobManager {
                 emotion: None,
                 last_attacker: None,
                 active_task: None,
+                hurt_by_player_uids: HashSet::new(),
                 task_cooldowns: HashMap::new(),
                 death_at: None,
                 harvested: false,
@@ -1999,6 +2012,21 @@ impl MobManager {
             .clone()
         {
             drops.push(Some((&antler).into()));
+        }
+        if mob.def.class == "EntityEidolon" {
+            let hurt_players = mob
+                .runtime
+                .lock()
+                .expect("mob runtime lock")
+                .hurt_by_player_uids
+                .len();
+            if hurt_players > 1 {
+                if let Some(first) = drops.first().cloned() {
+                    for _ in 1..hurt_players {
+                        drops.push(first.clone());
+                    }
+                }
+            }
         }
         let count = drops.iter().flatten().count();
         drops.resize(drops.len().max(4), None);
@@ -2638,6 +2666,7 @@ impl MobManager {
             hit.source_pos,
             hit.knockback_strength,
             hit.y_dir_knockback_div,
+            hit.thrown_boulder,
         );
         true
     }
@@ -2698,12 +2727,32 @@ impl MobManager {
             .broadcast_around(position, f64::from(range.max(1.0)), frame.into(), None);
     }
 
+    /// Vanilla `EntityEidolon.nearbyPlayerCount`: playing survival players
+    /// within 7 blocks on both horizontal axes.
+    fn nearby_survival_players(&self, pos: Position) -> usize {
+        self.world
+            .players()
+            .into_iter()
+            .filter(|player| {
+                player.game_mode() == 0 && {
+                    let other = player.position();
+                    (other.x - pos.x).abs() <= 7.0 && (other.z - pos.z).abs() <= 7.0
+                }
+            })
+            .count()
+    }
+
     fn apply_damage(&self, mob: &Arc<Mob>, damage: f32, attacker: TargetRef) {
         {
             let mut runtime = mob.runtime.lock().expect("mob runtime lock");
             if runtime.alive && runtime.ai.is_some() {
                 match attacker {
                     TargetRef::Player(client) => {
+                        if mob.def.class == "EntityEidolon" {
+                            if let Some(player) = self.world.player(client) {
+                                runtime.hurt_by_player_uids.insert(player.uid.clone());
+                            }
+                        }
                         self.vanilla_note_player_hurt(mob, &mut runtime, client, damage)
                     }
                     TargetRef::Mob(id) => {
@@ -2728,7 +2777,7 @@ impl MobManager {
             Some(TargetRef::Mob(id)) => self.position(id),
             None => None,
         };
-        self.apply_damage_hit(mob, damage, attacker, source_pos, 1.0, 1.0);
+        self.apply_damage_hit(mob, damage, attacker, source_pos, 1.0, 1.0, false);
     }
 
     /// `Entity.ReceiveDamage` for a mob: health, `onHurt`/`onHurtCounter`
@@ -2740,14 +2789,24 @@ impl MobManager {
         damage: f32,
         attacker: Option<TargetRef>,
         source_pos: Option<Position>,
-        knockback_strength: f32,
+        mut knockback_strength: f32,
         y_dir_knockback_div: f32,
+        hit_thrown_boulder: bool,
     ) {
         let mut runtime = mob.runtime.lock().expect("mob runtime lock");
         if !runtime.alive {
             return;
         }
         let mut damage = damage.max(0.0);
+        if mob.def.class == "EntityEidolon" {
+            if hit_thrown_boulder {
+                return;
+            }
+            let nearby = self.nearby_survival_players(mob.position());
+            let divisor = 1.0 + (((nearby.saturating_sub(1)) / 2) as f32).sqrt();
+            damage /= divisor;
+            knockback_strength = 0.0;
+        }
         if runtime.behavior.health_state == 0 {
             if let Some(config) = mob.def.behavior("mortallywoundable") {
                 let when_below = behavior_number(config, "whenBelowHealth").unwrap_or(5.0) as f32;
@@ -7264,7 +7323,9 @@ impl MobManager {
                 .filter(|mob| mob.def.code == chosen.code)
                 .count();
             let cap_mul = (1.0
-                + (players.len().saturating_sub(1)) as f32 * 0.5 * spawn.spawn_cap_player_scaling)
+                + (players.len().saturating_sub(1)) as f32
+                    * self.spawn_cap_player_scaling
+                    * spawn.spawn_cap_player_scaling)
                 .max(1.0);
             let exact_cap = (spawn.max_quantity.max(1) as f32 * cap_mul.max(1.0)) as usize;
             if exact_count >= exact_cap {
@@ -10661,6 +10722,7 @@ mod projectile_hurt_tests {
             knockback_strength: knockback,
             y_dir_knockback_div: y_div,
             ignore_inv_frames: ignore,
+            thrown_boulder: false,
         }
     }
 

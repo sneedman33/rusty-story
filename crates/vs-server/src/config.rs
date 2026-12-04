@@ -80,6 +80,10 @@ pub struct Config {
     #[arg(long, env = "VS_CORRUPTION_PROTECTION", default_value_t = true)]
     pub corruption_protection: bool,
 
+    /// Vanilla `SpawnCapPlayerScaling`: extra spawn cap per additional player.
+    #[arg(long, env = "VS_SPAWN_CAP_PLAYER_SCALING", default_value_t = 0.5)]
+    pub spawn_cap_player_scaling: f32,
+
     /// Log block break/place events to `Logs/server-build.log`.
     #[arg(long, env = "VS_LOG_BLOCK_BREAK_PLACE", default_value_t = false)]
     pub log_block_break_place: bool,
@@ -684,6 +688,10 @@ pub fn apply_file() -> Result<LoadedConfig> {
     applied += usize::from(apply_value(
         "VS_CORRUPTION_PROTECTION",
         &file.corruption_protection,
+    ));
+    applied += usize::from(apply_value(
+        "VS_SPAWN_CAP_PLAYER_SCALING",
+        &file.spawn_cap_player_scaling,
     ));
     applied += usize::from(apply_value(
         "VS_LOG_BLOCK_BREAK_PLACE",
@@ -1341,6 +1349,8 @@ struct FileConfig {
     regenerate_corrupt_chunks: Option<bool>,
     #[serde(default, alias = "CorruptionProtection")]
     corruption_protection: Option<bool>,
+    #[serde(default, alias = "SpawnCapPlayerScaling")]
+    spawn_cap_player_scaling: Option<f32>,
     #[serde(default, alias = "LogBlockBreakPlace")]
     log_block_break_place: Option<bool>,
     #[serde(default, alias = "LogFileSplitAfterLine")]

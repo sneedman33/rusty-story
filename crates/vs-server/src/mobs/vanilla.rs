@@ -92,6 +92,7 @@ pub struct ClimateAt {
 /// State shared by all vanilla-AI mobs.
 pub struct VanillaShared {
     pub table: Arc<BlockTable>,
+    spawn_cap_player_scaling: f32,
     types: Mutex<HashMap<String, (Arc<EntityType>, Arc<PhysicsConfig>)>>,
     /// `World.ElapsedMilliseconds` advanced by the mob frame clock.
     pub elapsed_ms: AtomicI64,
@@ -130,9 +131,10 @@ impl VanillaShared {
         }
     }
 
-    pub fn new(assets: Option<&AssetRegistry>) -> Self {
+    pub fn new(assets: Option<&AssetRegistry>, spawn_cap_player_scaling: f32) -> Self {
         Self {
             table: Arc::new(BlockTable::new(assets)),
+            spawn_cap_player_scaling,
             types: Mutex::new(HashMap::new()),
             elapsed_ms: AtomicI64::new(0),
             astar: Mutex::new(AStar::default()),
@@ -1782,7 +1784,12 @@ impl MobManager {
             let mut types = types;
             types.sort_by(|a, b| a.code.cmp(&b.code));
             *guard = Some((
-                crate::ai::spawner::EntitySpawner::new(types, 5.0, 0.5, 0x5a5a_1234),
+                crate::ai::spawner::EntitySpawner::new(
+                    types,
+                    5.0,
+                    self.spawn_cap_player_scaling,
+                    0x5a5a_1234,
+                ),
                 0.0,
             ));
         }

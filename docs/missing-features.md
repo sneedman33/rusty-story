@@ -65,6 +65,7 @@ reported once at startup and listed below.
 | `ClientConnectionTimeout` | `client_connection_timeout_secs`; idle TCP connections are disconnected after this many seconds (`0` disables) |
 | `LoginFloodProtection`, `TemporaryIpBlockList` | `login_flood_protection`, `temporary_ip_block_list`; rapid login-token queries are rejected and repeat offenders can be temporarily blocked |
 | `WarnClientsAfterAfkSeconds`, `KickClientsAfterAfkSeconds` | `warn_clients_after_afk_seconds`, `kick_clients_after_afk_seconds`; one-time AFK warning and kick, counting only `PlayerReady` and movement-key changes as activity |
+| `SpawnCapPlayerScaling` | `spawn_cap_player_scaling`; scales spawn caps per additional player in both the entity spawner and mob manager |
 | `LogBlockBreakPlace` | `log_block_break_place`; writes `[Build]` entries to `Logs/server-build.log` for player block breaks and placements |
 | `LogFileSplitAfterLine` | `log_file_split_after_line`; rotates the build log to `server-build-N.log` at the threshold |
 | `RepairMode` | `repair_mode`; scans the writable save at startup and deletes rows that fail chunk/mapchunk/mapregion deserialization |
@@ -85,7 +86,6 @@ startup warning; the comment explains the missing subsystem.
 | --- | --- |
 | `EntityDebugMode` | No debug entity metadata stream. |
 | `TickTime` | Simulation ticks are fixed by the Rust loops (10–60 Hz depending on subsystem). |
-| `SpawnCapPlayerScaling` | The vanilla default (0.5) is used by the spawner; `mob_cap` remains a hard safety bound. |
 | `MaxMainThreadBlockTicks`, `BlockTickInterval` | Block ticks are fixed at 10 Hz and capped per simulation pass; the chunk range and sample count are configurable. |
 | `SkipEveryChunkRow`, `SkipEveryChunkRowWidth` | No chunk-row skipping; streaming radius is controlled by `chunk_radius`/`flat_radius`. |
 | `Roles` | Custom vanilla `PlayerRole` definitions are not imported. This server persists its own roles in the `.vcdbs` server state; only `DefaultRoleCode` is mapped. |
@@ -907,8 +907,11 @@ startup warning; the comment explains the missing subsystem.
   still simplified.
 - **Real ranged mob attacks** — `throwatentity`, `turretmode` and feather
   attacks spawn actual projectiles with per-task damage and release timing.
-- **Boss mechanics** — eidolon summons/slams and erel phases use the generic
-  melee/ranged task paths rather than their scripted phases.
+- **Boss mechanics** — eidolon damage scaling by nearby survival players,
+  thrown-boulder immunity, zero knockback and per-hurt-player drop
+  duplication are ported from `EntityEidolon`. The dormant "inactive" start
+  state and the `eidolonslam` summon/boulder phase still use the generic
+  melee/ranged task paths; erel phases are likewise generic.
 - **Mob animation trees** — movement/attack animations come from the active
   AI task (Walk/Canter/Run/attack-withwindup), with metadata speed overrides,
   hurt blending, the death animation and join-time state. Hurt/death sounds

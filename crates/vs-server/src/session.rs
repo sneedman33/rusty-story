@@ -38997,6 +38997,7 @@ mod tests {
             knockback_strength: 1.95,
             y_dir_knockback_div: 1.0,
             ignore_inv_frames: false,
+            thrown_boulder: false,
         };
         assert!(apply_projectile_hit(
             &state,

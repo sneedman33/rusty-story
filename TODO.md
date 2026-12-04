@@ -38,6 +38,12 @@
   the player is in creative mode or an admin granted `allowcharselonce`, and
   joins grant the vanilla one-free/`allowClassChangeAfterMonths` allowance.
   First-join and last-selection timestamps persist in the world state.
+- Spawn-cap scaling: `SpawnCapPlayerScaling` from `serverconfig.json` feeds
+  both the entity spawner and the mob-manager exact-cap check (default 0.5).
+- Eidolon durability: nearby-survival-player damage scaling, thrown-boulder
+  immunity, zero knockback and per-hurt-player drop duplication follow
+  `EntityEidolon`. Its dormant start state and `eidolonslam` summon phase
+  still need the boss task manager.
 - Block audit logging: `LogBlockBreakPlace` writes vanilla-shaped
   `d.M.yyyy HH:mm:ss [Build] player placed/removed ... at x/y/z` lines to
   `Logs/server-build.log` for player breaks (including felled trees) and
