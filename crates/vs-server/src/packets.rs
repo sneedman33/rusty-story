@@ -1011,6 +1011,16 @@ pub fn ping() -> proto::Server {
 
 /// `ServerSystemNotifyPing.BroadcastPlayerPings`: every connected client's
 /// measured ping in milliseconds. The client renders the player-list latency.
+pub fn goto_group(group_id: i32) -> proto::Server {
+    proto::Server {
+        id: Some(proto::server_id::GOTO_GROUP),
+        goto_group: Some(proto::GotoGroup {
+            group_id: Some(group_id),
+        }),
+        ..Default::default()
+    }
+}
+
 pub fn player_ping(client_ids: Vec<i32>, pings: Vec<i32>) -> proto::Server {
     proto::Server {
         id: Some(proto::server_id::PLAYER_PING),
@@ -1477,6 +1487,17 @@ mod tests {
         let ping = decoded.player_ping.expect("player ping");
         assert_eq!(ping.client_ids, vec![1, 2]);
         assert_eq!(ping.pings, vec![30, 40]);
+    }
+
+    #[test]
+    fn goto_group_carries_the_group_id() {
+        let wire = encode(&goto_group(42));
+        let decoded = proto::Server::decode(wire.as_slice()).unwrap();
+        assert_eq!(decoded.id, Some(proto::server_id::GOTO_GROUP));
+        assert_eq!(
+            decoded.goto_group.and_then(|group| group.group_id),
+            Some(42)
+        );
     }
 
     #[test]

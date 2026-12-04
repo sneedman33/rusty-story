@@ -447,6 +447,17 @@ fn group_packet(group: &GroupData, membership: i32) -> proto::PlayerGroup {
     }
 }
 
+/// Vanilla `ServerySystemPlayerGroups.GotoGroup`: switch the client's active
+/// group chat after a create/join/accept.
+pub fn send_goto_group(state: &ServerState, player: &PlayerHandle, group_uid: i32) {
+    let frame: std::sync::Arc<[u8]> = packets::frame(
+        &packets::goto_group(group_uid),
+        state.config.compress_packets(),
+    )
+    .into();
+    player.outbound.push(Outbound::Frame(frame));
+}
+
 /// Send the full group list (`ServerId_PlayerGroups`) to one player.
 pub fn send_groups(state: &ServerState, player: &PlayerHandle) {
     let groups = state.groups.groups_for(&player.uid);

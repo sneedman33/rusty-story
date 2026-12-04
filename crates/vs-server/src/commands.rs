@@ -2892,6 +2892,7 @@ fn cmd_group(ctx: &mut Ctx<'_>, args: &[String]) {
             match ctx.state.groups.create(&name, &player.uid, &player.name) {
                 Ok(group) => {
                     crate::groups::send_groups(ctx.state, &player);
+                    crate::groups::send_goto_group(ctx.state, &player, group.uid);
                     ctx.reply(format!("Created group '{}'.", group.name));
                 }
                 Err(err) => ctx.error(err),
@@ -3004,6 +3005,7 @@ fn cmd_group(ctx: &mut Ctx<'_>, args: &[String]) {
                 return;
             }
             crate::groups::send_groups(ctx.state, &player);
+            crate::groups::send_goto_group(ctx.state, &player, group.uid);
             crate::groups::sync_group(ctx.state, group.uid);
             ctx.reply(format!("Joined group '{}'.", group.name));
         }
@@ -3035,6 +3037,7 @@ fn cmd_group(ctx: &mut Ctx<'_>, args: &[String]) {
                 return;
             }
             crate::groups::send_groups(ctx.state, &player);
+            crate::groups::send_goto_group(ctx.state, &player, group.uid);
             crate::groups::sync_group(ctx.state, group.uid);
             ctx.reply(format!("Joined group '{}'.", group.name));
         }
