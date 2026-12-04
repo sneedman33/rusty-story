@@ -961,6 +961,16 @@ impl VanillaSave {
         Ok(rows.len())
     }
 
+    /// Vanilla `CorruptionProtection`: ask SQLite to verify cell sizes while
+    /// reading, which surfaces page corruption early.
+    pub fn set_corruption_protection(&self, enabled: bool) {
+        let connection = self
+            .connection
+            .lock()
+            .expect("vanilla save connection lock");
+        let _ = connection.pragma_update(None, "cell_size_check", enabled);
+    }
+
     /// Delete chunk and map-chunk rows for the given columns, matching
     /// `WorldManager.DeleteChunkColumn`. Region rows are left alone.
     pub fn delete_columns(&self, columns: &[(i32, i32)], y_count: i32) -> Result<usize> {

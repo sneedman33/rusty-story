@@ -36,6 +36,7 @@ mod packets;
 mod persistence;
 mod positions;
 mod projectiles;
+mod repair;
 mod prospecting;
 mod rifts;
 mod server_store;
@@ -449,6 +450,26 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
     } else {
         prepare_vanilla_save(&config, source_save)?
     };
+    if let Some(path) = official_path.as_deref() {
+        if config.repair_mode || config.analyze_mode || config.regenerate_corrupt_chunks {
+            let report = crate::repair::scan(
+                path,
+                &crate::repair::RepairMode {
+                    repair: config.repair_mode,
+                    analyze: config.analyze_mode || config.repair_mode,
+                    regenerate: config.regenerate_corrupt_chunks,
+                },
+            )?;
+            info!(
+                "save scan: {} chunks, {} corrupt chunks, {} corrupt map chunks, {} corrupt map regions, {} repaired",
+                report.chunks_scanned,
+                report.bad_chunks,
+                report.bad_map_chunks,
+                report.bad_map_regions,
+                report.repaired
+            );
+        }
+    }
     let mut fixtures = Fixtures::load(config.fixture_dir.as_deref())?;
 
     // Prefer the standalone asset frame; fall back to the capture.
@@ -496,6 +517,7 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         None => None,
     };
     if let Some(official) = &official {
+        official.set_corruption_protection(config.corruption_protection);
         config.flat_world = false;
         config.replay_world = false;
         let info = official.info();
@@ -685,7 +707,10 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
                 .as_ref()
                 .and_then(|official| official.player_entity_template()),
         ) {
-            Ok(save) => Some(Arc::new(save)),
+            Ok(save) => {
+                save.set_corruption_protection(config.corruption_protection);
+                Some(Arc::new(save))
+            }
             Err(err) => {
                 warn!("vanilla save writer disabled: {err:#}");
                 None

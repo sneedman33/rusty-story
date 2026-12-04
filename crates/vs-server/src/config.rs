@@ -64,6 +64,22 @@ pub struct Config {
     #[arg(long, env = "VS_DIE_ABOVE_ERROR_COUNT", default_value_t = 100_000)]
     pub die_above_error_count: i64,
 
+    /// Vanilla `RepairMode`: scan the save and delete corrupt rows at startup.
+    #[arg(long, env = "VS_REPAIR_MODE", default_value_t = false)]
+    pub repair_mode: bool,
+
+    /// Vanilla `AnalyzeMode`: log corrupt save rows without deleting them.
+    #[arg(long, env = "VS_ANALYZE_MODE", default_value_t = false)]
+    pub analyze_mode: bool,
+
+    /// Vanilla `RegenerateCorruptChunks`: delete corrupt rows so worldgen rebuilds them.
+    #[arg(long, env = "VS_REGENERATE_CORRUPT_CHUNKS", default_value_t = false)]
+    pub regenerate_corrupt_chunks: bool,
+
+    /// Vanilla `CorruptionProtection`: enable SQLite cell-size checks.
+    #[arg(long, env = "VS_CORRUPTION_PROTECTION", default_value_t = true)]
+    pub corruption_protection: bool,
+
     /// Welcome chat template. `{playername}` is replaced with the player name.
     #[arg(long, env = "VS_WELCOME_MESSAGE", default_value = "")]
     pub welcome_message: String,
@@ -650,6 +666,16 @@ pub fn apply_file() -> Result<LoadedConfig> {
     applied += usize::from(apply_value(
         "VS_DIE_ABOVE_ERROR_COUNT",
         &file.die_above_error_count,
+    ));
+    applied += usize::from(apply_value("VS_REPAIR_MODE", &file.repair_mode));
+    applied += usize::from(apply_value("VS_ANALYZE_MODE", &file.analyze_mode));
+    applied += usize::from(apply_value(
+        "VS_REGENERATE_CORRUPT_CHUNKS",
+        &file.regenerate_corrupt_chunks,
+    ));
+    applied += usize::from(apply_value(
+        "VS_CORRUPTION_PROTECTION",
+        &file.corruption_protection,
     ));
     applied += usize::from(apply_value("VS_WELCOME_MESSAGE", &file.welcome_message));
     applied += usize::from(apply_value(
@@ -1291,6 +1317,14 @@ struct FileConfig {
     die_above_memory_usage_mb: Option<i64>,
     #[serde(default, alias = "DieAboveErrorCount")]
     die_above_error_count: Option<i64>,
+    #[serde(default, alias = "RepairMode")]
+    repair_mode: Option<bool>,
+    #[serde(default, alias = "AnalyzeMode")]
+    analyze_mode: Option<bool>,
+    #[serde(default, alias = "RegenerateCorruptChunks")]
+    regenerate_corrupt_chunks: Option<bool>,
+    #[serde(default, alias = "CorruptionProtection")]
+    corruption_protection: Option<bool>,
     #[serde(default, alias = "WelcomeMessage")]
     welcome_message: Option<String>,
     #[serde(default, alias = "MaxClients")]

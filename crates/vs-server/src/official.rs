@@ -940,6 +940,16 @@ impl OfficialWorld {
         )
     }
 
+    /// Vanilla `CorruptionProtection`: enable SQLite cell-size checks on every
+    /// read connection.
+    pub fn set_corruption_protection(&self, enabled: bool) {
+        for connection in &self.connections {
+            if let Ok(connection) = connection.lock() {
+                let _ = connection.pragma_update(None, "cell_size_check", enabled);
+            }
+        }
+    }
+
     pub fn chunk_y_count(&self) -> i32 {
         ((self.info.map_size_y.max(1) + CHUNK_SIZE - 1) / CHUNK_SIZE).clamp(1, 512)
     }
@@ -3609,6 +3619,31 @@ pub fn from_chunk_index(index: u64) -> (i32, i32, i32, i32) {
         ((index >> 27) & 0x3f_ffff) as i32,
         (((index >> 22) & 31) + ((index >> 44) & 992)) as i32,
     )
+}
+
+/// Validate a saved chunk row exactly like `OfficialWorld::chunk` does, so
+/// repair/analyze mode can detect rows that would fail on load.
+pub(crate) fn validate_saved_chunk(data: &[u8]) -> Result<(), String> {
+    let saved = SaveChunkProto::decode(data).map_err(|err| err.to_string())?;
+    let version = saved.saved_compression_version.unwrap_or(0);
+    if version < 2 {
+        return Err(format!("unsupported chunk data version {version}"));
+    }
+    decode_layer(saved.blocks.as_deref()).map_err(|err| format!("{err:#}"))?;
+    decode_layer(saved.liquids.as_deref()).map_err(|err| format!("{err:#}"))?;
+    Ok(())
+}
+
+pub(crate) fn validate_saved_map_chunk(data: &[u8]) -> Result<(), String> {
+    SavedMapChunkProto::decode(data)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) fn validate_saved_map_region(data: &[u8]) -> Result<(), String> {
+    SavedMapRegionProto::decode(data)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
 }
 
 /// Decode `BlockReinforcement` entries from a chunk's `reinforcements`

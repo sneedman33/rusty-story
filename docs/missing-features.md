@@ -65,6 +65,10 @@ reported once at startup and listed below.
 | `ClientConnectionTimeout` | `client_connection_timeout_secs`; idle TCP connections are disconnected after this many seconds (`0` disables) |
 | `LoginFloodProtection`, `TemporaryIpBlockList` | `login_flood_protection`, `temporary_ip_block_list`; rapid login-token queries are rejected and repeat offenders can be temporarily blocked |
 | `WarnClientsAfterAfkSeconds`, `KickClientsAfterAfkSeconds` | `warn_clients_after_afk_seconds`, `kick_clients_after_afk_seconds`; one-time AFK warning and kick, counting only `PlayerReady` and movement-key changes as activity |
+| `RepairMode` | `repair_mode`; scans the writable save at startup and deletes rows that fail chunk/mapchunk/mapregion deserialization |
+| `AnalyzeMode` | `analyze_mode`; logs corrupt rows and continues without deleting them |
+| `RegenerateCorruptChunks` | `regenerate_corrupt_chunks`; deletes corrupt rows so worldgen rebuilds them |
+| `CorruptionProtection` | `corruption_protection`; enables SQLite `cell_size_check` on the save connections |
 | `DieBelowDiskSpaceMb` | `die_below_disk_space_mb`; fatal at startup when free save-disk space is below the threshold (`-1` disables) |
 | `DieAboveMemoryUsageMb` | `die_above_memory_usage_mb`; warns at 90% every 60 s and soft-stops above the limit (`-1` disables) |
 | `DieAboveErrorCount` | `die_above_error_count`; counts `ERROR` log events and soft-stops above the threshold (`-1` disables) |
@@ -86,7 +90,6 @@ startup warning; the comment explains the missing subsystem.
 | `ModPaths`, `ModIdWhiteList`, `ModIdBlackList`, `DisableModSafetyCheck`, `DisableAutoRemap` | No vanilla mod loader, mod asset merge, or save remap support. Vanilla mods are intentionally unsupported; native Rust server modding is planned ([FAQ](../FAQ.md)). |
 | `AntiAbuse*` | No vanilla block-burst anti-abuse system. This server has its own melee/projectile cooldowns. |
 | `HostedMode`, `HostedModeAllowMods` | No hosted-mode feature gating. |
-| `RepairMode`, `AnalyzeMode`, `RegenerateCorruptChunks`, `CorruptionProtection` | No save repair/corruption analysis mode. |
 | `LogBlockBreakPlace`, `LogFileSplitAfterLine` | No audit log for block edits and no log rotation. |
 | `DefaultSpawn` | Obsolete in vanilla; spawns come from the save or `spawn_*` plus bed spawns. |
 | `ConfigVersion`, `FileEditWarning`, `LastLaunchMods`, `LastLaunchPlaystyle`, `ServerIdentifier`, `VhIdentifier`, `ServerLanguage`, `MasterserverUrl`, `ModDbUrl` | Metadata accepted for compatibility; values are preserved only in the file. |

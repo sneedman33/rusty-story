@@ -38,6 +38,12 @@
   the player is in creative mode or an admin granted `allowcharselonce`, and
   joins grant the vanilla one-free/`allowClassChangeAfterMonths` allowance.
   First-join and last-selection timestamps persist in the world state.
+- Save repair/analyze mode: an opt-in startup scan validates every
+  `chunk`/`mapchunk`/`mapregion` row with the loader's own decoders.
+  `RepairMode`/`RegenerateCorruptChunks` delete corrupt rows so worldgen
+  rebuilds them, `AnalyzeMode` only logs, and a corrupt row without either
+  aborts startup with the vanilla message. `CorruptionProtection` enables
+  SQLite cell-size checks on the save connections.
 - Resource guards from `ServerSystemMonitor`: startup disk-space check,
   60 s RSS warning at 90% and soft-stop above `DieAboveMemoryUsageMb`, and
   soft-stop above `DieAboveErrorCount` using a tracing error-count layer.
