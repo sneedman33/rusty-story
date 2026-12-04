@@ -95,7 +95,7 @@ startup warning; the comment explains the missing subsystem.
 | `ConfigVersion`, `FileEditWarning`, `LastLaunchMods`, `LastLaunchPlaystyle`, `ServerIdentifier`, `ServerLanguage`, `ModDbUrl` | Metadata accepted for compatibility; values are preserved only in the file. |
 | `WorldConfig.AllowCreativeMode` | Matches vanilla: the server does not gate creative mode; the value is consumed by the client UI. Roles/game mode remain the server-side control. |
 | `WorldConfig.PlayStyle`, `WorldConfig.PlayStyleLangCode`, `WorldConfig.WorldType`, `WorldConfig.WorldName` | The official save or the flat-world startup mode determines the actual world. |
-| Other `WorldConfig.WorldConfiguration` keys | **Cave-ins and temporal rifts are now simulated** (`caveIns`/`allowFallingBlocks`/`VS_CAVE_INS`, `temporalRifts`/`VS_TEMPORAL_RIFTS`); bed sleeping and other world rules are still not simulated. Land claiming, farming and weather have mapped options. |
+| Other `WorldConfig.WorldConfiguration` keys | **Cave-ins and temporal rifts are now simulated** (`caveIns`/`allowFallingBlocks`/`VS_CAVE_INS`, `temporalRifts`/`VS_TEMPORAL_RIFTS`); server-side bed sleeping is simulated (sleep flag, all-sleepers 17000x calendar boost, dawn/damage wake) while the bed mount/lying animation and sleep overlay are client-only and not replicated; other world rules are still not simulated. Land claiming, farming and weather have mapped options. |
 
 ## World generation and terrain
 

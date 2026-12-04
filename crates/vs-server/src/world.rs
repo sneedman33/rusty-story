@@ -496,6 +496,8 @@ pub struct PlayerHandle {
     pub max_health: AtomicI32,
     pub deaths: AtomicI32,
     pub alive: AtomicBool,
+    /// Lying in a bed (`EntityBehaviorTiredness.IsSleeping`).
+    sleeping: AtomicBool,
     /// Entity tag bitmask sent in position packets.
     tags: RwLock<[u64; 4]>,
     /// Role name (`admin`, `moderator`, `survival`, `creative`, `spectator`,
@@ -610,6 +612,7 @@ impl PlayerHandle {
             max_health: AtomicI32::new(1500),
             deaths: AtomicI32::new(0),
             alive: AtomicBool::new(true),
+            sleeping: AtomicBool::new(false),
             tags: RwLock::new([0; 4]),
             role: RwLock::new("survival".to_string()),
             extra_privileges: RwLock::new(HashSet::new()),
@@ -856,6 +859,14 @@ impl PlayerHandle {
         let current = self.health_value();
         let next = (current + amount).min(self.max_health_value());
         self.set_health(next);
+    }
+
+    pub fn is_sleeping(&self) -> bool {
+        self.sleeping.load(Ordering::Acquire)
+    }
+
+    pub fn set_sleeping(&self, sleeping: bool) {
+        self.sleeping.store(sleeping, Ordering::Release);
     }
 
     pub fn position(&self) -> Position {
@@ -1490,6 +1501,9 @@ impl PlayerHandle {
 
     /// Apply melee damage. Returns true when the hit landed.
     pub fn receive_damage(&self, amount: f32) -> bool {
+        if amount > 0.0 {
+            self.set_sleeping(false);
+        }
         self.receive_damage_from(amount, None)
     }
 
@@ -5391,6 +5405,11 @@ mod tests {
             128,
             false,
         );
+        assert!(!handle.is_sleeping());
+        handle.set_sleeping(true);
+        assert!(handle.is_sleeping());
+        handle.receive_damage(1.0);
+        assert!(!handle.is_sleeping());
         let mut tree = crate::treeattr::Tree::new();
         tree.push((
             "health".to_string(),

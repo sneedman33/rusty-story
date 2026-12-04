@@ -38,6 +38,11 @@
   the player is in creative mode or an admin granted `allowcharselonce`, and
   joins grant the vanilla one-free/`allowClassChangeAfterMonths` allowance.
   First-join and last-selection timestamps persist in the world state.
+- Bed sleeping: right-clicking a bed head at night sets the sleep flag and
+  respawn point. `ModSleeping`'s all-non-spectator-sleeping check adds a 17000x
+  calendar boost in the clock loop and wakes everyone at dawn; damage clears
+  the flag. The bed mount/lying animation and client sleep overlay remain
+  client-side.
 - Chunk-row skipping: `SkipEveryChunkRow`/`SkipEveryChunkRowWidth` emit empty
   sunlight-only chunks for matching chunk-X rows, matching the vanilla
   `PopulateChunk` branch, and hide the skipped terrain from collision, snow

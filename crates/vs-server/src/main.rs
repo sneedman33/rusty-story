@@ -2058,8 +2058,34 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         loop {
             interval.tick().await;
-            let scale = clock_world.effective_time_scale(time_scale);
-            let has_players = clock_world.players().iter().any(|player| player.is_ready());
+            let players = clock_world.players();
+            let mut sleeping = 0usize;
+            let mut awake = 0usize;
+            for player in &players {
+                if !player.is_ready() || player.game_mode() == 3 {
+                    continue;
+                }
+                if player.is_sleeping() {
+                    sleeping += 1;
+                } else {
+                    awake += 1;
+                }
+            }
+            let all_sleeping = sleeping > 0 && awake == 0;
+            let time_of_day = clock_world.total_seconds().rem_euclid(86_400);
+            if all_sleeping && (6 * 3600..20 * 3600).contains(&time_of_day) {
+                // `ModSleeping.WakeAllPlayers` at dawn.
+                for player in &players {
+                    player.set_sleeping(false);
+                }
+            }
+            let all_sleeping = all_sleeping
+                && !(6 * 3600..20 * 3600).contains(&time_of_day);
+            // `ModSleeping.FastTick`: SetTimeSpeedModifier("sleeping", up to
+            // 17000) while every non-spectator player is in bed.
+            let sleep_boost = if all_sleeping { 17_000 } else { 0 };
+            let scale = clock_world.effective_time_scale(time_scale) + sleep_boost;
+            let has_players = players.iter().any(|player| player.is_ready());
             if scale > 0 && (pass_time_when_empty || has_players) {
                 clock_world.advance(scale);
             }

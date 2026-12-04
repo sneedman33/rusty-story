@@ -20664,6 +20664,10 @@ async fn try_bed_interaction(
         pitch: 0.0,
     };
     state.world.set_player_spawn(&player.uid, spawn);
+    let time_of_day = state.world.total_seconds().rem_euclid(86_400);
+    if time_of_day >= 20 * 3600 || time_of_day < 6 * 3600 {
+        player.set_sleeping(true);
+    }
     send(
         &player.outbound,
         state,
