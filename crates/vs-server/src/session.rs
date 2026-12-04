@@ -1255,11 +1255,12 @@ fn handle_entity_interaction_packet(
                             .generic
                             .shift_elevator_stop(entity_id, if index == 3 { 1 } else { -1 });
                     }
-                } else if !player
-                    .inventory()
-                    .active_stack()
-                    .and_then(|stack| stack_code(state, stack))
-                    .is_some_and(|code| code.starts_with("rope"))
+                } else if !player.ctrl_key()
+                    && !player
+                        .inventory()
+                        .active_stack()
+                        .and_then(|stack| stack_code(state, stack))
+                        .is_some_and(|code| code.starts_with("rope"))
                 {
                     if let Some(seat) = match interaction.selection_box_index.unwrap_or(0) {
                         1 => Some(0),
@@ -1285,6 +1286,7 @@ fn handle_entity_interaction_packet(
                 if state.generic.boat_is_pickupable(entity_id)
                     && player.shift_key()
                     && !state.generic.boat_has_occupants(entity_id)
+                    && state.generic.wearables_empty(entity_id)
                     && try_pickup_boat(state, player, entity_id)
                 {
                     return;
@@ -1294,7 +1296,44 @@ fn handle_entity_interaction_packet(
                 if state.generic.boat_sail_selection(entity_id) == Some(selection) {
                     state.generic.toggle_boat_sail(entity_id, state);
                 }
+                let attach_key = state.generic.boat_attach_key(
+                    entity_id,
+                    player.ctrl_key(),
+                    player.shift_key(),
+                );
+                if attach_key
+                    && state
+                        .generic
+                        .boat_wearable_slot_for_selection(entity_id, selection)
+                        .is_some()
+                {
+                    let held = player
+                        .inventory()
+                        .active_stack()
+                        .cloned()
+                        .filter(|stack| stack.stack_size.unwrap_or(0) > 0);
+                    if let Some(stack) = held {
+                        if state
+                            .generic
+                            .attach_wearable(entity_id, selection, stack, state)
+                            .is_some()
+                        {
+                            consume_active(state, player, 1);
+                            persist_inventory(state, player);
+                            queue_inventory_kind(state, player, "hotbar");
+                        }
+                    } else if let Some(stack) =
+                        state.generic.detach_wearable(entity_id, selection, state)
+                    {
+                        if give_station_stack(state, player, stack) {
+                            persist_inventory(state, player);
+                            queue_inventory_kind(state, player, "hotbar");
+                        }
+                    }
+                    return;
+                }
                 if state.generic.mounted_boat(player.client_id).is_none()
+                    && !player.ctrl_key()
                     && !player
                         .inventory()
                         .active_stack()
@@ -22882,9 +22921,10 @@ fn try_entity_deconstruct(
     let Some(code) = state.generic.code(entity_id) else {
         return false;
     };
-    let Some(drops) = boat_deconstruct_drops(state, &code) else {
+    let Some(mut drops) = boat_deconstruct_drops(state, &code) else {
         return false;
     };
+    drops.extend(state.generic.wearable_stacks(entity_id));
     let Some(position) = state.generic.remove(entity_id) else {
         return false;
     };
@@ -31866,6 +31906,118 @@ mod tests {
         assert!(state.generic.boat_has_occupants(spawned.entity_id));
         assert!(state.generic.dismount_boat(first.client_id, &first, &state));
         assert!(!state.generic.boat_has_occupants(spawned.entity_id));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn boat_storage_slots_attach_and_detach_a_basket() {
+        let (state, dir) = real_asset_state("boat-attach-basket");
+        let player = test_player_handle(&state, 1, 11, "Rigger", "rigger-uid");
+        let assets = state.assets.as_deref().unwrap();
+        let basket = proto::ItemStack {
+            item_class: Some(0),
+            item_id: assets
+                .block_by_code("stationarybasket-north")
+                .and_then(|block| block.block_id),
+            stack_size: Some(1),
+            attributes: None,
+        };
+        let spawned = state
+            .generic
+            .spawn(
+                "boat-sailed-oak",
+                Position {
+                    x: 0.5,
+                    y: 100.0,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+                None,
+            )
+            .expect("boat spawn");
+        // LStore1AP is selection box 6 on the sailed boat.
+        assert!(state
+            .generic
+            .attach_wearable(spawned.entity_id, 6, basket.clone(), &state)
+            .is_some());
+        assert!(!state.generic.wearables_empty(spawned.entity_id));
+        let dropped = state
+            .generic
+            .detach_wearable(spawned.entity_id, 6, &state)
+            .expect("attached basket should detach");
+        assert_eq!(dropped.item_id, basket.item_id);
+        assert!(state.generic.wearables_empty(spawned.entity_id));
+        // A stone does not satisfy the basket storage category.
+        let stone = proto::ItemStack {
+            item_class: Some(1),
+            item_id: assets
+                .item_by_code("stone-granite")
+                .and_then(|item| item.item_id),
+            stack_size: Some(1),
+            attributes: None,
+        };
+        assert!(state
+            .generic
+            .attach_wearable(spawned.entity_id, 6, stone, &state)
+            .is_none());
+        let _ = player;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn attached_boat_seat_offers_an_extra_mountable_seat() {
+        let (state, dir) = real_asset_state("boat-attach-seat");
+        let first = test_player_handle(&state, 1, 11, "Helm", "attach-helm");
+        let second = test_player_handle(&state, 2, 12, "Passenger", "attach-pass");
+        let assets = state.assets.as_deref().unwrap();
+        let seat_item = proto::ItemStack {
+            item_class: Some(1),
+            item_id: assets
+                .item_by_code("boatseat-oak")
+                .and_then(|item| item.item_id),
+            stack_size: Some(1),
+            attributes: None,
+        };
+        let spawned = state
+            .generic
+            .spawn(
+                "boat-sailed-oak",
+                Position {
+                    x: 0.5,
+                    y: 100.0,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+                None,
+            )
+            .expect("boat spawn");
+        assert!(state
+            .generic
+            .attach_wearable(spawned.entity_id, 6, seat_item, &state)
+            .is_some());
+        assert_eq!(
+            state.generic.boat_seat_for_selection(spawned.entity_id, 6),
+            Some(2),
+            "the attached boatseat should register a third seat on LStore1AP"
+        );
+        assert!(state
+            .generic
+            .mount_boat_seat(spawned.entity_id, &second, &state, 2));
+        assert!(
+            state
+                .generic
+                .detach_wearable(spawned.entity_id, 6, &state)
+                .is_none(),
+            "an occupied attached seat cannot be removed"
+        );
+        assert!(state.generic.dismount_boat(second.client_id, &second, &state));
+        assert!(state
+            .generic
+            .detach_wearable(spawned.entity_id, 6, &state)
+            .is_some());
+        let _ = first;
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -70,6 +70,97 @@ struct GenericDefinition {
     unfurl_sails: bool,
     /// `rightClickPickup` (rafts).
     right_click_pickup: bool,
+    /// `selectionboxes.selectionBoxes`, in client selection order.
+    selection_boxes: Vec<String>,
+    /// `rideableaccessories.wearableSlots`.
+    wearable_slots: Vec<WearableSlot>,
+    /// `rideableaccessories.useShiftAttach` (Ctrl by default).
+    use_shift_attach: bool,
+}
+
+#[derive(Clone, Default)]
+struct WearableSlot {
+    code: String,
+    attachment_point: Option<String>,
+    for_category_codes: Vec<String>,
+}
+
+fn behavior_json(entity: &proto::EntityType) -> impl Iterator<Item = serde_json::Value> + '_ {
+    entity.behaviors.iter().filter_map(|behavior| {
+        behavior
+            .attributes
+            .as_deref()
+            .and_then(|attributes| serde_json::from_str(attributes).ok())
+    })
+}
+
+fn behavior_code(value: &serde_json::Value) -> Option<&str> {
+    value.get("code").and_then(serde_json::Value::as_str)
+}
+
+fn parse_wearable_slots(value: &serde_json::Value) -> Vec<WearableSlot> {
+    value
+        .get("wearableSlots")
+        .and_then(serde_json::Value::as_array)
+        .map(|slots| {
+            slots
+                .iter()
+                .map(|slot| WearableSlot {
+                    code: slot
+                        .get("code")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    attachment_point: slot
+                        .get("attachmentPointCode")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string),
+                    for_category_codes: slot
+                        .get("forCategoryCodes")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|codes| {
+                            codes
+                                .iter()
+                                .filter_map(serde_json::Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_attachables(entity: &proto::EntityType) -> (Vec<String>, Vec<WearableSlot>, bool) {
+    let mut selection_boxes = Vec::new();
+    let mut wearable_slots = Vec::new();
+    let mut use_shift_attach = false;
+    for behavior in behavior_json(entity) {
+        match behavior_code(&behavior) {
+            Some("selectionboxes") => {
+                if let Some(boxes) = behavior
+                    .get("selectionBoxes")
+                    .and_then(serde_json::Value::as_array)
+                {
+                    selection_boxes = boxes
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_string)
+                        .collect();
+                }
+            }
+            Some("rideableaccessories") | Some("attachable") => {
+                wearable_slots = parse_wearable_slots(&behavior);
+                use_shift_attach = behavior
+                    .get("useShiftAttach")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+            }
+            _ => {}
+        }
+    }
+    (selection_boxes, wearable_slots, use_shift_attach)
 }
 
 impl GenericDefinition {
@@ -94,6 +185,7 @@ impl GenericDefinition {
                 .and_then(serde_json::Value::as_f64)
                 .unwrap_or(default)
         };
+        let (selection_boxes, wearable_slots, use_shift_attach) = parse_attachables(entity);
         Some(Self {
             code: entity.code.clone()?,
             class,
@@ -104,6 +196,9 @@ impl GenericDefinition {
             requires_paddling_tool: attr_bool("requiresPaddlingTool"),
             unfurl_sails: attr_bool("unfurlSails"),
             right_click_pickup: attr_bool("rightClickPickup"),
+            selection_boxes,
+            wearable_slots,
+            use_shift_attach,
         })
     }
 
@@ -123,6 +218,9 @@ impl GenericDefinition {
             requires_paddling_tool: false,
             unfurl_sails: false,
             right_click_pickup: false,
+            selection_boxes: Vec::new(),
+            wearable_slots: Vec::new(),
+            use_shift_attach: false,
         }
     }
 }
@@ -253,65 +351,171 @@ struct MountedBoat {
     seat_id: String,
 }
 
-/// Vanilla `EntityBehaviorSeatable` seat order and selection box mapping.
-#[derive(Clone, Copy)]
-struct SeatLayout {
-    seat_ids: [&'static str; 2],
-    controllable: [bool; 2],
-    /// `(client selection box index, seat index)` for the seat attachment
-    /// points. Vanilla mounts a seat by matching `SelectionBoxIndex` to the
-    /// seat's `APName`.
-    selection_boxes: [(i32, usize); 2],
+#[derive(Clone)]
+struct SeatInfo {
+    seat_id: String,
+    controllable: bool,
+    ap_name: String,
 }
 
-fn boat_seat_layout(code: &str) -> SeatLayout {
-    let seat_ids = ["baseseat-0", "baseseat-1"];
+fn base_seat_infos(code: &str) -> Vec<SeatInfo> {
     if code.contains("raft") {
-        // Seat order is BackSeatAP then FrontSeatAP; the selection boxes are
-        // FrontSeatAP (1), BackSeatAP (2), OarAP (3).
-        SeatLayout {
-            seat_ids,
-            controllable: [true, true],
-            selection_boxes: [(1, 1), (2, 0)],
-        }
+        vec![
+            SeatInfo {
+                seat_id: "baseseat-0".to_string(),
+                controllable: true,
+                ap_name: "BackSeatAP".to_string(),
+            },
+            SeatInfo {
+                seat_id: "baseseat-1".to_string(),
+                controllable: true,
+                ap_name: "FrontSeatAP".to_string(),
+            },
+        ]
     } else {
-        // LeftSeatAP is a passenger seat, RightSeatAP is the controllable
-        // helm. Selection boxes run ... LeftSeatAP 14, RightSeatAP 15,
-        // LowerMastAP 16.
-        SeatLayout {
-            seat_ids,
-            controllable: [false, true],
-            selection_boxes: [(14, 0), (15, 1)],
-        }
+        vec![
+            SeatInfo {
+                seat_id: "baseseat-0".to_string(),
+                controllable: false,
+                ap_name: "LeftSeatAP".to_string(),
+            },
+            SeatInfo {
+                seat_id: "baseseat-1".to_string(),
+                controllable: true,
+                ap_name: "RightSeatAP".to_string(),
+            },
+        ]
     }
 }
 
-fn elevator_seat_layout() -> SeatLayout {
-    SeatLayout {
-        seat_ids: ["baseseat-0", "baseseat-1"],
-        controllable: [true, false],
-        selection_boxes: [(1, 0), (2, 1)],
-    }
-}
-
-fn seat_for_selection(layout: &SeatLayout, selection: i32) -> Option<usize> {
-    layout
-        .selection_boxes
-        .iter()
-        .find_map(|(index, seat)| (*index == selection).then_some(*seat))
-}
-
-fn first_controller(occupants: &[MountedBoat], controllable: &[bool]) -> Option<MountedBoat> {
+fn first_controller(occupants: &[MountedBoat], seats: &[SeatInfo]) -> Option<MountedBoat> {
     occupants
         .iter()
         .filter(|occupant| {
-            controllable
+            seats
                 .get(occupant.seat_index)
-                .copied()
-                .unwrap_or(false)
+                .is_some_and(|seat| seat.controllable)
         })
         .min_by_key(|occupant| occupant.seat_index)
         .cloned()
+}
+
+fn selection_index(selection: i32) -> Option<usize> {
+    (selection > 0).then(|| (selection - 1) as usize)
+}
+
+fn wildcard_matches(text: &str, pattern: &str) -> bool {
+    if let Some((prefix, suffix)) = pattern.split_once('*') {
+        text.len() >= prefix.len() + suffix.len()
+            && text.starts_with(prefix)
+            && text.ends_with(suffix)
+    } else {
+        text == pattern
+    }
+}
+
+fn collectible_attributes(
+    assets: &AssetRegistry,
+    stack: &proto::ItemStack,
+) -> Option<(serde_json::Value, String)> {
+    let id = stack.item_id.unwrap_or(0);
+    match stack.item_class.unwrap_or(1) {
+        0 => {
+            let block = assets.block(id)?;
+            Some((
+                block
+                    .attributes
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str(text).ok())
+                    .unwrap_or(serde_json::Value::Null),
+                block.code.clone().unwrap_or_default(),
+            ))
+        }
+        _ => {
+            let item = assets.item(id)?;
+            Some((
+                item.attributes
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str(text).ok())
+                    .unwrap_or(serde_json::Value::Null),
+                item.code.clone().unwrap_or_default(),
+            ))
+        }
+    }
+}
+
+fn attachable_info<'a>(attributes: &'a serde_json::Value, code: &str) -> Option<&'a serde_json::Value> {
+    if let Some(info) = attributes
+        .get("attachableToEntity")
+        .filter(|value| value.is_object())
+    {
+        return Some(info);
+    }
+    attributes
+        .get("attachableToEntityByType")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|by_type| {
+            by_type
+                .iter()
+                .find(|(pattern, _)| wildcard_matches(code, pattern))
+                .map(|(_, value)| value)
+        })
+}
+
+fn stack_category(assets: &AssetRegistry, stack: &proto::ItemStack) -> Option<String> {
+    let (attributes, code) = collectible_attributes(assets, stack)?;
+    let short = code.rsplit(':').next().unwrap_or(&code);
+    if let Some(category) = attachable_info(&attributes, short)
+        .and_then(|info| info.get("categoryCode"))
+        .and_then(serde_json::Value::as_str)
+    {
+        return Some(category.to_string());
+    }
+    let by_type = attributes
+        .get("attachableCategoryCode")
+        .and_then(serde_json::Value::as_object)?;
+    let stack_attrs = stack
+        .attributes
+        .as_deref()
+        .and_then(|data| treeattr::decode(data).ok().map(|(tree, _)| tree));
+    let type_name = stack_attrs
+        .as_ref()
+        .and_then(|tree| treeattr::get_string_path(tree, "type"))
+        .or_else(|| {
+            attributes
+                .get("defaultType")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| short.rsplit_once('-').map(|(_, suffix)| suffix.to_string()));
+    let type_name = type_name?;
+    by_type
+        .get(&type_name)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+}
+
+fn stack_seat_config(
+    assets: &AssetRegistry,
+    stack: &proto::ItemStack,
+    slot_code: &str,
+) -> Option<serde_json::Value> {
+    let (attributes, code) = collectible_attributes(assets, stack)?;
+    let short = code.rsplit(':').next().unwrap_or(&code);
+    let info = attachable_info(&attributes, short)?;
+    if let Some(config) = info
+        .get("seatConfigBySlotCode")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|by_slot| {
+            by_slot
+                .iter()
+                .find(|(pattern, _)| wildcard_matches(slot_code, pattern))
+                .map(|(_, value)| value.clone())
+        })
+    {
+        return Some(config);
+    }
+    info.get("seatConfig").cloned()
 }
 
 impl GenericEntityManager {
@@ -782,9 +986,57 @@ impl GenericEntityManager {
     /// Map a client `SelectionBoxIndex` to the seat it belongs to, matching
     /// vanilla `EntityBehaviorSeatable.OnInteract`.
     pub fn boat_seat_for_selection(&self, entity_id: i64, selection: i32) -> Option<usize> {
-        let code = self.code(entity_id)?;
-        let layout = boat_seat_layout(&code);
-        seat_for_selection(&layout, selection)
+        let entity = self
+            .entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .cloned()?;
+        let ap_code = entity
+            .def
+            .selection_boxes
+            .get(selection_index(selection)?)?;
+        self.seat_infos(&entity)
+            .iter()
+            .position(|seat| seat.ap_name == *ap_code)
+    }
+
+    /// Attach key for `EntityBehaviorAttachable` (`useShiftAttach`).
+    pub fn boat_attach_key(&self, entity_id: i64, ctrl: bool, shift: bool) -> bool {
+        self.entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .is_some_and(|entity| {
+                if entity.def.use_shift_attach {
+                    shift
+                } else {
+                    ctrl
+                }
+            })
+    }
+
+    /// Wearable slot index addressed by a client `SelectionBoxIndex`.
+    pub fn boat_wearable_slot_for_selection(
+        &self,
+        entity_id: i64,
+        selection: i32,
+    ) -> Option<usize> {
+        let entity = self
+            .entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .cloned()?;
+        let ap_code = entity
+            .def
+            .selection_boxes
+            .get(selection_index(selection)?)?;
+        entity
+            .def
+            .wearable_slots
+            .iter()
+            .position(|slot| slot.attachment_point.as_deref() == Some(ap_code.as_str()))
     }
 
     /// `LowerMastAP` selection box on the sailed boat.
@@ -799,6 +1051,252 @@ impl GenericEntityManager {
             .expect("mounted boats lock")
             .get(&entity_id)
             .is_some_and(|occupants| !occupants.is_empty())
+    }
+
+    fn wearables_for(&self, entity: &GenericEntity) -> Vec<Option<proto::ItemStack>> {
+        let mut out = vec![None; entity.def.wearable_slots.len()];
+        let tree = entity.tree.read().expect("generic tree lock");
+        let Some((_, Attr::Tree(inventory))) = tree
+            .iter()
+            .find(|(key, _)| key == "wearablesInv")
+        else {
+            return out;
+        };
+        let Some((_, Attr::Tree(slots))) = inventory.iter().find(|(key, _)| key == "slots") else {
+            return out;
+        };
+        for (key, value) in slots {
+            let Ok(index) = key.parse::<usize>() else {
+                continue;
+            };
+            if index >= out.len() {
+                continue;
+            }
+            if let Attr::ItemStack(Some(stack)) = value {
+                out[index] = Some(stack.to_proto());
+            }
+        }
+        out
+    }
+
+    fn write_wearables(
+        &self,
+        entity: &Arc<GenericEntity>,
+        stacks: &[Option<proto::ItemStack>],
+    ) -> Attr {
+        let mut slots = Vec::new();
+        for (index, stack) in stacks.iter().enumerate() {
+            if let Some(stack) = stack {
+                slots.push((
+                    index.to_string(),
+                    Attr::ItemStack(Some(treeattr::ItemStackAttr::from_proto(stack))),
+                ));
+            }
+        }
+        let inventory = Attr::Tree(vec![
+            ("qslots".to_string(), Attr::Int(stacks.len() as i32)),
+            ("slots".to_string(), Attr::Tree(slots)),
+        ]);
+        {
+            let mut tree = entity.tree.write().expect("generic tree lock");
+            tree.retain(|(key, _)| key != "wearablesInv");
+            tree.push(("wearablesInv".to_string(), inventory.clone()));
+        }
+        entity.rebuild_data();
+        inventory
+    }
+
+    fn broadcast_wearables(&self, entity: &Arc<GenericEntity>, inventory: &Attr) {
+        let packet = packets::entity_attribute_update(
+            entity.entity_id,
+            vec![(
+                "wearablesInv".to_string(),
+                Some(treeattr::encode_attribute(inventory)),
+            )],
+        );
+        let frame: Arc<[u8]> = packets::frame(&packet, self.compress).into();
+        self.world
+            .broadcast_around(entity.position(), 96.0, frame, None);
+    }
+
+    pub fn wearables_empty(&self, entity_id: i64) -> bool {
+        self.entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .is_some_and(|entity| self.wearables_for(entity).iter().all(Option::is_none))
+    }
+
+    pub fn wearable_stacks(&self, entity_id: i64) -> Vec<proto::ItemStack> {
+        let Some(entity) = self
+            .entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        self.wearables_for(&entity).into_iter().flatten().collect()
+    }
+
+    fn seat_infos(&self, entity: &Arc<GenericEntity>) -> Vec<SeatInfo> {
+        let mut seats = base_seat_infos(&entity.def.code);
+        let wearables = self.wearables_for(entity);
+        for (index, stack) in wearables.iter().enumerate() {
+            let Some(stack) = stack else {
+                continue;
+            };
+            let Some(slot) = entity.def.wearable_slots.get(index) else {
+                continue;
+            };
+            let Some(assets) = self.assets.as_deref() else {
+                continue;
+            };
+            if let Some(config) = stack_seat_config(assets, stack, &slot.code) {
+                let ap_name = config
+                    .get("apName")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| slot.attachment_point.clone())
+                    .unwrap_or_else(|| slot.code.clone());
+                seats.push(SeatInfo {
+                    seat_id: format!("attachableseat-{index}"),
+                    controllable: config
+                        .get("controllable")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                    ap_name,
+                });
+            }
+        }
+        seats
+    }
+
+    fn sync_occupants(&self, entity: &Arc<GenericEntity>) {
+        let seats = self.seat_infos(entity);
+        let mut mounted = self.mounted_boats.lock().expect("mounted boats lock");
+        let mut remove = false;
+        if let Some(occupants) = mounted.get_mut(&entity.entity_id) {
+            occupants.retain_mut(|occupant| {
+                if let Some((index, _)) = seats
+                    .iter()
+                    .enumerate()
+                    .find(|(_, seat)| seat.seat_id == occupant.seat_id)
+                {
+                    occupant.seat_index = index;
+                    true
+                } else {
+                    false
+                }
+            });
+            remove = occupants.is_empty();
+        }
+        if remove {
+            mounted.remove(&entity.entity_id);
+        }
+    }
+
+    /// `EntityBehaviorAttachable.TryAttach` for generic vehicles.
+    pub fn attach_wearable(
+        &self,
+        entity_id: i64,
+        selection_box: i32,
+        stack: proto::ItemStack,
+        state: &ServerState,
+    ) -> Option<usize> {
+        let entity = self
+            .entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .cloned()?;
+        if entity.def.class != "EntityBoat" || entity.def.wearable_slots.is_empty() {
+            return None;
+        }
+        let assets = self.assets.as_deref()?;
+        let selection = selection_index(selection_box)?;
+        let ap_code = entity.def.selection_boxes.get(selection)?;
+        let index = entity.def.wearable_slots.iter().position(|slot| {
+            slot.attachment_point.as_deref() == Some(ap_code.as_str())
+        })?;
+        let slot = &entity.def.wearable_slots[index];
+        let category = stack_category(assets, &stack)?;
+        if !slot
+            .for_category_codes
+            .iter()
+            .any(|code| code.eq_ignore_ascii_case(&category))
+        {
+            return None;
+        }
+        let mut wearables = self.wearables_for(&entity);
+        if wearables.get(index).is_some_and(Option::is_some) {
+            return None;
+        }
+        {
+            let mounted = self.mounted_boats.lock().expect("mounted boats lock");
+            let seats = self.seat_infos(&entity);
+            if mounted.get(&entity_id).is_some_and(|occupants| {
+                occupants.iter().any(|occupant| {
+                    seats
+                        .get(occupant.seat_index)
+                        .is_some_and(|seat| seat.ap_name == *ap_code)
+                })
+            }) {
+                return None;
+            }
+        }
+        let mut stored = stack;
+        stored.stack_size = Some(1);
+        wearables[index] = Some(stored);
+        let inventory = self.write_wearables(&entity, &wearables);
+        self.sync_occupants(&entity);
+        // Send seatdata first so the client has the new seat ids before the
+        // `wearablesInv` listener registers each attached seat config.
+        self.broadcast_seatdata(&entity, state);
+        self.broadcast_wearables(&entity, &inventory);
+        Some(index)
+    }
+
+    /// `EntityBehaviorAttachable.TryRemoveAttachment` for generic vehicles.
+    pub fn detach_wearable(
+        &self,
+        entity_id: i64,
+        selection_box: i32,
+        state: &ServerState,
+    ) -> Option<proto::ItemStack> {
+        let entity = self
+            .entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .cloned()?;
+        if entity.def.class != "EntityBoat" || entity.def.wearable_slots.is_empty() {
+            return None;
+        }
+        let selection = selection_index(selection_box)?;
+        let ap_code = entity.def.selection_boxes.get(selection)?;
+        let index = entity.def.wearable_slots.iter().position(|slot| {
+            slot.attachment_point.as_deref() == Some(ap_code.as_str())
+        })?;
+        {
+            let seat_id = format!("attachableseat-{index}");
+            let mounted = self.mounted_boats.lock().expect("mounted boats lock");
+            if mounted.get(&entity_id).is_some_and(|occupants| {
+                occupants
+                    .iter()
+                    .any(|occupant| occupant.seat_id == seat_id)
+            }) {
+                return None;
+            }
+        }
+        let mut wearables = self.wearables_for(&entity);
+        let stack = wearables.get_mut(index)?.take()?;
+        let inventory = self.write_wearables(&entity, &wearables);
+        self.sync_occupants(&entity);
+        self.broadcast_seatdata(&entity, state);
+        self.broadcast_wearables(&entity, &inventory);
+        Some(stack)
     }
 
     pub fn is_boat(&self, entity_id: i64) -> bool {
@@ -826,30 +1324,37 @@ impl GenericEntityManager {
         player: &PlayerHandle,
         state: &ServerState,
     ) -> bool {
-        let Some(code) = self.code(entity_id) else {
-            return false;
-        };
-        if !self
+        let Some(entity) = self
             .entities
             .read()
             .expect("generic entities lock")
             .get(&entity_id)
-            .is_some_and(|entity| entity.def.class == "EntityBoat")
-        {
+            .cloned()
+        else {
+            return false;
+        };
+        if entity.def.class != "EntityBoat" {
             return false;
         }
-        let layout = boat_seat_layout(&code);
-        let Some(seat_index) = layout.seat_ids.iter().enumerate().find_map(|(index, _)| {
-            let occupied = self
-                .mounted_boats
-                .lock()
-                .expect("mounted boats lock")
-                .get(&entity_id)
-                .is_some_and(|occupants| {
-                    occupants.iter().any(|occupant| occupant.seat_index == index)
-                });
-            (!occupied).then_some(index)
-        }) else {
+        let seats = self.seat_infos(&entity);
+        let occupants = self
+            .mounted_boats
+            .lock()
+            .expect("mounted boats lock")
+            .get(&entity_id)
+            .cloned()
+            .unwrap_or_default();
+        let free = |index: usize| {
+            !occupants
+                .iter()
+                .any(|occupant| occupant.seat_index == index)
+        };
+        let seat_index = seats
+            .iter()
+            .enumerate()
+            .find_map(|(index, seat)| (seat.controllable && free(index)).then_some(index))
+            .or_else(|| seats.iter().enumerate().find_map(|(index, _)| free(index).then_some(index)));
+        let Some(seat_index) = seat_index else {
             return false;
         };
         self.mount_boat_seat(entity_id, player, state, seat_index)
@@ -876,11 +1381,11 @@ impl GenericEntityManager {
         if entity.def.class != "EntityBoat" {
             return false;
         }
-        let layout = boat_seat_layout(&entity.def.code);
-        let Some(seat_id) = layout.seat_ids.get(seat_index) else {
+        let seats = self.seat_infos(&entity);
+        let Some(seat) = seats.get(seat_index) else {
             return false;
         };
-        let seat_id = (*seat_id).to_string();
+        let seat_id = seat.seat_id.clone();
         if self
             .player_boats
             .lock()
@@ -1061,9 +1566,9 @@ impl GenericEntityManager {
         {
             return false;
         }
-        let layout = elevator_seat_layout();
-        let seat_index = seat_index.min(layout.seat_ids.len() - 1);
-        let seat_id = layout.seat_ids[seat_index].to_string();
+        let seat_ids = ["baseseat-0", "baseseat-1"];
+        let seat_index = seat_index.min(seat_ids.len() - 1);
+        let seat_id = seat_ids[seat_index].to_string();
         {
             let mut mounted = self
                 .mounted_elevators
@@ -1101,7 +1606,7 @@ impl GenericEntityManager {
             .get(&entity_id)
             .cloned()
             .unwrap_or_default();
-        self.broadcast_seatdata_with(&entity, &layout.seat_ids, &occupants);
+        self.broadcast_seatdata_with(&entity, &seat_ids, &occupants);
         let _ = state;
         true
     }
@@ -1448,7 +1953,8 @@ impl GenericEntityManager {
 
     fn broadcast_seatdata(&self, entity: &Arc<GenericEntity>, state: &ServerState) {
         let _ = state;
-        let layout = boat_seat_layout(&entity.def.code);
+        let seats = self.seat_infos(entity);
+        let seat_ids: Vec<&str> = seats.iter().map(|seat| seat.seat_id.as_str()).collect();
         let occupants = self
             .mounted_boats
             .lock()
@@ -1456,7 +1962,7 @@ impl GenericEntityManager {
             .get(&entity.entity_id)
             .cloned()
             .unwrap_or_default();
-        self.broadcast_seatdata_with(entity, &layout.seat_ids, &occupants);
+        self.broadcast_seatdata_with(entity, &seat_ids, &occupants);
     }
 
     fn broadcast_seatdata_with(
@@ -1798,8 +2304,8 @@ impl GenericEntityManager {
                 .unwrap_or_default();
             let swimming = self.in_water(previous);
             if entity.def.class == "EntityBoat" {
-                let layout = boat_seat_layout(&entity.def.code);
-                let controller = first_controller(&mounted_boat, &layout.controllable);
+                let seats = self.seat_infos(&entity);
+                let controller = first_controller(&mounted_boat, &seats);
                 let mut target_forward = 0.0;
                 let mut target_angular = 0.0;
                 let mut forward_key = 0;
@@ -2576,6 +3082,18 @@ fn default_tree(def: &GenericDefinition, block_code: Option<&str>) -> Tree {
             tree.push(("sailPosition".to_string(), Attr::Int(0)));
             tree.push(("isMovingUp".to_string(), Attr::Bool(false)));
             tree.push(("isMovingDown".to_string(), Attr::Bool(false)));
+            if !def.wearable_slots.is_empty() {
+                tree.push((
+                    "wearablesInv".to_string(),
+                    Attr::Tree(vec![
+                        (
+                            "qslots".to_string(),
+                            Attr::Int(def.wearable_slots.len() as i32),
+                        ),
+                        ("slots".to_string(), Attr::Tree(Vec::new())),
+                    ]),
+                ));
+            }
         }
         "EntityBoatConstruction" => {
             tree.push(("currentStage".to_string(), Attr::Int(0)));
@@ -2921,13 +3439,18 @@ mod tests {
     }
     #[test]
     fn boat_seats_and_sail_positions_are_vanilla_ordered() {
-        let sailed = boat_seat_layout("boat-sailed-oak");
-        assert_eq!(sailed.seat_ids, ["baseseat-0", "baseseat-1"]);
-        assert_eq!(sailed.controllable, [false, true]);
-        assert_eq!(sailed.selection_boxes, [(14, 0), (15, 1)]);
-        let raft = boat_seat_layout("boat-raft-aged");
-        assert_eq!(raft.controllable, [true, true]);
-        assert_eq!(raft.selection_boxes, [(1, 1), (2, 0)]);
+        let sailed = base_seat_infos("boat-sailed-oak");
+        assert_eq!(sailed.len(), 2);
+        assert_eq!(sailed[0].seat_id, "baseseat-0");
+        assert_eq!(sailed[0].ap_name, "LeftSeatAP");
+        assert!(!sailed[0].controllable);
+        assert_eq!(sailed[1].seat_id, "baseseat-1");
+        assert_eq!(sailed[1].ap_name, "RightSeatAP");
+        assert!(sailed[1].controllable);
+        let raft = base_seat_infos("boat-raft-aged");
+        assert_eq!(raft[0].ap_name, "BackSeatAP");
+        assert_eq!(raft[1].ap_name, "FrontSeatAP");
+        assert!(raft[0].controllable && raft[1].controllable);
         let (manager, dir) = manager("boat-sail-cycle");
         let spawned = manager
             .spawn(

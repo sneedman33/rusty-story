@@ -1063,8 +1063,17 @@ startup warning; the comment explains the missing subsystem.
   and `seatdata` watched attributes, sneak dismounts, a raft with no passengers
   is picked up by Shift + right click into its `ItemBoat` stack, and the saw's
   `EntityDeconstructTool` knocks a boat down into its `deconstructDrops` /
-  `deconstructDropsByType`. Right-clicking `LowerMastAP` cycles the three sail
-  positions. While a player is seated the server mirrors vanilla
+  `deconstructDropsByType`, including any attached accessories. Right-clicking
+  `LowerMastAP` cycles the three sail positions. Ctrl + right click on a
+  `rideableaccessories` attachment point attaches the held anchor, lantern,
+  figurehead, ratlines, storage container, plaque or shield (matching the
+  slot's `forCategoryCodes`), updates the `wearablesInv` watched tree so the
+  client renders it, and Ctrl + empty hand detaches it. Attached
+  `boatseat-*` items register an extra seat at their storage attachment point
+  (`attachableseat-*`), and occupying that seat blocks its removal.
+  Entity-attached storage containers keep their contents in the item stack and
+  drop them on detach/deconstruction, but opening their contents in place is
+  not implemented. While a player is seated the server mirrors vanilla
   `EntityBoat.updateBoatAngleAndMotion`/`SeatsToMotion`: forward/back oar
   strokes (reversed when the oar is pulled backwards), left/right turn,
   `speedMultiplier`, `swimmingOffsetY`, the `requiresPaddlingTool` hand check,

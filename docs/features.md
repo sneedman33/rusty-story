@@ -52,7 +52,7 @@ approximations.
 | Waypoints, map and prospecting | Implemented | Native marker storage, map layers, ore readings and propick node search |
 | Mobs, animals and combat | Partial | Vanilla AI, spawning, gear and combat implemented, including eidolon damage scaling, drop duplication, cleave melee and the rock-fall slam with locust summons, and the erel flight/swoop/dive/feather tasks; the dormant boss start state, erel tower mode and some uncommon actions remain |
 | Villagers and trading | Implemented | Local buy/sell GUI, trade lists, stock/price rolls, currency, restock, persistence, dialogue triggers, the auction house and official-save treasure locator maps |
-| Mechanical power and vehicles | Implemented | Networks, pulverizers, helve hammers and brakes; boats (raft/sailed, two seats, oars, sails, pickup, saw deconstruction, item placement), boat construction with the vanilla launch animation, and elevators with the gear/latch sync are implemented |
+| Mechanical power and vehicles | Implemented | Networks, pulverizers, helve hammers and brakes; boats (raft/sailed, two base seats, oars, sails, pickup, saw deconstruction, item placement, rideable storage/seat/shield accessories), boat construction with the vanilla launch animation, and elevators with the gear/latch sync are implemented |
 | Chiseling and microblocks | Partial | Chiseled block entities stream and persist; server-side microblock simulation is limited |
 | Beds, sleep and respawn | Implemented | Bed spawn points, `/sleep` and death respawn |
 | Multiplayer state sync | Implemented | Positions, held items, animation, attributes, health and equipment |
