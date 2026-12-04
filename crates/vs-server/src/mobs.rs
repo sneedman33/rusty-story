@@ -9395,6 +9395,31 @@ mod tests {
     }
 
     #[test]
+    fn erel_and_eidolon_step_without_panicking() {
+        let (manager, dir) = test_manager("boss-ai");
+        for code in ["erel-corrupted", "eidolon-immobilized"] {
+            manager
+                .spawn(
+                    code,
+                    Position {
+                        x: 0.5,
+                        y: 140.0,
+                        z: 0.5,
+                        yaw: 0.0,
+                        pitch: 0.0,
+                    },
+                )
+                .unwrap_or_else(|| panic!("spawn {code}"));
+        }
+        for _ in 0..20 {
+            let _ = manager.step(0.1);
+        }
+        assert_eq!(manager.count(), 2);
+        drop(manager);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn angle_rad_distance_wraps_across_the_turn() {
         let pi = std::f32::consts::PI;
         assert!((angle_rad_distance(0.0, pi / 2.0) - pi / 2.0).abs() < 1e-6);
