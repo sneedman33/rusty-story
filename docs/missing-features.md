@@ -92,10 +92,10 @@ startup warning; the comment explains the missing subsystem.
 | `ModPaths`, `ModIdWhiteList`, `ModIdBlackList`, `DisableModSafetyCheck`, `DisableAutoRemap` | No vanilla mod loader, mod asset merge, or save remap support. Vanilla mods are intentionally unsupported; native Rust server modding is planned ([FAQ](../FAQ.md)). |
 | `HostedMode`, `HostedModeAllowMods` | No hosted-mode feature gating. |
 | `DefaultSpawn` | Obsolete in vanilla; spawns come from the save or `spawn_*` plus bed spawns. |
-| `ConfigVersion`, `FileEditWarning`, `LastLaunchMods`, `LastLaunchPlaystyle`, `ServerIdentifier`, `VhIdentifier`, `ServerLanguage`, `MasterserverUrl`, `ModDbUrl` | Metadata accepted for compatibility; values are preserved only in the file. |
+| `ConfigVersion`, `FileEditWarning`, `LastLaunchMods`, `LastLaunchPlaystyle`, `ServerIdentifier`, `ServerLanguage`, `ModDbUrl` | Metadata accepted for compatibility; values are preserved only in the file. |
 | `WorldConfig.AllowCreativeMode` | Matches vanilla: the server does not gate creative mode; the value is consumed by the client UI. Roles/game mode remain the server-side control. |
 | `WorldConfig.PlayStyle`, `WorldConfig.PlayStyleLangCode`, `WorldConfig.WorldType`, `WorldConfig.WorldName` | The official save or the flat-world startup mode determines the actual world. |
-| Other `WorldConfig.WorldConfiguration` keys | **Cave-ins and temporal rifts are now simulated** (`caveIns`/`allowFallingBlocks`/`VS_CAVE_INS`, `temporalRifts`/`VS_TEMPORAL_RIFTS`); sleeping and other world rules are still not simulated. Land claiming, farming and weather have mapped options. |
+| Other `WorldConfig.WorldConfiguration` keys | **Cave-ins and temporal rifts are now simulated** (`caveIns`/`allowFallingBlocks`/`VS_CAVE_INS`, `temporalRifts`/`VS_TEMPORAL_RIFTS`); bed sleeping and other world rules are still not simulated. Land claiming, farming and weather have mapped options. |
 
 ## World generation and terrain
 

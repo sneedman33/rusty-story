@@ -1717,6 +1717,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_block_simulation_and_skip_keys() {
+        let file: FileConfig = serde_json::from_str(
+            r#"{
+                "BlockTickInterval": 150,
+                "BlockTickChunkRange": 4,
+                "RandomBlockTicksPerChunk": 8,
+                "MaxMainThreadBlockTicks": 5000,
+                "SkipEveryChunkRow": 3,
+                "SkipEveryChunkRowWidth": 2
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(file.block_tick_interval_ms, Some(150));
+        assert_eq!(file.block_tick_chunk_range, Some(4));
+        assert_eq!(file.random_block_ticks_per_chunk, Some(8));
+        assert_eq!(file.max_main_thread_block_ticks, Some(5000));
+        assert_eq!(file.skip_every_chunk_row, Some(3));
+        assert_eq!(file.skip_every_chunk_row_width, Some(2));
+    }
+
+    #[test]
     fn parses_anti_abuse_keys() {
         let file: FileConfig = serde_json::from_str(
             r#"{
