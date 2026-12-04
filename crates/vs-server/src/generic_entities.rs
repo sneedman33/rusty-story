@@ -59,6 +59,17 @@ struct GenericDefinition {
     class: String,
     hitbox_x: f64,
     hitbox_y: f64,
+    /// `EntityBoat.speedMultiplier`.
+    speed_multiplier: f64,
+    /// `EntityBoat.swimmingOffsetY`: how far the entity origin sits below the
+    /// water surface.
+    swimming_offset_y: f64,
+    /// Rafts require an item with `paddlingTool: true` in the active hand.
+    requires_paddling_tool: bool,
+    /// Sailed boats ignore oar input while the sail is unfurled.
+    unfurl_sails: bool,
+    /// `rightClickPickup` (rafts).
+    right_click_pickup: bool,
 }
 
 impl GenericDefinition {
@@ -66,11 +77,33 @@ impl GenericDefinition {
         let entity = assets.entity_by_code(code)?;
         let class = entity.class.clone()?;
         let scale = 10_240_000.0;
+        let attributes: serde_json::Value = entity
+            .attributes
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let attr_bool = |key: &str| {
+            attributes
+                .get(key)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        };
+        let attr_f64 = |key: &str, default: f64| {
+            attributes
+                .get(key)
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(default)
+        };
         Some(Self {
             code: entity.code.clone()?,
             class,
             hitbox_x: entity.collision_box_length.unwrap_or(6_000_000) as f64 / scale,
             hitbox_y: entity.collision_box_height.unwrap_or(13_000_000) as f64 / scale,
+            speed_multiplier: attr_f64("speedMultiplier", 1.0),
+            swimming_offset_y: attr_f64("swimmingOffsetY", 0.15),
+            requires_paddling_tool: attr_bool("requiresPaddlingTool"),
+            unfurl_sails: attr_bool("unfurlSails"),
+            right_click_pickup: attr_bool("rightClickPickup"),
         })
     }
 
@@ -85,6 +118,11 @@ impl GenericDefinition {
             class: class_name.unwrap_or("Entity").to_string(),
             hitbox_x: 0.6,
             hitbox_y: 1.8,
+            speed_multiplier: 1.0,
+            swimming_offset_y: 0.15,
+            requires_paddling_tool: false,
+            unfurl_sails: false,
+            right_click_pickup: false,
         }
     }
 }
@@ -109,6 +147,11 @@ pub struct GenericEntity {
     fall_hops: std::sync::atomic::AtomicI32,
     /// `Packet_EntityPosition.MountControls` of the riding client.
     mount_controls: std::sync::atomic::AtomicI32,
+    /// Vanilla `EntityBoat.ForwardSpeed` / `AngularVelocity` smoothing.
+    boat_forward_speed: Mutex<f64>,
+    boat_angular_velocity: Mutex<f64>,
+    /// Pending `EntityBoatConstruction` launch animation.
+    boat_launch: Mutex<Option<BoatLaunch>>,
     /// Original save blob for opaque/dead entities. `None` for simulated
     /// classes whose wire payload is rebuilt from live state.
     raw: Option<Arc<[u8]>>,
@@ -116,6 +159,12 @@ pub struct GenericEntity {
     raw_tree_len: Option<usize>,
     /// Remapped watched tree used in the client payload for opaque entities.
     raw_attributes: Option<Arc<[u8]>>,
+}
+
+struct BoatLaunch {
+    started: Instant,
+    player_name: String,
+    player_uid: String,
 }
 
 impl GenericEntity {
@@ -131,7 +180,7 @@ impl GenericEntity {
         *self.position.write().expect("generic position lock") = position;
     }
 
-    fn set_motion(&self, motion: (f64, f64, f64)) {
+    pub fn set_motion(&self, motion: (f64, f64, f64)) {
         *self.motion.write().expect("generic motion lock") = motion;
     }
 
@@ -186,9 +235,9 @@ pub struct GenericEntityManager {
     replay: bool,
     ground_y: i32,
     compress: bool,
-    mounted_boats: Mutex<HashMap<i64, MountedBoat>>,
+    mounted_boats: Mutex<HashMap<i64, Vec<MountedBoat>>>,
     player_boats: Mutex<HashMap<i32, i64>>,
-    mounted_elevators: Mutex<HashMap<i64, MountedBoat>>,
+    mounted_elevators: Mutex<HashMap<i64, Vec<MountedBoat>>>,
     player_elevators: Mutex<HashMap<i32, i64>>,
     /// Last client-authoritative mount position (`UdpPacket{Id=3}`) per
     /// entity. While fresh, server movement must not overwrite it.
@@ -202,6 +251,67 @@ struct MountedBoat {
     client_id: i32,
     seat_index: usize,
     seat_id: String,
+}
+
+/// Vanilla `EntityBehaviorSeatable` seat order and selection box mapping.
+#[derive(Clone, Copy)]
+struct SeatLayout {
+    seat_ids: [&'static str; 2],
+    controllable: [bool; 2],
+    /// `(client selection box index, seat index)` for the seat attachment
+    /// points. Vanilla mounts a seat by matching `SelectionBoxIndex` to the
+    /// seat's `APName`.
+    selection_boxes: [(i32, usize); 2],
+}
+
+fn boat_seat_layout(code: &str) -> SeatLayout {
+    let seat_ids = ["baseseat-0", "baseseat-1"];
+    if code.contains("raft") {
+        // Seat order is BackSeatAP then FrontSeatAP; the selection boxes are
+        // FrontSeatAP (1), BackSeatAP (2), OarAP (3).
+        SeatLayout {
+            seat_ids,
+            controllable: [true, true],
+            selection_boxes: [(1, 1), (2, 0)],
+        }
+    } else {
+        // LeftSeatAP is a passenger seat, RightSeatAP is the controllable
+        // helm. Selection boxes run ... LeftSeatAP 14, RightSeatAP 15,
+        // LowerMastAP 16.
+        SeatLayout {
+            seat_ids,
+            controllable: [false, true],
+            selection_boxes: [(14, 0), (15, 1)],
+        }
+    }
+}
+
+fn elevator_seat_layout() -> SeatLayout {
+    SeatLayout {
+        seat_ids: ["baseseat-0", "baseseat-1"],
+        controllable: [true, false],
+        selection_boxes: [(1, 0), (2, 1)],
+    }
+}
+
+fn seat_for_selection(layout: &SeatLayout, selection: i32) -> Option<usize> {
+    layout
+        .selection_boxes
+        .iter()
+        .find_map(|(index, seat)| (*index == selection).then_some(*seat))
+}
+
+fn first_controller(occupants: &[MountedBoat], controllable: &[bool]) -> Option<MountedBoat> {
+    occupants
+        .iter()
+        .filter(|occupant| {
+            controllable
+                .get(occupant.seat_index)
+                .copied()
+                .unwrap_or(false)
+        })
+        .min_by_key(|occupant| occupant.seat_index)
+        .cloned()
 }
 
 impl GenericEntityManager {
@@ -282,18 +392,6 @@ impl GenericEntityManager {
             .expect("generic entities lock")
             .get(&entity_id)
             .map(|entity| entity.def.code.clone())
-    }
-
-    /// Boat seat layout: returns the controllable seat index and both seat ids.
-    fn boat_seats(code: &str) -> (usize, [&'static str; 2]) {
-        let seats = ["baseseat-0", "baseseat-1"];
-        // The sailed boat has a non-controllable left seat first; the raft
-        // has two controllable seats and the player takes the front one.
-        if code.contains("raft") {
-            (0, seats)
-        } else {
-            (1, seats)
-        }
     }
 
     pub fn is_elevator(&self, entity_id: i64) -> bool {
@@ -670,6 +768,39 @@ impl GenericEntityManager {
         }
     }
 
+    /// `EntityBoat.AllowPickup`: rafts set `rightClickPickup`.
+    pub fn boat_is_pickupable(&self, entity_id: i64) -> bool {
+        self.entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .is_some_and(|entity| {
+                entity.def.class == "EntityBoat" && entity.def.right_click_pickup
+            })
+    }
+
+    /// Map a client `SelectionBoxIndex` to the seat it belongs to, matching
+    /// vanilla `EntityBehaviorSeatable.OnInteract`.
+    pub fn boat_seat_for_selection(&self, entity_id: i64, selection: i32) -> Option<usize> {
+        let code = self.code(entity_id)?;
+        let layout = boat_seat_layout(&code);
+        seat_for_selection(&layout, selection)
+    }
+
+    /// `LowerMastAP` selection box on the sailed boat.
+    pub fn boat_sail_selection(&self, entity_id: i64) -> Option<i32> {
+        let code = self.code(entity_id)?;
+        (!code.contains("raft")).then_some(16)
+    }
+
+    pub fn boat_has_occupants(&self, entity_id: i64) -> bool {
+        self.mounted_boats
+            .lock()
+            .expect("mounted boats lock")
+            .get(&entity_id)
+            .is_some_and(|occupants| !occupants.is_empty())
+    }
+
     pub fn is_boat(&self, entity_id: i64) -> bool {
         self.entities
             .read()
@@ -686,14 +817,52 @@ impl GenericEntityManager {
             .copied()
     }
 
-    /// Seat a player in a boat. The player's `mountedOn` watched attribute is
-    /// the vanilla client mount hook; the boat's `seatdata` keeps other
-    /// clients and reconnecting players in sync.
+    /// Seat a player in the first free boat seat. The player's `mountedOn`
+    /// watched attribute is the vanilla client mount hook; the boat's
+    /// `seatdata` keeps other clients and reconnecting players in sync.
     pub fn mount_boat(
         &self,
         entity_id: i64,
         player: &PlayerHandle,
         state: &ServerState,
+    ) -> bool {
+        let Some(code) = self.code(entity_id) else {
+            return false;
+        };
+        if !self
+            .entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .is_some_and(|entity| entity.def.class == "EntityBoat")
+        {
+            return false;
+        }
+        let layout = boat_seat_layout(&code);
+        let Some(seat_index) = layout.seat_ids.iter().enumerate().find_map(|(index, _)| {
+            let occupied = self
+                .mounted_boats
+                .lock()
+                .expect("mounted boats lock")
+                .get(&entity_id)
+                .is_some_and(|occupants| {
+                    occupants.iter().any(|occupant| occupant.seat_index == index)
+                });
+            (!occupied).then_some(index)
+        }) else {
+            return false;
+        };
+        self.mount_boat_seat(entity_id, player, state, seat_index)
+    }
+
+    /// Mount a specific seat, matching vanilla's selection-box driven
+    /// `EntityBehaviorSeatable.OnInteract`.
+    pub fn mount_boat_seat(
+        &self,
+        entity_id: i64,
+        player: &PlayerHandle,
+        state: &ServerState,
+        seat_index: usize,
     ) -> bool {
         let Some(entity) = self
             .entities
@@ -707,8 +876,11 @@ impl GenericEntityManager {
         if entity.def.class != "EntityBoat" {
             return false;
         }
-        let (seat_index, seats) = Self::boat_seats(&entity.def.code);
-        let seat_id = seats[seat_index].to_string();
+        let layout = boat_seat_layout(&entity.def.code);
+        let Some(seat_id) = layout.seat_ids.get(seat_index) else {
+            return false;
+        };
+        let seat_id = (*seat_id).to_string();
         if self
             .player_boats
             .lock()
@@ -724,17 +896,15 @@ impl GenericEntityManager {
         }
         {
             let mut mounted = self.mounted_boats.lock().expect("mounted boats lock");
-            if mounted.contains_key(&entity_id) {
+            let occupants = mounted.entry(entity_id).or_default();
+            if occupants.iter().any(|occupant| occupant.seat_index == seat_index) {
                 return false;
             }
-            mounted.insert(
-                entity_id,
-                MountedBoat {
-                    client_id: player.client_id,
-                    seat_index,
-                    seat_id: seat_id.clone(),
-                },
-            );
+            occupants.push(MountedBoat {
+                client_id: player.client_id,
+                seat_index,
+                seat_id: seat_id.clone(),
+            });
         }
         self.player_boats
             .lock()
@@ -775,10 +945,15 @@ impl GenericEntityManager {
         else {
             return false;
         };
-        self.mounted_boats
-            .lock()
-            .expect("mounted boats lock")
-            .remove(&boat_id);
+        {
+            let mut mounted = self.mounted_boats.lock().expect("mounted boats lock");
+            if let Some(occupants) = mounted.get_mut(&boat_id) {
+                occupants.retain(|occupant| occupant.client_id != client_id);
+                if occupants.is_empty() {
+                    mounted.remove(&boat_id);
+                }
+            }
+        }
         tracing::info!("client {} dismounted boat {}", client_id, boat_id);
         player.update_attributes(|tree| {
             tree.retain(|(key, _)| key != "mountedOn");
@@ -864,6 +1039,15 @@ impl GenericEntityManager {
         if entity.def.class != "EntityElevator" {
             return false;
         }
+        // `EntityElevatorSeat.CanMount` rejects while the platform is moving.
+        {
+            let tree = entity.tree.read().expect("generic tree lock");
+            if tree_bool(&tree, "isMovingUp").unwrap_or(false)
+                || tree_bool(&tree, "isMovingDown").unwrap_or(false)
+            {
+                return false;
+            }
+        }
         if self
             .player_boats
             .lock()
@@ -877,25 +1061,23 @@ impl GenericEntityManager {
         {
             return false;
         }
-        let seats = ["baseseat-0", "baseseat-1"];
-        let seat_index = seat_index.min(seats.len() - 1);
-        let seat_id = seats[seat_index].to_string();
+        let layout = elevator_seat_layout();
+        let seat_index = seat_index.min(layout.seat_ids.len() - 1);
+        let seat_id = layout.seat_ids[seat_index].to_string();
         {
             let mut mounted = self
                 .mounted_elevators
                 .lock()
                 .expect("mounted elevators lock");
-            if mounted.contains_key(&entity_id) {
+            let occupants = mounted.entry(entity_id).or_default();
+            if occupants.iter().any(|occupant| occupant.seat_index == seat_index) {
                 return false;
             }
-            mounted.insert(
-                entity_id,
-                MountedBoat {
-                    client_id: player.client_id,
-                    seat_index,
-                    seat_id: seat_id.clone(),
-                },
-            );
+            occupants.push(MountedBoat {
+                client_id: player.client_id,
+                seat_index,
+                seat_id: seat_id.clone(),
+            });
         }
         self.player_elevators
             .lock()
@@ -912,13 +1094,14 @@ impl GenericEntityManager {
                 ]),
             ));
         });
-        let mount = self
+        let occupants = self
             .mounted_elevators
             .lock()
             .expect("mounted elevators lock")
             .get(&entity_id)
-            .cloned();
-        self.broadcast_seatdata_with(&entity, &seats, mount.as_ref());
+            .cloned()
+            .unwrap_or_default();
+        self.broadcast_seatdata_with(&entity, &layout.seat_ids, &occupants);
         let _ = state;
         true
     }
@@ -933,14 +1116,41 @@ impl GenericEntityManager {
             .player_elevators
             .lock()
             .expect("player elevators lock")
-            .remove(&client_id)
+            .get(&client_id)
+            .copied()
         else {
             return false;
         };
-        self.mounted_elevators
+        // `EntityElevatorSeat.CanUnmount` rejects while the platform is moving.
+        if let Some(entity) = self
+            .entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+        {
+            let tree = entity.tree.read().expect("generic tree lock");
+            if tree_bool(&tree, "isMovingUp").unwrap_or(false)
+                || tree_bool(&tree, "isMovingDown").unwrap_or(false)
+            {
+                return false;
+            }
+        }
+        self.player_elevators
             .lock()
-            .expect("mounted elevators lock")
-            .remove(&entity_id);
+            .expect("player elevators lock")
+            .remove(&client_id);
+        {
+            let mut mounted = self
+                .mounted_elevators
+                .lock()
+                .expect("mounted elevators lock");
+            if let Some(occupants) = mounted.get_mut(&entity_id) {
+                occupants.retain(|occupant| occupant.client_id != client_id);
+                if occupants.is_empty() {
+                    mounted.remove(&entity_id);
+                }
+            }
+        }
         player.update_attributes(|tree| {
             tree.retain(|(key, _)| key != "mountedOn");
         });
@@ -951,7 +1161,7 @@ impl GenericEntityManager {
             .get(&entity_id)
             .cloned()
         {
-            self.broadcast_seatdata_with(&entity, &["baseseat-0", "baseseat-1"], None);
+            self.broadcast_seatdata_with(&entity, &["baseseat-0", "baseseat-1"], &[]);
         }
         let _ = state;
         tracing::info!("client {client_id} dismounted elevator {entity_id}");
@@ -1103,6 +1313,107 @@ impl GenericEntityManager {
         true
     }
 
+    /// Start the vanilla two-second `launch` animation. The boat spawns when
+    /// the animation completes, not on the same tick as the last stage.
+    pub fn start_boat_launch(&self, entity_id: i64, player: &PlayerHandle) -> bool {
+        let Some(entity) = self
+            .entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .cloned()
+        else {
+            return false;
+        };
+        if entity.def.class != "EntityBoatConstruction" {
+            return false;
+        }
+        *entity.boat_launch.lock().expect("boat launch lock") = Some(BoatLaunch {
+            started: Instant::now(),
+            player_name: player.name.clone(),
+            player_uid: player.uid.clone(),
+        });
+        let payload = crate::mobs::animation_payload(
+            entity_id,
+            &[(crate::mobs::animation_crc("launch"), 1024)],
+        );
+        let frame: Arc<[u8]> = packets::frame(
+            &packets::custom_packet(1, 0, payload),
+            self.compress,
+        )
+        .into();
+        self.world
+            .broadcast_around(entity.position(), 96.0, frame, None);
+        true
+    }
+
+    fn finish_boat_launch(&self, entity: &Arc<GenericEntity>, launch: &BoatLaunch) {
+        let Some((_, wildcards)) = self.boat_construction_state(entity.entity_id) else {
+            return;
+        };
+        self.set_boat_construction_state(entity.entity_id, 0, &wildcards);
+        let wood = wildcards
+            .get("wood")
+            .cloned()
+            .unwrap_or_else(|| "oak".to_string());
+        let code = format!("boat-sailed-{wood}");
+        let position = entity.position();
+        // The `launch` animation translates the root `ORIGINBoat` by -108/16
+        // blocks along model X. With the construction's root 180-degree
+        // rotation and `Pos.Yaw`, that is world `(-sin(yaw), -cos(yaw))`.
+        let dx = -f64::from(position.yaw.sin());
+        let dz = -f64::from(position.yaw.cos());
+        // The final keyframe is 6.75 blocks out, 10% further when the site
+        // faces exactly east or west.
+        let mut distance = 6.75;
+        let yaw_degrees = position.yaw.to_degrees().abs() as i32;
+        if yaw_degrees == 90 || yaw_degrees == 270 {
+            distance *= 1.1;
+        }
+        let spawn_position = Position {
+            x: position.x + dx * distance,
+            y: position.y + 0.5,
+            z: position.z + dz * distance,
+            yaw: position.yaw,
+            pitch: 0.0,
+        };
+        let Some(spawn) = self.spawn(&code, spawn_position, None) else {
+            return;
+        };
+        self.set_created_by(spawn.entity_id, &launch.player_name, &launch.player_uid);
+        {
+            let entities = self.entities.read().expect("generic entities lock");
+            if let Some(boat) = entities.get(&spawn.entity_id) {
+                // `Pos.Motion.Add(offset.X / 50, 0, offset.Z / 50)`; motion is
+                // per 1/60 s, so the world velocity is 1.2 * offset.
+                boat.set_motion((dx * distance * 1.2, 0.0, dz * distance * 1.2));
+                boat.rebuild_data();
+            }
+        }
+        if let Some(frame) = self.spawn_frame(spawn.entity_id) {
+            self.world
+                .broadcast_around(spawn.position, 96.0, frame, None);
+        }
+    }
+
+    fn set_created_by(&self, entity_id: i64, name: &str, uid: &str) {
+        let Some(entity) = self
+            .entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .cloned()
+        else {
+            return;
+        };
+        {
+            let mut tree = entity.tree.write().expect("generic tree lock");
+            set_tree_string(&mut tree, "createdByPlayername", name);
+            set_tree_string(&mut tree, "createdByPlayerUID", uid);
+        }
+        entity.rebuild_data();
+    }
+
     /// Cycle the sail position (0 furled, 1 half, 2 full). Sailed boats only.
     pub fn toggle_boat_sail(&self, entity_id: i64, state: &ServerState) -> bool {
         let Some(entity) = self
@@ -1137,26 +1448,28 @@ impl GenericEntityManager {
 
     fn broadcast_seatdata(&self, entity: &Arc<GenericEntity>, state: &ServerState) {
         let _ = state;
-        let (_, seats) = Self::boat_seats(&entity.def.code);
-        let mounted = self
+        let layout = boat_seat_layout(&entity.def.code);
+        let occupants = self
             .mounted_boats
             .lock()
             .expect("mounted boats lock")
             .get(&entity.entity_id)
-            .cloned();
-        self.broadcast_seatdata_with(entity, &seats, mounted.as_ref());
+            .cloned()
+            .unwrap_or_default();
+        self.broadcast_seatdata_with(entity, &layout.seat_ids, &occupants);
     }
 
     fn broadcast_seatdata_with(
         &self,
         entity: &Arc<GenericEntity>,
         seats: &[&str],
-        mounted: Option<&MountedBoat>,
+        occupants: &[MountedBoat],
     ) {
         let mut seat_tree = Tree::new();
         for (index, seat) in seats.iter().enumerate() {
-            let passenger = mounted
-                .filter(|mount| mount.seat_index == index)
+            let passenger = occupants
+                .iter()
+                .find(|mount| mount.seat_index == index)
                 .and_then(|mount| {
                     self.world
                         .player(mount.client_id)
@@ -1272,6 +1585,9 @@ impl GenericEntityManager {
             last_fall_direction: std::sync::atomic::AtomicUsize::new(usize::MAX),
             fall_hops: std::sync::atomic::AtomicI32::new(0),
             mount_controls: std::sync::atomic::AtomicI32::new(0),
+            boat_forward_speed: Mutex::new(0.0),
+            boat_angular_velocity: Mutex::new(0.0),
+            boat_launch: Mutex::new(None),
             raw: None,
             raw_tree_offset: None,
             raw_tree_len: None,
@@ -1430,6 +1746,26 @@ impl GenericEntityManager {
                 // simulated until their class gets a dedicated manager.
                 continue;
             }
+            if entity.def.class == "EntityBoatConstruction" {
+                let elapsed = {
+                    let launch = entity.boat_launch.lock().expect("boat launch lock");
+                    launch.as_ref().map(|launch| launch.started.elapsed())
+                };
+                if let Some(elapsed) = elapsed {
+                    if elapsed < Duration::from_secs(2) {
+                        continue;
+                    }
+                    let launch = entity
+                        .boat_launch
+                        .lock()
+                        .expect("boat launch lock")
+                        .take();
+                    if let Some(launch) = launch {
+                        self.finish_boat_launch(&entity, &launch);
+                    }
+                    continue;
+                }
+            }
             // Mounted boats/elevators are client-authoritative: the rider's
             // `UdpPacket{Id=3}` position drives them. Server-side movement
             // would otherwise overwrite every client update between packets.
@@ -1458,36 +1794,101 @@ impl GenericEntityManager {
                 .lock()
                 .expect("mounted boats lock")
                 .get(&entity.entity_id)
-                .cloned();
-            if let Some(mount) = &mounted_boat {
-                if let Some(player) = self.world.player(mount.client_id) {
-                    let forward = i32::from(player.move_key(0)) - i32::from(player.move_key(1));
-                    let turn = i32::from(player.move_key(3)) - i32::from(player.move_key(2));
-                    let sail = {
-                        let tree = entity.tree.read().expect("generic tree lock");
-                        tree.iter()
-                            .find_map(|(key, value)| match (key.as_str(), value) {
-                                ("sailPosition", Attr::Int(value)) => Some(*value),
-                                _ => None,
-                            })
-                            .unwrap_or(0)
-                    };
-                    let yaw = previous.yaw + turn as f32 * dt as f32 * 1.2;
-                    desired.yaw = yaw;
-                    let control = if sail > 0 {
-                        0.0
-                    } else {
-                        forward as f64 * 3.2
-                    };
-                    let speed = control + if sail > 0 { sail as f64 * 1.5 } else { 0.0 };
-                    vx = (yaw as f64).sin() * speed;
-                    vz = (yaw as f64).cos() * speed;
+                .cloned()
+                .unwrap_or_default();
+            let swimming = self.in_water(previous);
+            if entity.def.class == "EntityBoat" {
+                let layout = boat_seat_layout(&entity.def.code);
+                let controller = first_controller(&mounted_boat, &layout.controllable);
+                let mut target_forward = 0.0;
+                let mut target_angular = 0.0;
+                let mut forward_key = 0;
+                let sail = {
+                    let tree = entity.tree.read().expect("generic tree lock");
+                    tree_int(&tree, "sailPosition").unwrap_or(0)
+                };
+                // Vanilla `SeatsToMotion` uses a fixed 1/30 s physics frame
+                // and `Pos.Motion` is expressed in blocks per 1/60 s, so a
+                // per-frame contribution `x` becomes `2 * x` blocks/second.
+                let speed = entity.def.speed_multiplier;
+                if let Some(mount) = &controller {
+                    if let Some(player) = self.world.player(mount.client_id) {
+                        let has_paddle = !entity.def.requires_paddling_tool
+                            || player_has_paddling_tool(self.assets.as_deref(), player.as_ref());
+                        if has_paddle {
+                            forward_key = i32::from(player.move_key(0))
+                                - i32::from(player.move_key(1));
+                            let turn = i32::from(player.move_key(2))
+                                - i32::from(player.move_key(3));
+                            let mut row = forward_key as f64;
+                            if entity.def.requires_paddling_tool {
+                                // `GameMath.AngleRadDistance(Pos.Yaw,
+                                // seat.Passenger.Pos.Yaw) > PI/2` reverses the
+                                // oar stroke.
+                                let mut diff = (previous.yaw - player.position().yaw)
+                                    .rem_euclid(std::f32::consts::TAU);
+                                if diff > std::f32::consts::PI {
+                                    diff = std::f32::consts::TAU - diff;
+                                }
+                                if diff > std::f32::consts::FRAC_PI_2 {
+                                    row = -row;
+                                }
+                            }
+                            if entity.def.unfurl_sails && sail > 0 {
+                                // The sail drives the boat even with the oars
+                                // shipped (`linearMotion += sail * 1.5 * dt`).
+                                target_forward += sail as f64 * 1.5 * 2.0 * speed;
+                            }
+                            if row != 0.0 {
+                                let strength = if entity.def.unfurl_sails {
+                                    if sail == 0 {
+                                        0.4
+                                    } else {
+                                        0.0
+                                    }
+                                } else {
+                                    2.0
+                                };
+                                target_forward += row * strength * 2.0 * speed;
+                            }
+                            if turn != 0 {
+                                target_angular += turn as f64 * speed / 30.0;
+                            }
+                        }
+                    }
                 }
+                if !swimming {
+                    // Vanilla only nudges a grounded boat when an oar is
+                    // actually being pulled; a sailed boat with the sail up
+                    // does not move over land at all.
+                    if (entity.def.unfurl_sails && sail > 0) || forward_key == 0 {
+                        target_forward = 0.0;
+                        target_angular = 0.0;
+                    } else {
+                        target_forward *= 0.5;
+                        target_angular *= 0.5;
+                    }
+                }
+                let blend = dt.clamp(0.0, 0.5);
+                let mut forward_speed = entity
+                    .boat_forward_speed
+                    .lock()
+                    .expect("boat forward speed lock");
+                *forward_speed += (target_forward - *forward_speed) * blend;
+                let mut angular = entity
+                    .boat_angular_velocity
+                    .lock()
+                    .expect("boat angular velocity lock");
+                *angular += (target_angular - *angular) * blend;
+                let yaw = previous.yaw + (*angular * dt * 30.0) as f32;
+                desired.yaw = yaw;
+                vx = (yaw as f64).sin() * *forward_speed;
+                vz = (yaw as f64).cos() * *forward_speed;
             }
-            if entity.def.class == "EntityBoat" && self.in_water(previous) {
+            if entity.def.class == "EntityBoat" && swimming {
                 // Vanilla boats float with their bottom slightly submerged.
                 if let Some(surface) = self.water_surface(previous) {
-                    let target = surface - 0.15;
+                    let target = surface - entity.def.swimming_offset_y;
                     desired.y = previous.y + (target - previous.y) * (dt * 8.0).min(1.0);
                 }
                 vy = 0.0;
@@ -1496,7 +1897,7 @@ impl GenericEntityManager {
             } else {
                 vy = (vy - GRAVITY * dt).max(-TERMINAL_VELOCITY);
                 desired.y = previous.y + vy * dt;
-                if mounted_boat.is_some() {
+                if !mounted_boat.is_empty() {
                     vx *= 0.85;
                     vz *= 0.85;
                 }
@@ -1874,7 +2275,10 @@ impl GenericEntityManager {
                     can_fall_sideways: entry.can_fall_sideways,
                     last_fall_direction: std::sync::atomic::AtomicUsize::new(usize::MAX),
                     fall_hops: std::sync::atomic::AtomicI32::new(0),
-            mount_controls: std::sync::atomic::AtomicI32::new(0),
+                    mount_controls: std::sync::atomic::AtomicI32::new(0),
+                    boat_forward_speed: Mutex::new(0.0),
+                    boat_angular_velocity: Mutex::new(0.0),
+                    boat_launch: Mutex::new(None),
                     raw: None,
                     raw_tree_offset: None,
                     raw_tree_len: None,
@@ -1950,7 +2354,10 @@ impl GenericEntityManager {
                 can_fall_sideways: entry.can_fall_sideways,
                 last_fall_direction: std::sync::atomic::AtomicUsize::new(usize::MAX),
                 fall_hops: std::sync::atomic::AtomicI32::new(0),
-            mount_controls: std::sync::atomic::AtomicI32::new(0),
+                mount_controls: std::sync::atomic::AtomicI32::new(0),
+                boat_forward_speed: Mutex::new(0.0),
+                boat_angular_velocity: Mutex::new(0.0),
+                boat_launch: Mutex::new(None),
                 raw: Some(raw.into()),
                 raw_tree_offset: Some(tree_offset),
                 raw_tree_len: Some(tree_len),
@@ -2119,6 +2526,36 @@ fn raw_client_data(
     Some(out)
 }
 
+fn set_tree_string(tree: &mut Tree, key: &str, value: &str) {
+    if let Some((_, slot)) = tree.iter_mut().find(|(name, _)| name == key) {
+        *slot = Attr::Str(value.to_string());
+    } else {
+        tree.push((key.to_string(), Attr::Str(value.to_string())));
+    }
+}
+
+fn player_has_paddling_tool(assets: Option<&AssetRegistry>, player: &PlayerHandle) -> bool {
+    let Some(assets) = assets else {
+        return false;
+    };
+    let inventory = player.inventory();
+    let Some(stack) = inventory.active_stack() else {
+        return false;
+    };
+    let Some(item) = assets.item(stack.item_id.unwrap_or(0)) else {
+        return false;
+    };
+    item.attributes
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|value| {
+            value
+                .get("paddlingTool")
+                .and_then(serde_json::Value::as_bool)
+        })
+        .unwrap_or(false)
+}
+
 fn cycle_sail(entity: &GenericEntity) -> Option<i32> {
     let mut tree = entity.tree.write().expect("generic tree lock");
     let (_, Attr::Int(value)) = tree
@@ -2230,6 +2667,25 @@ mod tests {
         assert!(supports_code(Some(&assets), "blockfalling"));
         assert!(!supports_code(Some(&assets), "chicken-hen"));
         assert!(!supports_code(Some(&assets), "item"));
+    }
+
+    #[test]
+    fn boat_definitions_read_the_vanilla_attributes() {
+        let assets = registry();
+        let sailed =
+            GenericDefinition::from_assets(&assets, "boat-sailed-oak").expect("sailed boat");
+        assert!((sailed.speed_multiplier - 1.2).abs() < 1e-9);
+        assert!((sailed.swimming_offset_y - 1.0).abs() < 1e-9);
+        assert!(sailed.unfurl_sails);
+        assert!(!sailed.requires_paddling_tool);
+        assert!(!sailed.right_click_pickup);
+        let raft =
+            GenericDefinition::from_assets(&assets, "boat-raft-aged").expect("raft");
+        assert!((raft.speed_multiplier - 1.0).abs() < 1e-9);
+        assert!((raft.swimming_offset_y - 0.45).abs() < 1e-9);
+        assert!(!raft.unfurl_sails);
+        assert!(raft.requires_paddling_tool);
+        assert!(raft.right_click_pickup);
     }
 
     #[test]
@@ -2465,14 +2921,13 @@ mod tests {
     }
     #[test]
     fn boat_seats_and_sail_positions_are_vanilla_ordered() {
-        assert_eq!(
-            GenericEntityManager::boat_seats("boat-sailed-oak"),
-            (1, ["baseseat-0", "baseseat-1"])
-        );
-        assert_eq!(
-            GenericEntityManager::boat_seats("boat-raft-aged"),
-            (0, ["baseseat-0", "baseseat-1"])
-        );
+        let sailed = boat_seat_layout("boat-sailed-oak");
+        assert_eq!(sailed.seat_ids, ["baseseat-0", "baseseat-1"]);
+        assert_eq!(sailed.controllable, [false, true]);
+        assert_eq!(sailed.selection_boxes, [(14, 0), (15, 1)]);
+        let raft = boat_seat_layout("boat-raft-aged");
+        assert_eq!(raft.controllable, [true, true]);
+        assert_eq!(raft.selection_boxes, [(1, 1), (2, 0)]);
         let (manager, dir) = manager("boat-sail-cycle");
         let spawned = manager
             .spawn(

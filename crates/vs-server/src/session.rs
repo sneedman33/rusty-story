@@ -1255,10 +1255,19 @@ fn handle_entity_interaction_packet(
                             .generic
                             .shift_elevator_stop(entity_id, if index == 3 { 1 } else { -1 });
                     }
-                } else {
-                    let seat =
-                        interaction.selection_box_index.unwrap_or(1).clamp(1, 2) as usize - 1;
-                    state.generic.mount_elevator(entity_id, player, state, seat);
+                } else if !player
+                    .inventory()
+                    .active_stack()
+                    .and_then(|stack| stack_code(state, stack))
+                    .is_some_and(|code| code.starts_with("rope"))
+                {
+                    if let Some(seat) = match interaction.selection_box_index.unwrap_or(0) {
+                        1 => Some(0),
+                        2 => Some(1),
+                        _ => None,
+                    } {
+                        state.generic.mount_elevator(entity_id, player, state, seat);
+                    }
                 }
             }
             return;
@@ -1272,10 +1281,31 @@ fn handle_entity_interaction_packet(
                 dx * dx + dy * dy + dz * dz <= 36.0
             });
             if in_range {
-                if state.generic.mounted_boat(player.client_id).is_some() {
+                let selection = interaction.selection_box_index.unwrap_or(0);
+                if state.generic.boat_is_pickupable(entity_id)
+                    && player.shift_key()
+                    && !state.generic.boat_has_occupants(entity_id)
+                    && try_pickup_boat(state, player, entity_id)
+                {
+                    return;
+                }
+                // Vanilla `EntityBoat.OnInteract` unfurls the sail whenever
+                // LowerMastAP (selection index 16) is clicked, mounted or not.
+                if state.generic.boat_sail_selection(entity_id) == Some(selection) {
                     state.generic.toggle_boat_sail(entity_id, state);
-                } else {
-                    state.generic.mount_boat(entity_id, player, state);
+                }
+                if state.generic.mounted_boat(player.client_id).is_none()
+                    && !player
+                        .inventory()
+                        .active_stack()
+                        .and_then(|stack| stack_code(state, stack))
+                        .is_some_and(|code| code.starts_with("rope"))
+                {
+                    if let Some(seat) =
+                        state.generic.boat_seat_for_selection(entity_id, selection)
+                    {
+                        state.generic.mount_boat_seat(entity_id, player, state, seat);
+                    }
                 }
             }
             return;
@@ -5436,6 +5466,11 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                             &state,
                                             &handle,
                                             (x, y, z),
+                                        ) || try_place_boat_item(
+                                            &state,
+                                            &handle,
+                                            (x, y, z),
+                                            interaction.on_block_face.unwrap_or(0),
                                         ) {
                                             continue;
                                         }
@@ -5884,7 +5919,16 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                 };
                                 if let Some(record) = food_use {
                                     let elapsed = record.started.elapsed().as_secs_f32();
-                                    if crate::food::finish_food_use(
+                                    if try_entity_deconstruct(
+                                        &state,
+                                        &handle,
+                                        &record,
+                                        elapsed,
+                                        interaction.on_entity_id,
+                                    ) {
+                                        // The saw itself is untouched; nothing
+                                        // to sync beyond the base stop path.
+                                    } else if crate::food::finish_food_use(
                                         &state, &handle, &record, elapsed,
                                     ) || finish_healing_item(
                                         &state,
@@ -22699,6 +22743,233 @@ fn give_boat_roller_deconstruct(state: &ServerState, player: &PlayerHandle) {
     queue_inventory_kind(state, player, "backpack");
 }
 
+/// `EntityBoat.tryPickup`: rafts with `rightClickPickup` are picked up with
+/// Shift + right click while empty.
+fn try_pickup_boat(state: &ServerState, player: &PlayerHandle, entity_id: i64) -> bool {
+    let Some(code) = state.generic.code(entity_id) else {
+        return false;
+    };
+    let Some(stack) = stack_with_item_code(state, &code, 1) else {
+        return false;
+    };
+    let Some(position) = state.generic.remove(entity_id) else {
+        return false;
+    };
+    let frame: Arc<[u8]> = packets::frame(
+        &packets::entity_despawn(vec![entity_id], 7),
+        state.config.compress_packets(),
+    )
+    .into();
+    state.world.broadcast_around(position, 96.0, frame, None);
+    let leftover = player.with_inventory(|inventory| add_to_inventory(state, inventory, stack));
+    if let Some(stack) = leftover {
+        let outcome = state
+            .entities
+            .spawn_item_unmerged(stack, position, (0.0, 0.1, 0.0));
+        if let Some(frame) = outcome.spawn_frame {
+            state
+                .world
+                .broadcast_around(outcome.position, 64.0, frame, None);
+        }
+    }
+    persist_inventory(state, player);
+    queue_inventory_kind(state, player, "hotbar");
+    queue_inventory_kind(state, player, "backpack");
+    tracing::info!("client {} picked up raft {}", player.client_id, entity_id);
+    true
+}
+
+fn boat_deconstruct_drops(
+    state: &ServerState,
+    code: &str,
+) -> Option<Vec<proto::ItemStack>> {
+    let assets = state.assets.as_deref()?;
+    let definition = assets.entity_by_code(code)?;
+    if definition.class.as_deref() != Some("EntityBoat") {
+        return None;
+    }
+    let attributes: serde_json::Value =
+        serde_json::from_str(definition.attributes.as_deref().unwrap_or("{}"))
+            .unwrap_or(serde_json::Value::Null);
+    if !attributes
+        .get("deconstructible")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let short = code.rsplit(':').next().unwrap_or(code);
+    let material = short
+        .strip_prefix("boat-")
+        .and_then(|rest| rest.split_once('-'))
+        .map(|(_, material)| material.to_string())
+        .unwrap_or_else(|| "oak".to_string());
+    let raw_drops = attributes
+        .get("deconstructDrops")
+        .and_then(serde_json::Value::as_array)
+        .or_else(|| {
+            let by_type = attributes
+                .get("deconstructDropsByType")
+                .and_then(serde_json::Value::as_object)?;
+            by_type
+                .get(short)
+                .and_then(serde_json::Value::as_array)
+                .or_else(|| {
+                    by_type.iter().find_map(|(pattern, value)| {
+                        boat_pattern_matches(short, pattern)
+                            .then(|| value.as_array())
+                            .flatten()
+                    })
+                })
+        });
+    let raw_drops = raw_drops?;
+    let mut drops = Vec::new();
+    for drop in raw_drops {
+        let Some(pattern) = drop.get("code").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let quantity = drop
+            .get("quantity")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(1)
+            .max(1) as i32;
+        let resolved = pattern.replace("{material}", &material);
+        if let Some(stack) = item_stack_by_code(state, &resolved, quantity) {
+            drops.push(stack);
+        }
+    }
+    Some(drops)
+}
+
+fn held_is_entity_deconstruct_tool(state: &ServerState, item_id: i32) -> bool {
+    let Some(assets) = state.assets.as_deref() else {
+        return false;
+    };
+    let Some(item) = assets.item(item_id) else {
+        return false;
+    };
+    item.behaviors.iter().any(|behavior| {
+        behavior
+            .code
+            .as_deref()
+            .is_some_and(|code| code == "EntityDeconstructTool")
+    }) || item.code.as_deref().is_some_and(|code| {
+        code.rsplit(':')
+            .next()
+            .unwrap_or(code)
+            .starts_with("saw")
+    })
+}
+
+/// `CollectibleBehaviorEntityDeconstructTool.OnHeldInteractStop`: after six
+/// seconds of sawing, kill the vehicle and scatter its `deconstructDrops`.
+fn try_entity_deconstruct(
+    state: &ServerState,
+    player: &PlayerHandle,
+    record: &crate::survival::HeldItemUse,
+    elapsed: f32,
+    entity_id: Option<i64>,
+) -> bool {
+    if elapsed < 5.5
+        || record.item_class != 1
+        || !held_is_entity_deconstruct_tool(state, record.item_id)
+    {
+        return false;
+    }
+    let Some(entity_id) = entity_id.filter(|id| *id != 0) else {
+        return false;
+    };
+    let Some(code) = state.generic.code(entity_id) else {
+        return false;
+    };
+    let Some(drops) = boat_deconstruct_drops(state, &code) else {
+        return false;
+    };
+    let Some(position) = state.generic.remove(entity_id) else {
+        return false;
+    };
+    let frame: Arc<[u8]> = packets::frame(
+        &packets::entity_despawn(vec![entity_id], 7),
+        state.config.compress_packets(),
+    )
+    .into();
+    state.world.broadcast_around(position, 96.0, frame, None);
+    for drop in drops {
+        spawn_station_drop(
+            state,
+            drop,
+            (
+                position.x.floor() as i32,
+                position.y.floor() as i32,
+                position.z.floor() as i32,
+            ),
+            false,
+        );
+    }
+    tracing::info!(
+        "client {} deconstructed vehicle {} at {:.1}/{:.1}/{:.1}",
+        player.client_id,
+        code,
+        position.x,
+        position.y,
+        position.z
+    );
+    true
+}
+
+/// `ItemBoat.OnHeldInteractStart`: place the entity matching the held
+/// `boat-*` item on the targeted block face.
+fn try_place_boat_item(
+    state: &ServerState,
+    player: &PlayerHandle,
+    pos: (i32, i32, i32),
+    face: i32,
+) -> bool {
+    let Some(held) = player.inventory().active_stack().cloned() else {
+        return false;
+    };
+    if held.item_class != Some(1) {
+        return false;
+    }
+    let Some(code) = stack_code(state, &held) else {
+        return false;
+    };
+    let Some(assets) = state.assets.as_deref() else {
+        return false;
+    };
+    let Some(definition) = assets.entity_by_code(&code) else {
+        return false;
+    };
+    if definition.class.as_deref() != Some("EntityBoat") {
+        return false;
+    }
+    if !claim_allows(state, player, pos, crate::claims::BUILD_OR_BREAK) {
+        return true;
+    }
+    // Vanilla `ItemBoat` spawns at `BlockSelection.Position + Face.Normali`
+    // (item use never sets `DidOffset`).
+    let offset = block_face_offset(face).unwrap_or((0, 0, 0));
+    let spawn_position = Position {
+        x: f64::from(pos.0 + offset.0) + 0.5,
+        y: f64::from(pos.1 + offset.1),
+        z: f64::from(pos.2 + offset.2) + 0.5,
+        yaw: player.position().yaw,
+        pitch: 0.0,
+    };
+    let Some(spawn) = state.generic.spawn(&code, spawn_position, None) else {
+        return false;
+    };
+    state
+        .world
+        .broadcast_around(spawn.position, 96.0, spawn.spawn_frame, None);
+    if player.game_mode() != 2 {
+        consume_active(state, player, 1);
+        persist_inventory(state, player);
+        queue_inventory_kind(state, player, "hotbar");
+    }
+    true
+}
+
 /// Finish one `EntityBoatConstruction` stage. Returns whether the interaction
 /// was consumed.
 fn try_boat_construction_interaction(
@@ -22750,30 +23021,13 @@ fn try_boat_construction_interaction(
             }
         }
     }
-    let stage_after = if launch { 0 } else { next };
     state
         .generic
-        .set_boat_construction_state(entity_id, stage_after, &wildcards);
+        .set_boat_construction_state(entity_id, next, &wildcards);
     if launch {
-        let wood = wildcards
-            .get("wood")
-            .cloned()
-            .unwrap_or_else(|| "oak".to_string());
-        let code = format!("boat-sailed-{wood}");
-        if let Some(position) = state.generic.position(entity_id) {
-            let spawn_position = Position {
-                x: position.x,
-                y: position.y + 0.5,
-                z: position.z,
-                yaw: position.yaw,
-                pitch: 0.0,
-            };
-            if let Some(spawn) = state.generic.spawn(&code, spawn_position, None) {
-                state
-                    .world
-                    .broadcast_around(spawn.position, 96.0, spawn.spawn_frame, None);
-            }
-        }
+        // Vanilla starts the two-second `launch` shape animation and only
+        // spawns the boat when it finishes.
+        state.generic.start_boat_launch(entity_id, player);
     }
     true
 }
@@ -22864,6 +23118,9 @@ fn try_place_boat_construction(
         || held.stack_size.unwrap_or(0) < 5
     {
         return false;
+    }
+    if !claim_allows(state, player, pos, crate::claims::BUILD_OR_BREAK) {
+        return true;
     }
     let Some(assets) = state.assets.as_deref() else {
         return false;
@@ -30455,7 +30712,14 @@ mod tests {
             .generic
             .mount_elevator(elevator.entity_id, &player, &state, 1));
         assert!(state.generic.shift_elevator_stop(elevator.entity_id, 1));
-        for _ in 0..200 {
+        state.generic.step(0.1);
+        assert!(
+            !state
+                .generic
+                .dismount_elevator(player.client_id, &player, &state),
+            "vanilla elevator seats cannot be left while the platform moves"
+        );
+        for _ in 0..199 {
             state.generic.step(0.1);
         }
         let position = state.generic.position(elevator.entity_id).unwrap();
@@ -30832,19 +31096,34 @@ mod tests {
                 .generic
                 .boat_construction_state(entity.entity_id)
                 .unwrap();
-            if stage.launch {
-                assert_eq!(current, 0, "launch resets the construction site");
-            } else {
-                assert_eq!(current, step as i32, "stage {step} should advance");
-            }
+            assert_eq!(current, step as i32, "stage {step} should advance");
         }
+        let (current, _) = state
+            .generic
+            .boat_construction_state(entity.entity_id)
+            .unwrap();
+        assert_eq!(current, stages.len() as i32 - 2, "launch stage is pending");
+        // The vanilla `launch` animation runs for two seconds before the boat
+        // is spawned and the site resets.
+        std::thread::sleep(std::time::Duration::from_millis(2050));
+        state.generic.step(0.1);
+        let (current, _) = state
+            .generic
+            .boat_construction_state(entity.entity_id)
+            .unwrap();
+        assert_eq!(current, 0, "launch resets the construction site");
+        let boat = state
+            .generic
+            .ids()
+            .into_iter()
+            .find(|id| state.generic.code(*id).as_deref() == Some("boat-sailed-oak"))
+            .expect("launch should spawn a sailed oak boat");
+        let boat_position = state.generic.position(boat).unwrap();
         assert!(
-            state
-                .generic
-                .ids()
-                .into_iter()
-                .any(|id| state.generic.code(id).as_deref() == Some("boat-sailed-oak")),
-            "launch should spawn a sailed oak boat"
+            (boat_position.x - 0.5).abs() < 0.1
+                && (boat_position.y - 100.5).abs() < 0.1
+                && (boat_position.z - (0.5 - 6.75)).abs() < 0.1,
+            "launch should use the vanilla animated offset: {boat_position:?}"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -31543,6 +31822,158 @@ mod tests {
             .generic
             .dismount_boat(player.client_id, &player, &state));
         assert_eq!(state.generic.mounted_boat(player.client_id), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn boat_two_passengers_use_the_vanilla_seat_layout() {
+        let (state, dir) = real_asset_state("boat-two-seats");
+        let first = test_player_handle(&state, 1, 11, "Helm", "helm-uid");
+        let second = test_player_handle(&state, 2, 12, "Crew", "crew-uid");
+        let third = test_player_handle(&state, 3, 13, "Extra", "extra-uid");
+        let spawned = state
+            .generic
+            .spawn(
+                "boat-sailed-oak",
+                Position {
+                    x: 0.5,
+                    y: 100.0,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+                None,
+            )
+            .expect("boat spawn");
+        assert!(state
+            .generic
+            .mount_boat_seat(spawned.entity_id, &first, &state, 0));
+        assert!(state
+            .generic
+            .mount_boat_seat(spawned.entity_id, &second, &state, 1));
+        assert_eq!(
+            state.generic.mounted_boat(first.client_id),
+            Some(spawned.entity_id)
+        );
+        assert_eq!(
+            state.generic.mounted_boat(second.client_id),
+            Some(spawned.entity_id)
+        );
+        assert!(!state
+            .generic
+            .mount_boat_seat(spawned.entity_id, &third, &state, 0));
+        assert!(state.generic.dismount_boat(second.client_id, &second, &state));
+        assert!(state.generic.boat_has_occupants(spawned.entity_id));
+        assert!(state.generic.dismount_boat(first.client_id, &first, &state));
+        assert!(!state.generic.boat_has_occupants(spawned.entity_id));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn shift_click_picks_up_an_empty_raft_as_an_item() {
+        let (state, dir) = real_asset_state("raft-pickup");
+        let player = test_player_handle(&state, 1, 11, "Rafter", "rafter-uid");
+        let spawned = state
+            .generic
+            .spawn(
+                "boat-raft-aged",
+                Position {
+                    x: 0.5,
+                    y: 100.0,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+                None,
+            )
+            .expect("raft spawn");
+        assert!(try_pickup_boat(&state, &player, spawned.entity_id));
+        assert!(state.generic.code(spawned.entity_id).is_none());
+        let picked = player
+            .inventory()
+            .hotbar
+            .iter()
+            .flatten()
+            .cloned()
+            .find(|stack| stack_code(&state, stack).as_deref() == Some("boat-raft-aged"));
+        assert!(picked.is_some(), "raft item should land in the hotbar");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn saw_deconstructs_a_sailed_boat_into_its_drops() {
+        let (state, dir) = real_asset_state("boat-saw-deconstruct");
+        let player = test_player_handle(&state, 1, 11, "Sawyer", "sawyer-uid");
+        let assets = state.assets.as_deref().unwrap();
+        let saw = assets
+            .item_by_code("saw-copper")
+            .and_then(|item| item.item_id)
+            .expect("saw item");
+        let spawned = state
+            .generic
+            .spawn(
+                "boat-sailed-oak",
+                Position {
+                    x: 0.5,
+                    y: 100.0,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+                None,
+            )
+            .expect("boat spawn");
+        let before = state.entities.item_count();
+        let record = crate::survival::HeldItemUse {
+            started: Instant::now(),
+            slot: 0,
+            item_class: 1,
+            item_id: saw,
+        };
+        assert!(try_entity_deconstruct(
+            &state,
+            &player,
+            &record,
+            6.0,
+            Some(spawned.entity_id)
+        ));
+        assert!(state.generic.code(spawned.entity_id).is_none());
+        assert!(
+            state.entities.item_count() > before,
+            "deconstruction should spawn the boat's drop stacks"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn holding_a_boat_item_places_the_matching_entity() {
+        let (state, dir) = real_asset_state("boat-item-place");
+        let player = test_player_handle(&state, 1, 11, "Rafter", "place-uid");
+        player.set_game_mode(1);
+        let assets = state.assets.as_deref().unwrap();
+        let boat = assets
+            .item_by_code("boat-raft-aged")
+            .and_then(|item| item.item_id)
+            .expect("boat item");
+        player.with_inventory(|inventory| {
+            inventory.hotbar[0] = Some(proto::ItemStack {
+                item_class: Some(1),
+                item_id: Some(boat),
+                stack_size: Some(1),
+                attributes: None,
+            });
+            inventory.active_slot = 0;
+        });
+        assert!(try_place_boat_item(&state, &player, (0, 100, 0), 4));
+        assert!(
+            state
+                .generic
+                .ids()
+                .into_iter()
+                .any(|id| state.generic.code(id).as_deref() == Some("boat-raft-aged")),
+            "held boat item should spawn the raft entity"
+        );
+        assert!(player.inventory().active_stack().is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

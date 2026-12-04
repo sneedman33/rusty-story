@@ -1056,25 +1056,37 @@ startup warning; the comment explains the missing subsystem.
   constructions, elevators and falling block entities, including their
   class-specific sync/save payloads, gravity/collision, boat buoyancy,
   falling-block landing with vanilla impact damage, despawn and persistence.
-  Right-clicking a boat seats
-  the player in the controllable seat, sends the vanilla `mountedOn` and
-  `seatdata` watched attributes, dismounts on sneak and cycles sail positions
-  on a second right-click. While a player is seated the server drives the
-  boat from the player's movement keys and sail setting (forward/back, turn,
-  water drag and collision). Elevators use the vanilla
+  Selection boxes map to the
+  vanilla seats (sailed `LeftSeatAP`/`RightSeatAP`, raft
+  `FrontSeatAP`/`BackSeatAP`), both seats can carry a player, and the first
+  occupied controllable seat drives. Mounting sends the vanilla `mountedOn`
+  and `seatdata` watched attributes, sneak dismounts, a raft with no passengers
+  is picked up by Shift + right click into its `ItemBoat` stack, and the saw's
+  `EntityDeconstructTool` knocks a boat down into its `deconstructDrops` /
+  `deconstructDropsByType`. Right-clicking `LowerMastAP` cycles the three sail
+  positions. While a player is seated the server mirrors vanilla
+  `EntityBoat.updateBoatAngleAndMotion`/`SeatsToMotion`: forward/back oar
+  strokes (reversed when the oar is pulled backwards), left/right turn,
+  `speedMultiplier`, `swimmingOffsetY`, the `requiresPaddlingTool` hand check,
+  sail thrust, land nudge restrictions and the client-authoritative mount
+  position relay. Holding a `boat-*` item places the matching entity on the
+  targeted face. Elevators use the vanilla
   `EntityElevator.updatePosition` speed/ramp, registered control heights,
   `CallElevator`, Up/Down lever stop selection, two `baseseat-*` seats and the
-  3x3 `meta-collider` floor at stops. `/dev elevator sen|sbn|list` binds an
-  elevator entity, a control block and its network; control block entities are
-  written to the save and adopted on chunk load. The elevator gear/latch
-  animation and rope visuals are not sent. In-world boat construction is
+  3x3 `meta-collider` floor at stops; the `isMovingUp`/`isMovingDown` watched
+  attributes drive the client's gear animation and travel sound.
+  `/dev elevator sen|sbn|list` binds an elevator entity, a control block and
+  its network; control block entities are written to the save and adopted on
+  chunk load. In-world boat construction is
   server-simulated: `ItemRoller` validates the rotated ground/clearance/water
   site, consumes five rollers and spawns `boatconstruction-sailed-*`; each
   right-click resolves the entity's vanilla stage ingredients (including the
   stored wood wildcard), consumes hotbar stacks, updates `currentStage` /
   `wildcards`, Shift-empty-hand deconstructs back into rollers, and the launch
-  stage spawns `boat-sailed-<wood>`. The launch animation itself is not
-  replayed. Classes with dedicated item/projectile payloads use their existing
+  stage plays the two-second `launch` animation before spawning
+  `boat-sailed-<wood>` at the animated offset (with the vanilla
+  `createdByPlayername`/`createdByPlayerUID` attributes) and resetting the
+  site. Classes with dedicated item/projectile payloads use their existing
   managers; agent entities use `/spawnmob`.
 - **LAN discovery/mod database** — LAN clients discover servers through the existing UDP query answer; `/allowlan` gates non-loopback connections at runtime. There is no mod database (mod support is intentionally unsupported). Command macros are implemented in `crates/vs-server/src/macros.rs` and `servermacros.json`.
 - **Chunk force-loading** — `/chunk forceload <x1> <z1> <x2> <z2>` generates every column in the inclusive rectangle and keeps it in the process chunk cache, matching vanilla `LoadChunkColumnFast(KeepLoaded)`.
