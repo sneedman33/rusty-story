@@ -360,6 +360,18 @@ struct PlacementResult {
     code: String,
 }
 
+/// `/wgen structures list` row.
+#[derive(Clone, Debug)]
+pub struct StructureInfo {
+    pub name: String,
+    pub code: String,
+    pub group: String,
+    pub offset_y: i32,
+    pub min_group_distance: i32,
+    /// One entry per configured schematic pattern; inner entries are rotations.
+    pub schematics: Vec<Vec<String>>,
+}
+
 pub struct StructureGen {
     structures: Vec<PreparedStructure>,
     chance_multiplier: f32,
@@ -436,6 +448,33 @@ impl StructureGen {
     /// The block-layer generator used when pasting structures and villages.
     pub fn block_layers(&self) -> &BlockLayerGenerator {
         &self.block_layers
+    }
+
+    /// `/wgen structures list` metadata for one configuration entry.
+    pub fn structure_info(&self, index: usize) -> Option<StructureInfo> {
+        let struc = self.structures.get(index)?;
+        Some(StructureInfo {
+            name: struc.config.name.clone().unwrap_or_default(),
+            code: struc.config.code.clone(),
+            group: struc.config.group.clone().unwrap_or_default(),
+            offset_y: struc.config.offset_y.unwrap_or(0),
+            min_group_distance: struc.config.min_group_distance,
+            schematics: struc
+                .schematics
+                .iter()
+                .map(|rotations| {
+                    rotations
+                        .iter()
+                        .map(|schematic| {
+                            schematic
+                                .from_file
+                                .clone()
+                                .unwrap_or_else(|| "<unknown>".to_string())
+                        })
+                        .collect()
+                })
+                .collect(),
+        })
     }
 
     /// Structure codes in configuration order. Used by reference harnesses.

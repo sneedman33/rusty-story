@@ -4417,7 +4417,9 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
         return;
     }
     let Some(sub) = args.first().map(|value| value.to_ascii_lowercase()) else {
-        ctx.reply("Usage: /wgen <decopass|autogen|gt|pos|pregen|del|delr|delrange|regen|regenk|regenc|regenrange>");
+        ctx.reply(
+            "Usage: /wgen <decopass|autogen|gt|pos|structures|pregen|del|delr|delrange|regen|regenk|regenc|regenrange>",
+        );
         return;
     };
     let rest = &args[1..];
@@ -4456,9 +4458,54 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
             ));
         }
         "pos" => wgen_pos(ctx, rest),
+        "structures" => wgen_structures(ctx, rest).await,
         "del" | "delr" | "delrange" | "regen" | "regenk" | "regenc" | "regenrange"
         | "pregen" => wgen_range_command(ctx, &sub, rest).await,
         other => ctx.error(format!("Unknown /wgen subcommand '{other}'.")),
+    }
+}
+
+/// Vanilla `WgenCommands.OnStructuresList` / `OnStructuresSpawn`.
+async fn wgen_structures(ctx: &mut Ctx<'_>, args: &[String]) {
+    let sub = args.first().map(|value| value.to_ascii_lowercase());
+    if sub.as_deref() != Some("list") {
+        ctx.error(
+            "Usage: /wgen structures list [structure_num]. Structure spawning is not implemented.",
+        );
+        return;
+    }
+    let list = ctx.state.chunks.structures().await;
+    if list.is_empty() {
+        ctx.error("No structures are loaded (worldgen assets are missing or unreadable).");
+        return;
+    }
+    let Some(rest) = args.get(1) else {
+        for (index, info) in list.iter().enumerate() {
+            ctx.reply(format!(
+                "{index}: Name: {} - Code: survival:{} - Group: {}",
+                info.name, info.code, info.group
+            ));
+            ctx.reply(format!(
+                "     YOff: {} - MinGroupDist: {}",
+                info.offset_y, info.min_group_distance
+            ));
+        }
+        return;
+    };
+    let Ok(index) = rest.parse::<usize>() else {
+        ctx.error("structure_num must be a number.");
+        return;
+    };
+    let Some(info) = list.get(index) else {
+        ctx.reply(format!(
+            "structureNum is out of range: 0-{}",
+            list.len().saturating_sub(1)
+        ));
+        return;
+    };
+    for (schematic_index, rotations) in info.schematics.iter().enumerate() {
+        let file = rotations.first().map(String::as_str).unwrap_or("<unknown>");
+        ctx.reply(format!("{schematic_index}: File: {file}"));
     }
 }
 

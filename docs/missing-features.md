@@ -397,8 +397,9 @@ startup warning; the comment explains the missing subsystem.
 - **Chunk deletion/regeneration** — `/wgen` deletes `chunk`/`mapchunk`/`mapregion`
   rows from the writable save, drops the official reader caches, the process
   chunk cache and the worldgen worker's column/region caches, then regenerates
-  the requested columns through the native worker. Debug-only map bitmaps and
-  structure/village test commands are still missing.
+  the requested columns through the native worker. Debug-only map bitmaps, structure spawning and
+  the village test command are still missing; `/wgen structures list` is
+  implemented from the loaded `structures.json`.
 - **Modded saves/classes/assets** — unknown blocks, items, entities and custom
   block classes are unsupported.
 - **Collision in captured replay worlds** — replay chunks are opaque bytes, so

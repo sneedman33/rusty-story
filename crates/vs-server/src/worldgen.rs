@@ -518,6 +518,9 @@ fn fail_request(request: Request) {
         Request::MapRegion { reply, .. } => {
             let _ = reply.send(None);
         }
+        Request::Structures { reply } => {
+            let _ = reply.send(Vec::new());
+        }
         Request::Prefetch { .. } | Request::Forget { .. } => {}
     }
 }
@@ -540,6 +543,11 @@ enum Request {
         x: i32,
         z: i32,
         reply: oneshot::Sender<Option<proto::MapRegion>>,
+    },
+    /// `/wgen structures list`: structure metadata from the loaded
+    /// `structures.json` and its schematic files.
+    Structures {
+        reply: oneshot::Sender<Vec<vs_worldgen::structuregen::StructureInfo>>,
     },
     /// Generate chunks ahead of the player without a reply. The encoded
     /// fields stay in the worker cache for the next streaming request.
@@ -774,6 +782,14 @@ impl WorldGenHandle {
     /// request regenerates the columns from scratch.
     pub fn forget(&self, columns: Vec<(i32, i32)>, regions: Vec<(i32, i32)>) {
         let _ = self.tx.send(Request::Forget { columns, regions });
+    }
+
+    pub async fn structures(&self) -> Vec<vs_worldgen::structuregen::StructureInfo> {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(Request::Structures { reply }).is_err() {
+            return Vec::new();
+        }
+        rx.await.unwrap_or_default()
     }
 
     pub fn map_region(&self, x: i32, z: i32) -> Option<proto::MapRegion> {
@@ -1302,6 +1318,12 @@ impl GenWorker {
             }
             Request::Prefetch { keys } => {
                 let _ = catch_unwind(AssertUnwindSafe(|| self.generate_chunks(&keys)));
+            }
+            Request::Structures { reply } => {
+                let list = (0..self.structures.structure_codes().len())
+                    .filter_map(|index| self.structures.structure_info(index))
+                    .collect();
+                let _ = reply.send(list);
             }
             Request::Forget { columns, regions } => {
                 let columns: std::collections::HashSet<(i32, i32)> =

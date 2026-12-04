@@ -38,6 +38,10 @@
   the player is in creative mode or an admin granted `allowcharselonce`, and
   joins grant the vanilla one-free/`allowClassChangeAfterMonths` allowance.
   First-join and last-selection timestamps persist in the world state.
+- `/wgen structures list [index]`: metadata comes from the lazily initialized
+  worldgen worker (`StructureGen`), matching the vanilla two-line listing and
+  per-structure schematic-file listing. Structure spawning and `testvillage`
+  still need an adapter that pastes schematics into live chunks.
 - Custom roles: `serverconfig.json` `Roles` entries are imported into a
   process-wide registry (code, name, privilege level, privileges, default game
   mode, auto-grant, claim limits, colour). Imported codes resolve through

@@ -32,7 +32,7 @@ approximations.
 | Player data import | Implemented | Inventory, spawn, game mode, move speed and survival state |
 | Flat-world generation | Implemented | Development/test world with generated chunks and map data |
 | Native worldgen | Partial | Terrain, caves, deposits, structures, villages, dungeons and vegetation ported; residual block-patch/story-grass differences remain |
-| Worldgen commands (`/wgen`) | Partial | `del`/`delr`/`delrange`/`pregen`/`regen`/`regenk`/`regenc`/`regenrange`, `decopass`/`autogen`/`gt` and `pos` implemented; bitmap map dumps, `testvillage` and structure spawn/list are not |
+| Worldgen commands (`/wgen`) | Partial | `del`/`delr`/`delrange`/`pregen`/`regen`/`regenk`/`regenc`/`regenrange`, `decopass`/`autogen`/`gt` and `pos` implemented; `structures list` implemented; bitmap map dumps, `testvillage` and structure spawn are not |
 | Server-side lighting | Partial | Saved sunlight and worldgen sunlight are served; dynamic relighting is limited |
 | Modded dimensions and world types | Missing | Overworld save format only |
 | Save repair and corruption tools | Implemented | Startup repair/analyze scan, corrupt-row deletion, regeneration and SQLite cell-size checks |
