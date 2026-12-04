@@ -962,6 +962,9 @@ pub struct MeleeAttack {
     damage_tier: i32,
     attack_range: f32,
     turn_to_target: bool,
+    /// `AiTaskEidolonMeleeAttack`: damage every contacted creature in a 6-block
+    /// radius instead of only the locked target.
+    cleave: bool,
     cur_turn_rad_per_sec: f32,
     did_start_anim: bool,
     guard: Guard,
@@ -973,6 +976,13 @@ pub const CREATURE_DAMAGE_MODIFIER: f32 = 1.0;
 impl MeleeAttack {
     pub fn new(base: TaskBase, c: &Cfg<'_>, kind: GuardKind) -> Self {
         let damage = c.f32("damage", 2.0);
+        let cleave = base.code == "eidolonmeleeattack";
+        let attack_range = if cleave {
+            // `AiTaskEidolonMeleeAttack` constructor overrides the config.
+            4.25
+        } else {
+            c.f32("attackRange", 3.0)
+        };
         Self {
             base,
             t: Targetable::new(c, false),
@@ -987,8 +997,9 @@ impl MeleeAttack {
             damage_player_at_ms: c.i32("damagePlayerAtMs", 1000),
             damage_type: c.str("damageType").unwrap_or("BluntAttack").to_string(),
             damage_tier: c.i32("damageTier", 0),
-            attack_range: c.f32("attackRange", 3.0),
-            turn_to_target: true,
+            attack_range,
+            turn_to_target: !cleave,
+            cleave,
             cur_turn_rad_per_sec: 0.0,
             did_start_anim: false,
             guard: Guard::new(kind),
@@ -996,6 +1007,50 @@ impl MeleeAttack {
     }
 
     fn attack_target(&mut self, cx: &mut Cx<'_, '_>) {
+        if self.cleave {
+            let me = cx.me.id;
+            let pos = cx.me.phys.pos;
+            let mut targets: Vec<i64> = Vec::new();
+            {
+                let cxr: &Cx<'_, '_> = cx;
+                for view in cxr.w.views.iter() {
+                    if view.id == me
+                        || !view.is_creature()
+                        || !view.interactable
+                        || !view.alive
+                    {
+                        continue;
+                    }
+                    if view.pos.square_distance_to(pos.x, pos.y, pos.z) > 36.0 {
+                        continue;
+                    }
+                    if self
+                        .t
+                        .has_direct_contact(cxr, view, self.min_dist, self.min_ver_dist)
+                    {
+                        targets.push(view.id);
+                    }
+                }
+            }
+            for target in targets {
+                let mut src = DamageSource::new(DamageSourceKind::Entity, &self.damage_type);
+                src.source_entity = Some(me);
+                src.cause_entity = Some(me);
+                src.damage_tier = self.damage_tier;
+                // `AiTaskEidolonMeleeAttack.attackTarget` halves knockback.
+                src.knockback_strength = self.knockback_strength / 2.0;
+                src.source_pos = Some(pos);
+                cx.w.emit(
+                    me,
+                    AiAction::Damage {
+                        target,
+                        source: src,
+                        damage: self.damage * CREATURE_DAMAGE_MODIFIER,
+                    },
+                );
+            }
+            return;
+        }
         let Some(te) = self.t.target_entity.and_then(|id| cx.w.view(id).cloned()) else {
             return;
         };

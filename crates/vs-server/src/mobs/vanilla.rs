@@ -2130,7 +2130,13 @@ impl MobManager {
                     ..
                 } => {
                     let speed = velocity.length();
-                    let dir = velocity.normalized();
+                    // A zero-velocity spawn is `EntityThrownStone` with only a
+                    // position (`eidolonslam`); gravity does the rest.
+                    let dir = if speed > 0.0 {
+                        velocity.normalized()
+                    } else {
+                        Vec3d::new(0.0, -1.0, 0.0)
+                    };
                     result.projectiles.push(super::MobProjectile {
                         owner_entity_id: mob.entity_id,
                         entity_type: code,

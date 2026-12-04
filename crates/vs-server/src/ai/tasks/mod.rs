@@ -3,6 +3,7 @@
 pub mod basic;
 pub mod butterfly;
 pub mod combat;
+mod eidolon;
 pub mod fish;
 pub mod follow;
 pub mod misc;
@@ -102,6 +103,7 @@ pub fn create_task(
         )),
         "useinventory" => Box::new(misc::UseInventory::new(base, &c)),
         "throwatentity" => Box::new(misc::ThrowAtEntity::new(base, &c)),
+        "eidolonslam" => Box::new(eidolon::EidolonSlam::new(base, &c)),
         "stayinrange" => Box::new(misc::StayInRange::new(base, &c, index)),
         "turretmode" => Box::new(misc::TurretMode::new(base, &c)),
         "bellalarm" => Box::new(misc::BellAlarm::new(base, &c, cx)),

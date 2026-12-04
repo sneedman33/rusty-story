@@ -910,9 +910,13 @@ startup warning; the comment explains the missing subsystem.
   attacks spawn actual projectiles with per-task damage and release timing.
 - **Boss mechanics** — eidolon damage scaling by nearby survival players,
   thrown-boulder immunity, zero knockback and per-hurt-player drop
-  duplication are ported from `EntityEidolon`. The dormant "inactive" start
-  state and the `eidolonslam` summon/boulder phase still use the generic
-  melee/ranged task paths; erel phases are likewise generic.
+  duplication are ported from `EntityEidolon`. `AiTaskEidolonSlam` (boulder
+  volley, locust summon below half health, 9-block ground slam, per-player
+  drops) and `AiTaskEidolonMeleeAttack` (6-block cleave with half knockback,
+  4.25-block reach, no turning) are ported as AI tasks. The dormant
+  "inactive" start state still needs the boss behaviour that wakes the
+  eidolon; erel phases remain generic. Screen shake from the slam has no
+  packet in this port yet.
 - **Mob animation trees** — movement/attack animations come from the active
   AI task (Walk/Canter/Run/attack-withwindup), with metadata speed overrides,
   hurt blending, the death animation and join-time state. Hurt/death sounds

@@ -53,10 +53,14 @@
   to the imported code instead of being remapped to a built-in.
 - Spawn-cap scaling: `SpawnCapPlayerScaling` from `serverconfig.json` feeds
   both the entity spawner and the mob-manager exact-cap check (default 0.5).
-- Eidolon durability: nearby-survival-player damage scaling, thrown-boulder
-  immunity, zero knockback and per-hurt-player drop duplication follow
-  `EntityEidolon`. Its dormant start state and `eidolonslam` summon phase
-  still need the boss task manager.
+- Eidolon durability and attacks: nearby-survival-player damage scaling,
+  thrown-boulder immunity, zero knockback and per-hurt-player drop
+  duplication follow `EntityEidolon`. `eidolonmeleeattack` is a 6-block
+  cleave with half knockback; `eidolonslam` spawns locusts below half health,
+  throws a boulder volley (zero-velocity falling projectiles), damages
+  grounded creatures within 9 blocks and drops boulders on nearby players.
+  The dormant "inactive" start state still needs the boss behaviour; screen
+  shake has no packet yet.
 - Block audit logging: `LogBlockBreakPlace` writes vanilla-shaped
   `d.M.yyyy HH:mm:ss [Build] player placed/removed ... at x/y/z` lines to
   `Logs/server-build.log` for player breaks (including felled trees) and
