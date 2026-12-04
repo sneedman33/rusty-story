@@ -248,6 +248,20 @@ pub struct SavedMobBehavior {
     pub emotion_code: Option<String>,
     #[serde(default)]
     pub emotion_seconds: f64,
+    /// `EntityErel.Annoyed` / `LastAnnoyedTotalDays`.
+    #[serde(default)]
+    pub annoyed: bool,
+    #[serde(default)]
+    pub last_annoyed_days: f64,
+    /// `EntityBehaviorBoss.ShowHealthBar` watched attribute.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub show_healthbar: bool,
+    /// Last `toggleBossFightModeNearTower` state.
+    #[serde(default)]
+    pub erel_at_boss_area: bool,
+    /// The dormant eidolon has woken and must not restart `inactive`.
+    #[serde(default)]
+    pub eidolon_awake: bool,
     /// Wearable/attachment slots from `rideableaccessories`/`attachable`.
     #[serde(default)]
     pub wearables: Vec<Option<SavedStack>>,

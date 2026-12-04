@@ -90,6 +90,14 @@ pub struct VanillaAi {
     /// `EntityBehaviorFloatUpWhenStuck` (counter, stuckInBlock).
     pub float_up: (i32, bool),
     pub pending_emotions: Vec<(String, i64)>,
+    /// `/entity starttask|stoptask` and scripted task notifications.
+    pub pending_task_notify: Vec<(bool, String)>,
+    /// Active attack tasks stopped by the erel tower-range check.
+    pub pending_stop_codes: Vec<String>,
+    /// Original erel attack cooldowns (swoop, dive, feathers).
+    pub erel_base_cooldowns: Option<[(i32, i32); 3]>,
+    /// Wake the dormant eidolon on the next task tick.
+    pub pending_eidolon_wake: bool,
 }
 
 /// Climate/weather values at a position.
@@ -1239,7 +1247,8 @@ impl MobManager {
         };
         std::mem::swap(&mut w.astar, &mut astar);
 
-        let active = nearest_player_sq < SIMULATION_RANGE * SIMULATION_RANGE;
+        let active = mob.def.class == "EntityErel"
+            || nearest_player_sq < SIMULATION_RANGE * SIMULATION_RANGE;
         {
             let mut stats = self.vanilla.stats.lock().expect("ai stats lock");
             stats.1 += 1;
@@ -1274,7 +1283,11 @@ impl MobManager {
                 stress_level: rt.behavior.stress_level,
                 wander_range_mul: 1.0,
                 failed_consecutive_pathfinds: 0,
-                spawn_pos: if fresh { None } else { Some(vec3(rt.home)) },
+                spawn_pos: if mob.def.class == "EntityErel" || !fresh {
+                    Some(vec3(rt.home))
+                } else {
+                    None
+                },
                 ignore_daylight_flee: rt.behavior.ignore_daylight_flee,
                 last_meal_total_hours: 0.0,
                 saturation: rt.behavior.saturation,
@@ -1340,10 +1353,29 @@ impl MobManager {
                     tasks.on_entity_loaded(&mut cx);
                 }
                 tasks.after_initialize(&mut cx);
+                if mob.def.class == "EntityEidolon" {
+                    // `EntityEidolon.Initialize`: Notify("starttask","inactive").
+                    if rt.behavior.eidolon_awake {
+                        tasks.set_task_id_enabled("inactive", false);
+                    } else {
+                        tasks.execute_task_id(&mut cx, "inactive");
+                    }
+                }
             }
+            let erel_base_cooldowns = if mob.def.class == "EntityErel" {
+                let cooldowns = ["flyswoopattack", "flydiveattack", "firefeathersattack"]
+                    .map(|code| tasks.task_cooldowns(code).unwrap_or((0, 0)));
+                if rt.behavior.annoyed {
+                    tasks.set_task_allow_execute("flyleave", true);
+                }
+                Some(cooldowns)
+            } else {
+                None
+            };
             rt.ai = Some(Box::new(VanillaAi {
                 body,
                 tasks,
+                erel_base_cooldowns,
                 tester: CollisionTester::default(),
                 pending_hurts: Vec::new(),
                 last_anim: Vec::new(),
@@ -1352,6 +1384,9 @@ impl MobManager {
                 pending_flee_away: false,
                 float_up: (((mob.entity_id / 10) % 10) as i32, false),
                 pending_emotions: Vec::new(),
+                pending_task_notify: Vec::new(),
+                pending_stop_codes: Vec::new(),
+                pending_eidolon_wake: false,
             }));
         }
 
@@ -1417,6 +1452,9 @@ impl MobManager {
             pending_chase,
             float_up,
             pending_flee_away,
+            pending_task_notify,
+            pending_stop_codes,
+            pending_eidolon_wake,
             ..
         } = &mut **ai;
         let mut cx = Cx {
@@ -1591,6 +1629,24 @@ impl MobManager {
             );
         }
         let p3 = std::time::Instant::now();
+        for (start, id) in std::mem::take(pending_task_notify) {
+            if start {
+                tasks.set_task_id_enabled(&id, true);
+                if !tasks.is_task_id_active(&id) {
+                    tasks.execute_task_id(&mut cx, &id);
+                }
+            } else {
+                tasks.set_task_id_enabled(&id, false);
+                tasks.stop_task_id(&mut cx, &id);
+            }
+        }
+        if std::mem::take(pending_eidolon_wake) {
+            tasks.set_task_id_enabled("inactive", false);
+            tasks.stop_task_id(&mut cx, "inactive");
+        }
+        for code in std::mem::take(pending_stop_codes) {
+            tasks.stop_task_code(&mut cx, &code);
+        }
         tasks.dispatch(&mut cx);
         tasks.on_game_tick(&mut cx, FRAME_DT);
         let p4 = std::time::Instant::now();

@@ -341,12 +341,14 @@ impl AiTask for FlyCircleIfEntity {
 /// `AiTaskFlyLeave`: only runs when the erel has been annoyed.
 pub struct FlyLeave {
     pub wander: FlyWander,
+    allow_execute: bool,
 }
 
 impl FlyLeave {
     pub fn new(base: TaskBase, c: &Cfg<'_>) -> Self {
         Self {
             wander: FlyWander::new(base, c),
+            allow_execute: false,
         }
     }
 }
@@ -359,8 +361,8 @@ impl AiTask for FlyLeave {
         self.wander.base_mut()
     }
 
-    fn should_execute(&mut self, _cx: &mut Cx<'_, '_>) -> bool {
-        false
+    fn should_execute(&mut self, cx: &mut Cx<'_, '_>) -> bool {
+        self.allow_execute && self.wander.should_execute(cx)
     }
 
     fn start_execute(&mut self, cx: &mut Cx<'_, '_>) {
@@ -369,6 +371,10 @@ impl AiTask for FlyLeave {
 
     fn continue_execute(&mut self, cx: &mut Cx<'_, '_>, dt: f32) -> bool {
         self.wander.continue_execute(cx, dt)
+    }
+
+    fn set_allow_execute(&mut self, allow: bool) {
+        self.allow_execute = allow;
     }
 }
 
@@ -482,6 +488,7 @@ struct ProjectileConfig {
 pub struct FireFeathersAttack {
     pub circle: FlyCircle,
     pub t: Targetable,
+    enabled: bool,
     seeking_range_hor: f32,
     seeking_range_ver: f32,
     fire_after_ms: i32,
@@ -513,6 +520,7 @@ impl FireFeathersAttack {
         Self {
             circle: FlyCircle::new(base, c),
             t: Targetable::new(c, false),
+            enabled: true,
             seeking_range_hor: c.f32("seekingRangeHor", 25.0),
             seeking_range_ver: c.f32("seekingRangeVer", 25.0),
             fire_after_ms: c.i32("fireAfterMs", 1000),
@@ -602,8 +610,22 @@ impl AiTask for FireFeathersAttack {
     fn base_mut(&mut self) -> &mut TaskBase {
         self.circle.base_mut()
     }
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+    fn attack_cooldowns(&self) -> Option<(i32, i32)> {
+        Some((self.circle.base().min_cooldown_ms, self.circle.base().max_cooldown_ms))
+    }
+    fn set_attack_cooldowns(&mut self, min: i32, max: i32) {
+        let base = self.circle.base_mut();
+        base.min_cooldown_ms = min;
+        base.max_cooldown_ms = max;
+    }
 
     fn should_execute(&mut self, cx: &mut Cx<'_, '_>) -> bool {
+        if !self.enabled {
+            return false;
+        }
         let now = cx.w.elapsed_ms;
         if self.circle.base().cooldown_until_ms > now {
             return false;
@@ -851,6 +873,13 @@ impl AiTask for FlySwoopAttack {
     fn base_mut(&mut self) -> &mut TaskBase {
         &mut self.base
     }
+    fn attack_cooldowns(&self) -> Option<(i32, i32)> {
+        Some((self.base.min_cooldown_ms, self.base.max_cooldown_ms))
+    }
+    fn set_attack_cooldowns(&mut self, min: i32, max: i32) {
+        self.base.min_cooldown_ms = min;
+        self.base.max_cooldown_ms = max;
+    }
 
     fn should_execute(&mut self, cx: &mut Cx<'_, '_>) -> bool {
         let now = cx.w.elapsed_ms;
@@ -1028,6 +1057,7 @@ impl AiTask for FlySwoopAttack {
 pub struct FlyDiveAttack {
     pub base: TaskBase,
     pub t: Targetable,
+    enabled: bool,
     damage: f32,
     damage_type: String,
     damage_tier: i32,
@@ -1053,6 +1083,7 @@ impl FlyDiveAttack {
         Self {
             base,
             t: Targetable::new(c, true),
+            enabled: true,
             damage,
             damage_type: c.str("damageType").unwrap_or("BluntAttack").to_string(),
             damage_tier: c.i32("damageTier", 0),
@@ -1093,8 +1124,21 @@ impl AiTask for FlyDiveAttack {
     fn base_mut(&mut self) -> &mut TaskBase {
         &mut self.base
     }
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+    fn attack_cooldowns(&self) -> Option<(i32, i32)> {
+        Some((self.base.min_cooldown_ms, self.base.max_cooldown_ms))
+    }
+    fn set_attack_cooldowns(&mut self, min: i32, max: i32) {
+        self.base.min_cooldown_ms = min;
+        self.base.max_cooldown_ms = max;
+    }
 
     fn should_execute(&mut self, cx: &mut Cx<'_, '_>) -> bool {
+        if !self.enabled {
+            return false;
+        }
         let now = cx.w.elapsed_ms;
         if self.base.cooldown_until_ms > now {
             return false;

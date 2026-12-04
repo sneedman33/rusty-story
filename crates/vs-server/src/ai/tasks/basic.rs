@@ -363,6 +363,7 @@ impl AiTask for Wander {
 
 pub struct Idle {
     pub base: TaskBase,
+    enabled: bool,
     min_duration: i32,
     max_duration: i32,
     on_block_below_code: Option<String>,
@@ -413,6 +414,7 @@ impl Idle {
         }
         let last_test = cx.w.elapsed_ms - cx.w.rng.next_int(1500) as i64;
         Self {
+            enabled: true,
             min_duration: min,
             max_duration: max,
             on_block_below_code: c
@@ -486,7 +488,13 @@ impl AiTask for Idle {
     fn base_mut(&mut self) -> &mut TaskBase {
         &mut self.base
     }
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
     fn should_execute(&mut self, cx: &mut Cx<'_, '_>) -> bool {
+        if !self.enabled {
+            return false;
+        }
         let now = cx.w.elapsed_ms;
         if !(self.base.cooldown_until_ms < now
             && cx.w.rng.next_double() < self.base.execution_chance)

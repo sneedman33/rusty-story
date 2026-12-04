@@ -913,15 +913,23 @@ startup warning; the comment explains the missing subsystem.
   duplication are ported from `EntityEidolon`. `AiTaskEidolonSlam` (boulder
   volley, locust summon below half health, 9-block ground slam, per-player
   drops) and `AiTaskEidolonMeleeAttack` (6-block cleave with half knockback,
-  4.25-block reach, no turning) are ported as AI tasks. The dormant
-  "inactive" start state still needs the boss behaviour that wakes the
-  eidolon. The erel now runs `flywander`, `flycircle`, `flycircleifentity`,
-  `flycircletarget`, `flyswoopattack`, `flydiveattack` and
-  `firefeathersattack` (all seven flight tasks), uses its 1024-block
+  4.25-block reach, no turning) are ported as AI tasks. The eidolon starts
+  on the `inactive` idle task (`EntityEidolon.Initialize`), ignores all damage
+  while dormant, stays despawn-proof, and wakes when a survival player comes
+  within 12 blocks; `/entity starttask|stoptask <id> inactive` can also toggle
+  the dormant state. The erel now runs `flywander`, `flycircle`,
+  `flycircleifentity`, `flycircletarget`, `flyswoopattack`, `flydiveattack`
+  and `firefeathersattack` (all seven flight tasks), uses its 1024-block
   simulation range/always-active flag, applies the nearby-survival-player
-  damage divisor and protects its last health point. Tower boss mode,
-  `annoyed`/`flyleave` activation and dimension switching are still missing.
-  Screen shake from the slam has no packet in this port yet.
+  damage divisor and protects its last health point. At 2% health it plays
+  the annoyed sound, starts the `defeat` animation, activates `flyleave` and
+  resets after 14 in-game days. Tower boss mode gates dive/feather attacks
+  and halves their cooldowns inside 70 blocks of the erel's spawn point,
+  hides the health bar below spawn height + 70, halves damage outside 100
+  blocks and stops attacks beyond 600 blocks; the actual devastation tower
+  marker is not available in this save format, so the erel's spawn point is
+  used as the tower position. Dimension switching between present and past is
+  still missing. Screen shake from the slam has no packet in this port yet.
 - **Mob animation trees** — movement/attack animations come from the active
   AI task (Walk/Canter/Run/attack-withwindup), with metadata speed overrides,
   hurt blending, the death animation and join-time state. Hurt/death sounds

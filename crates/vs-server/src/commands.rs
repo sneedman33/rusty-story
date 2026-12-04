@@ -581,7 +581,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "entity",
         aliases: &["e"],
-        usage: "/entity list|remove <id>|spawn <code> [count|block-code]",
+        usage: "/entity list|remove <id>|spawn <code> [count|block-code]|starttask <id> <task>|stoptask <id> <task>",
         description: "Inspect, spawn or remove entities",
         privilege: Some("controlserver"),
     },
@@ -4106,6 +4106,24 @@ fn cmd_worldconfig(ctx: &mut Ctx<'_>, args: &[String]) {
     }
     let sub = args.first().map(|value| value.to_ascii_lowercase());
     match sub.as_deref() {
+        Some("starttask") | Some("stoptask") => {
+            let start = args[0].eq_ignore_ascii_case("starttask");
+            let (Some(id), Some(task)) = (
+                args.get(1).and_then(|value| value.parse::<i64>().ok()),
+                args.get(2),
+            ) else {
+                ctx.reply("Usage: /entity starttask|stoptask <entity-id> <task-id>");
+                return;
+            };
+            if ctx.state.mobs.notify_task(id, start, task) {
+                ctx.reply(format!(
+                    "Queued {} of task '{task}' on mob {id}.",
+                    if start { "start" } else { "stop" }
+                ));
+            } else {
+                ctx.reply(format!("Entity {id} is not a live AI mob."));
+            }
+        }
         None | Some("list") => {
             for (key, value) in config_entries(ctx) {
                 ctx.reply(format!("  {key} = {value}"));

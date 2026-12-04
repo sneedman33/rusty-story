@@ -1369,6 +1369,15 @@ pub trait AiTask: Send {
     fn aggressive_target(&self) -> Option<i64> {
         None
     }
+    /// `AiTaskFireFeathersAttack.Enabled` / `AiTaskFlyDiveAttack.Enabled`.
+    fn set_enabled(&mut self, _enabled: bool) {}
+    /// `AiTaskFlyLeave.AllowExecute`.
+    fn set_allow_execute(&mut self, _allow: bool) {}
+    /// Base min/max cooldown, used by the erel tower boss mode.
+    fn attack_cooldowns(&self) -> Option<(i32, i32)> {
+        None
+    }
+    fn set_attack_cooldowns(&mut self, _min: i32, _max: i32) {}
 }
 
 pub const ACTIVE_TASK_SLOTS: usize = 8;
@@ -1488,6 +1497,92 @@ impl TaskManager {
                         self.active[slot] = Some(i);
                     }
                 }
+            }
+        }
+    }
+
+    pub fn is_task_id_active(&self, id: &str) -> bool {
+        self.active
+            .iter()
+            .flatten()
+            .any(|&i| self.tasks[i].base().id.as_deref() == Some(id))
+    }
+
+    pub fn execute_task_id(&mut self, cx: &mut Cx<'_, '_>, id: &str) -> bool {
+        let Some(index) = self
+            .tasks
+            .iter()
+            .position(|task| task.base().id.as_deref() == Some(id))
+        else {
+            return false;
+        };
+        self.execute_task(cx, index);
+        true
+    }
+
+    pub fn stop_task_id(&mut self, cx: &mut Cx<'_, '_>, id: &str) {
+        for slot in 0..ACTIVE_TASK_SLOTS {
+            let Some(index) = self.active[slot] else {
+                continue;
+            };
+            if self.tasks[index].base().id.as_deref() != Some(id) {
+                continue;
+            }
+            self.tasks[index].finish_execute(cx, true);
+            self.active[slot] = None;
+        }
+        self.dispatch(cx);
+    }
+
+    pub fn stop_task_code(&mut self, cx: &mut Cx<'_, '_>, code: &str) {
+        for slot in 0..ACTIVE_TASK_SLOTS {
+            let Some(index) = self.active[slot] else {
+                continue;
+            };
+            if self.tasks[index].base().code != code {
+                continue;
+            }
+            self.tasks[index].finish_execute(cx, true);
+            self.active[slot] = None;
+        }
+        self.dispatch(cx);
+    }
+
+    pub fn set_task_enabled(&mut self, code: &str, enabled: bool) {
+        for task in self.tasks.iter_mut() {
+            if task.base().code == code {
+                task.set_enabled(enabled);
+            }
+        }
+    }
+
+    pub fn set_task_id_enabled(&mut self, id: &str, enabled: bool) {
+        for task in self.tasks.iter_mut() {
+            if task.base().id.as_deref() == Some(id) {
+                task.set_enabled(enabled);
+            }
+        }
+    }
+
+    pub fn set_task_allow_execute(&mut self, code: &str, allow: bool) {
+        for task in self.tasks.iter_mut() {
+            if task.base().code == code {
+                task.set_allow_execute(allow);
+            }
+        }
+    }
+
+    pub fn task_cooldowns(&self, code: &str) -> Option<(i32, i32)> {
+        self.tasks
+            .iter()
+            .find(|task| task.base().code == code)
+            .and_then(|task| task.attack_cooldowns())
+    }
+
+    pub fn set_task_cooldowns(&mut self, code: &str, min: i32, max: i32) {
+        for task in self.tasks.iter_mut() {
+            if task.base().code == code {
+                task.set_attack_cooldowns(min, max);
             }
         }
     }

@@ -1247,6 +1247,12 @@ impl MobManager {
             },
             has_air: true,
             does_eat: def.tasks.iter().any(|task| task.code == "seekfoodandeat"),
+            show_healthbar: def.class != "EntityEidolon",
+            last_annoyed_days: if def.class == "EntityErel" {
+                -9999999.0
+            } else {
+                0.0
+            },
             ..SavedMobBehavior::default()
         };
         if crate::trading::is_trading_humanoid(def) {
@@ -2202,6 +2208,25 @@ impl MobManager {
     }
 
     /// Heal a living mob without exceeding its definition maximum.
+    /// `Entity.Notify("starttask"/"stoptask", id)`, queued for the next AI tick.
+    pub fn notify_task(&self, entity_id: i64, start: bool, id: &str) -> bool {
+        let Some(mob) = self
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&entity_id)
+            .cloned()
+        else {
+            return false;
+        };
+        let mut runtime = mob.runtime.lock().expect("mob runtime lock");
+        let Some(ai) = runtime.ai.as_mut() else {
+            return false;
+        };
+        ai.pending_task_notify.push((start, id.to_string()));
+        true
+    }
+
     pub fn heal(&self, entity_id: i64, amount: f32) -> bool {
         if amount <= 0.0 {
             return false;
@@ -2743,12 +2768,123 @@ impl MobManager {
             .players()
             .into_iter()
             .filter(|player| {
-                player.game_mode() == 0 && {
+                player.game_mode() == 1 && {
                     let other = player.position();
                     (other.x - pos.x).abs() <= 7.0 && (other.z - pos.z).abs() <= 7.0
                 }
             })
             .count()
+    }
+
+    /// `EntityErel.OnGameTick` boss state: annoyed/flyleave activation, tower
+    /// attack gating and the health-bar visibility toggle.
+    fn update_erel_boss_state(&self, mob: &Arc<Mob>, runtime: &mut MobRuntime) {
+        if mob.def.class == "EntityEidolon" {
+            if runtime.behavior.eidolon_awake {
+                return;
+            }
+            let position = mob.position();
+            let near = self.world.players().iter().any(|player| {
+                if !player.is_ready()
+                    || player.game_mode() != 1
+                    || !player.alive.load(Ordering::Acquire)
+                {
+                    return false;
+                }
+                let other = player.position();
+                let dx = other.x - position.x;
+                let dy = other.y - position.y;
+                let dz = other.z - position.z;
+                dx * dx + dy * dy + dz * dz <= 12.0 * 12.0
+            });
+            if near {
+                runtime.behavior.eidolon_awake = true;
+                runtime.behavior_dirty = true;
+                if let Some(ai) = runtime.ai.as_mut() {
+                    ai.pending_eidolon_wake = true;
+                }
+                self.play_sound_path(
+                    "sounds/creature/eidolon/awaken",
+                    position,
+                    32.0,
+                );
+            }
+            return;
+        }
+        if mob.def.class != "EntityErel" {
+            return;
+        }
+        let position = mob.position();
+        let max_health = mob.def.max_health.max(1.0);
+        let total_days = self.total_days();
+        let mut changed = false;
+        let mut just_annoyed = false;
+        if !runtime.behavior.annoyed {
+            if runtime.health / max_health < 0.02 {
+                runtime.behavior.annoyed = true;
+                runtime.behavior.last_annoyed_days = total_days;
+                changed = true;
+                just_annoyed = true;
+                self.play_sound_path("sounds/creature/erel/annoyed", position, 1024.0);
+            }
+        } else if total_days - runtime.behavior.last_annoyed_days > 14.0 {
+            runtime.behavior.annoyed = false;
+            runtime.health = max_health;
+            changed = true;
+        }
+        let Some(ai) = runtime.ai.as_mut() else {
+            if changed {
+                runtime.behavior_dirty = true;
+            }
+            return;
+        };
+        ai.tasks
+            .set_task_allow_execute("flyleave", runtime.behavior.annoyed);
+        if just_annoyed {
+            if let Some(meta) = ai.body.ty.animation("defeat").cloned() {
+                ai.body.anims.start(&meta);
+            }
+        }
+        let home = runtime.home;
+        let dx = position.x - home.x;
+        let dz = position.z - home.z;
+        let at_boss_fight_area = dx * dx + dz * dz < 4900.0;
+        if at_boss_fight_area != runtime.behavior.erel_at_boss_area {
+            let codes = ["flyswoopattack", "flydiveattack", "firefeathersattack"];
+            if let Some(base) = ai.erel_base_cooldowns {
+                for (code, (min, max)) in codes.iter().zip(base) {
+                    // Entering the arena halves every attack cooldown.
+                    let factor = if at_boss_fight_area { 2 } else { 1 };
+                    ai.tasks
+                        .set_task_cooldowns(code, min / factor, max / factor);
+                }
+            }
+            runtime.behavior.erel_at_boss_area = at_boss_fight_area;
+            changed = true;
+        }
+        ai.tasks
+            .set_task_enabled("flydiveattack", at_boss_fight_area);
+        ai.tasks
+            .set_task_enabled("firefeathersattack", at_boss_fight_area);
+        let distance_sq = dx * dx + (position.y - home.y).powi(2) + dz * dz;
+        if distance_sq > 600.0 * 600.0 {
+            for code in [
+                "flyswoopattack",
+                "flydiveattack",
+                "firefeathersattack",
+                "flycircletarget",
+            ] {
+                ai.pending_stop_codes.push(code.to_string());
+            }
+        }
+        let show_healthbar = position.y > home.y + 70.0;
+        if show_healthbar != runtime.behavior.show_healthbar {
+            runtime.behavior.show_healthbar = show_healthbar;
+            changed = true;
+        }
+        if changed {
+            runtime.behavior_dirty = true;
+        }
     }
 
     fn apply_damage(&self, mob: &Arc<Mob>, damage: f32, attacker: TargetRef) {
@@ -2806,6 +2942,16 @@ impl MobManager {
         if !runtime.alive {
             return;
         }
+        if mob.def.class == "EntityEidolon"
+            && runtime
+                .ai
+                .as_ref()
+                .is_some_and(|ai| ai.tasks.is_task_id_active("inactive"))
+        {
+            // `EntityEidolon.ReceiveDamage`: dormant eidolons ignore all
+            // damage except Heal.
+            return;
+        }
         let mut damage = damage.max(0.0);
         if mob.def.class == "EntityEidolon" {
             if hit_thrown_boulder {
@@ -2816,10 +2962,19 @@ impl MobManager {
             damage /= divisor;
             knockback_strength = 0.0;
         } else if mob.def.class == "EntityErel" {
-            // `EntityErel.ReceiveDamage`: nearby survival players divide the
-            // hit and the last health point is protected (the erel is only
-            // killable through its scripted story fight).
-            let nearby = self.nearby_survival_players(mob.position());
+            // `EntityErel.ReceiveDamage`: half damage outside the tower,
+            // nearby survival players divide the hit and the last health
+            // point is protected (the erel is only killable through its
+            // scripted story fight).
+            let position = mob.position();
+            let tower = runtime.home;
+            let dist_sq = (position.x - tower.x).powi(2)
+                + (position.y - tower.y).powi(2)
+                + (position.z - tower.z).powi(2);
+            if dist_sq > 100.0 * 100.0 {
+                damage /= 2.0;
+            }
+            let nearby = self.nearby_survival_players(position);
             let divisor = 1.0 + (((nearby.saturating_sub(1)) / 4) as f32).sqrt();
             damage /= divisor;
             if runtime.health - damage < 0.0 {
@@ -3136,6 +3291,7 @@ impl MobManager {
                         nearest,
                         &mut result,
                     );
+                    self.update_erel_boss_state(mob, &mut runtime);
                     let took = tick_started.elapsed();
                     if took > Duration::from_millis(40) {
                         warn!(
@@ -8408,6 +8564,23 @@ fn build_mob_data(
         "entityDead".to_string(),
         Attr::Int(if alive { 0 } else { 1 }),
     ));
+    if def.class == "EntityEidolon" {
+        tree.push(("showHealthbar".to_string(), Attr::Bool(false)));
+    } else if def.class == "EntityErel" {
+        tree.push((
+            "showHealthbar".to_string(),
+            Attr::Bool(behavior.show_healthbar),
+        ));
+        tree.push(("annoyed".to_string(), Attr::Bool(behavior.annoyed)));
+        tree.push((
+            "lastannoyedtotaldays".to_string(),
+            Attr::Double(if behavior.annoyed {
+                behavior.last_annoyed_days
+            } else {
+                -9999999.0
+            }),
+        ));
+    }
     if harvested {
         tree.push(("harvested".to_string(), Attr::Int(1)));
         tree.push(("dropsgenerated".to_string(), Attr::Int(1)));
@@ -9415,6 +9588,170 @@ mod tests {
             let _ = manager.step(0.1);
         }
         assert_eq!(manager.count(), 2);
+        drop(manager);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn eidolon_starts_dormant_and_ignores_damage() {
+        let (manager, dir) = test_manager("eidolon-dormant");
+        let spawned = manager
+            .spawn(
+                "eidolon-immobilized",
+                Position {
+                    x: 0.5,
+                    y: 100.0,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+            )
+            .expect("eidolon spawn");
+        let mob = manager
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&spawned.entity_id)
+            .cloned()
+            .expect("eidolon");
+        manager.step(0.1);
+        let (health_before, dormant) = {
+            let runtime = mob.runtime.lock().expect("mob runtime lock");
+            (
+                runtime.health,
+                runtime
+                    .ai
+                    .as_ref()
+                    .is_some_and(|ai| ai.tasks.is_task_id_active("inactive")),
+            )
+        };
+        assert!(dormant, "eidolon should start on the inactive task");
+        manager.apply_damage(&mob, 100.0, TargetRef::Player(1));
+        let health_after = mob.runtime.lock().expect("mob runtime lock").health;
+        assert_eq!(health_before, health_after, "dormant eidolon ignores damage");
+        // A survival player within 12 blocks wakes the dormant boss.
+        let frame: Arc<[u8]> = Arc::from(Vec::<u8>::new());
+        let player = Arc::new(PlayerHandle::new(
+            1,
+            11,
+            "Watcher".to_string(),
+            "watch-uid".to_string(),
+            Arc::new(OutboundQueue::new(64 * 1024)),
+            Arc::clone(&frame),
+            Arc::clone(&frame),
+            None,
+            Position {
+                x: 1.5,
+                y: 100.0,
+                z: 0.5,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            PlayerInventory::new(),
+            "player".to_string(),
+            128,
+            false,
+        ));
+        player.mark_ready();
+        manager.world.add_player(Arc::clone(&player));
+        manager.step(0.1);
+        manager.step(0.1);
+        let awake = !mob
+            .runtime
+            .lock()
+            .expect("mob runtime lock")
+            .ai
+            .as_ref()
+            .is_some_and(|ai| ai.tasks.is_task_id_active("inactive"));
+        let flag = mob.runtime.lock().expect("mob runtime lock").behavior.eidolon_awake;
+        assert!(
+            awake,
+            "approaching survival player should wake the eidolon (awake flag {flag})"
+        );
+        // The command can put it back to sleep and wake it again.
+        assert!(manager.notify_task(spawned.entity_id, true, "inactive"));
+        manager.step(0.1);
+        let dormant_again = mob
+            .runtime
+            .lock()
+            .expect("mob runtime lock")
+            .ai
+            .as_ref()
+            .is_some_and(|ai| ai.tasks.is_task_id_active("inactive"));
+        assert!(dormant_again, "/entity starttask inactive should re-enter dormancy");
+        assert!(manager.notify_task(spawned.entity_id, false, "inactive"));
+        manager.step(0.1);
+        let (awake, codes) = {
+            let runtime = mob.runtime.lock().expect("mob runtime lock");
+            let codes = runtime
+                .ai
+                .as_ref()
+                .map(|ai| ai.tasks.active_codes())
+                .unwrap_or_default();
+            (
+                !runtime
+                    .ai
+                    .as_ref()
+                    .is_some_and(|ai| ai.tasks.is_task_id_active("inactive")),
+                codes,
+            )
+        };
+        assert!(
+            awake,
+            "/entity stoptask inactive should wake the eidolon (active {codes:?})"
+        );
+        drop(manager);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn erel_annoyed_activates_flyleave_and_resets_after_two_weeks() {
+        let (manager, dir) = test_manager("erel-annoyed");
+        let spawned = manager
+            .spawn(
+                "erel-corrupted",
+                Position {
+                    x: 0.5,
+                    y: 140.0,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+            )
+            .expect("erel spawn");
+        let mob = manager
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&spawned.entity_id)
+            .cloned()
+            .expect("erel");
+        manager.step(0.1);
+        mob.runtime.lock().expect("mob runtime lock").health = 1.0;
+        manager.step(0.1);
+        manager.step(0.1);
+        {
+            let runtime = mob.runtime.lock().expect("mob runtime lock");
+            assert!(runtime.behavior.annoyed, "low health should annoy the erel");
+            let codes = runtime
+                .ai
+                .as_ref()
+                .map(|ai| ai.tasks.active_codes())
+                .unwrap_or_default();
+            assert!(
+                codes.iter().any(|c| c == "flyleave"),
+                "annoyed erel should activate flyleave (active {codes:?})"
+            );
+        }
+        {
+            let mut runtime = mob.runtime.lock().expect("mob runtime lock");
+            runtime.behavior.last_annoyed_days = manager.total_days() - 15.0;
+        }
+        manager.step(0.1);
+        let runtime = mob.runtime.lock().expect("mob runtime lock");
+        assert!(!runtime.behavior.annoyed, "annoyance resets after 14 days");
+        assert_eq!(runtime.health, mob.def.max_health);
+        drop(runtime);
         drop(manager);
         let _ = std::fs::remove_dir_all(dir);
     }
