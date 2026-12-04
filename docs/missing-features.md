@@ -65,6 +65,7 @@ reported once at startup and listed below.
 | `ClientConnectionTimeout` | `client_connection_timeout_secs`; idle TCP connections are disconnected after this many seconds (`0` disables) |
 | `LoginFloodProtection`, `TemporaryIpBlockList` | `login_flood_protection`, `temporary_ip_block_list`; rapid login-token queries are rejected and repeat offenders can be temporarily blocked |
 | `WarnClientsAfterAfkSeconds`, `KickClientsAfterAfkSeconds` | `warn_clients_after_afk_seconds`, `kick_clients_after_afk_seconds`; one-time AFK warning and kick, counting only `PlayerReady` and movement-key changes as activity |
+| `Roles` | `Roles` is imported from `serverconfig.json`; `Code`, `Name`, `PrivilegeLevel`, `Privileges`, `DefaultGameMode`, `AutoGrant`, `LandClaimAllowance`, `LandClaimMaxAreas` and `Color` are parsed, imported codes join `/role list`, and `DefaultRoleCode` resolves to an imported code |
 | `SpawnCapPlayerScaling` | `spawn_cap_player_scaling`; scales spawn caps per additional player in both the entity spawner and mob manager |
 | `LogBlockBreakPlace` | `log_block_break_place`; writes `[Build]` entries to `Logs/server-build.log` for player block breaks and placements |
 | `LogFileSplitAfterLine` | `log_file_split_after_line`; rotates the build log to `server-build-N.log` at the threshold |
@@ -88,7 +89,6 @@ startup warning; the comment explains the missing subsystem.
 | `TickTime` | Simulation ticks are fixed by the Rust loops (10–60 Hz depending on subsystem). |
 | `MaxMainThreadBlockTicks`, `BlockTickInterval` | Block ticks are fixed at 10 Hz and capped per simulation pass; the chunk range and sample count are configurable. |
 | `SkipEveryChunkRow`, `SkipEveryChunkRowWidth` | No chunk-row skipping; streaming radius is controlled by `chunk_radius`/`flat_radius`. |
-| `Roles` | Custom vanilla `PlayerRole` definitions are not imported. This server persists its own roles in the `.vcdbs` server state; only `DefaultRoleCode` is mapped. |
 | `ModPaths`, `ModIdWhiteList`, `ModIdBlackList`, `DisableModSafetyCheck`, `DisableAutoRemap` | No vanilla mod loader, mod asset merge, or save remap support. Vanilla mods are intentionally unsupported; native Rust server modding is planned ([FAQ](../FAQ.md)). |
 | `AntiAbuse*` | No vanilla block-burst anti-abuse system. This server has its own melee/projectile cooldowns. |
 | `HostedMode`, `HostedModeAllowMods` | No hosted-mode feature gating. |

@@ -3163,7 +3163,7 @@ impl ServerState {
             return "admin".to_string();
         }
         self.world.role(uid).unwrap_or_else(|| {
-            crate::config::map_vanilla_role(&self.config.default_role).to_string()
+            crate::config::map_vanilla_role(&self.config.default_role)
         })
     }
 

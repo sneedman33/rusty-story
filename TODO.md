@@ -38,6 +38,11 @@
   the player is in creative mode or an admin granted `allowcharselonce`, and
   joins grant the vanilla one-free/`allowClassChangeAfterMonths` allowance.
   First-join and last-selection timestamps persist in the world state.
+- Custom roles: `serverconfig.json` `Roles` entries are imported into a
+  process-wide registry (code, name, privilege level, privileges, default game
+  mode, auto-grant, claim limits, colour). Imported codes resolve through
+  `privileges_for_role`, appear in `/role list`, and `DefaultRoleCode` resolves
+  to the imported code instead of being remapped to a built-in.
 - Spawn-cap scaling: `SpawnCapPlayerScaling` from `serverconfig.json` feeds
   both the entity spawner and the mob-manager exact-cap check (default 0.5).
 - Eidolon durability: nearby-survival-player damage scaling, thrown-boulder

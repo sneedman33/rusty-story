@@ -38,6 +38,7 @@ mod persistence;
 mod positions;
 mod projectiles;
 mod repair;
+mod roles;
 mod prospecting;
 mod rifts;
 mod server_store;

@@ -645,6 +645,14 @@ pub fn apply_file() -> Result<LoadedConfig> {
 
     let mut applied = 0usize;
     let mut warnings = Vec::new();
+    if let Some(roles) = &file.roles {
+        match crate::roles::install(roles) {
+            Ok(count) => {
+                applied += count;
+            }
+            Err(err) => warnings.push(format!("Roles ignored: {err}")),
+        }
+    }
     if let Some(log) = &file.log {
         if !log.is_empty() && set_if_absent("RUST_LOG", log.clone()) {
             applied += 1;
@@ -989,10 +997,11 @@ pub fn apply_file() -> Result<LoadedConfig> {
 
     if let Some(code) = &file.default_role_code {
         let mapped = map_vanilla_role(code);
-        if set_if_absent("VS_DEFAULT_ROLE", mapped.to_string()) {
+        if set_if_absent("VS_DEFAULT_ROLE", mapped.clone()) {
             applied += 1;
         }
-        if !matches!(
+        if !crate::roles::canonical(code).is_some()
+            && !matches!(
             code.to_ascii_lowercase().as_str(),
             "suplayer"
                 | "crplayer"
@@ -1006,7 +1015,8 @@ pub fn apply_file() -> Result<LoadedConfig> {
                 | "survival"
                 | "guest"
                 | "spectator"
-        ) {
+        )
+        {
             warnings.push(format!(
                 "unknown DefaultRoleCode '{code}' mapped to this server's '{mapped}' role"
             ));
@@ -1134,7 +1144,10 @@ fn normalize_game_mode(value: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn map_vanilla_role(code: &str) -> &'static str {
+pub(crate) fn map_vanilla_role(code: &str) -> String {
+    if let Some(imported) = crate::roles::canonical(code) {
+        return imported;
+    }
     match code.to_ascii_lowercase().as_str() {
         "admin" => "admin",
         "sumod" | "crmod" | "moderator" => "moderator",
@@ -1143,6 +1156,7 @@ pub(crate) fn map_vanilla_role(code: &str) -> &'static str {
         "spectator" => "spectator",
         _ => "survival",
     }
+    .to_string()
 }
 
 fn is_vanilla_metadata(key: &str) -> bool {
@@ -1566,6 +1580,8 @@ struct FileConfig {
     chat_rate_limit_ms: Option<u64>,
     #[serde(default, alias = "StartupCommands")]
     startup_commands: Option<String>,
+    #[serde(default, alias = "Roles")]
+    roles: Option<serde_json::Value>,
     #[serde(default, alias = "WorldConfig")]
     world_config: Option<VanillaWorldConfig>,
     /// Vanilla keys that are accepted for compatibility but have no matching
@@ -1600,6 +1616,25 @@ struct VanillaWorldConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_custom_vanilla_roles_and_default_role_code() {
+        crate::roles::reset();
+        let file: FileConfig = serde_json::from_str(
+            r#"{
+                "Roles": [
+                    {"Code": "builder", "Name": "Builder", "Privileges": ["chat", "build"]}
+                ],
+                "DefaultRoleCode": "builder"
+            }"#,
+        )
+        .unwrap();
+        let roles = file.roles.as_ref().expect("roles parsed");
+        assert_eq!(crate::roles::install(roles).unwrap(), 1);
+        assert_eq!(map_vanilla_role("builder"), "builder");
+        assert_eq!(map_vanilla_role("suplayer"), "survival");
+        crate::roles::reset();
+    }
 
     #[test]
     fn parses_partial_server_config() {

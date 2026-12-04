@@ -53,6 +53,11 @@ const ALL_PRIVILEGES: &[&str] = &[
 ];
 
 pub fn privileges_for_role(role: &str) -> Vec<String> {
+    if !role.eq_ignore_ascii_case("admin") {
+        if let Some(privileges) = crate::roles::privileges(role) {
+            return privileges;
+        }
+    }
     let mut privileges: Vec<String> = match role {
         "admin" => ALL_PRIVILEGES
             .iter()
@@ -169,6 +174,21 @@ pub const ROLES: &[&str] = &[
     "spectator",
     "guest",
 ];
+
+/// Built-in plus `serverconfig.json`-imported role codes.
+pub fn role_codes() -> Vec<String> {
+    let mut codes: Vec<String> = ROLES.iter().map(|code| (*code).to_string()).collect();
+    codes.extend(crate::roles::extra_codes());
+    codes.sort();
+    codes.dedup();
+    codes
+}
+
+pub fn is_known_role(role: &str) -> bool {
+    role_codes()
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(role))
+}
 
 pub struct CommandSpec {
     pub name: &'static str,
@@ -1509,7 +1529,7 @@ fn cmd_list(ctx: &mut Ctx<'_>, args: &[String]) {
             }
         }
         Some("roles") | Some("r") => {
-            for role in ROLES {
+            for role in role_codes() {
                 ctx.reply(format!("  {role}"));
             }
         }
@@ -5642,11 +5662,11 @@ async fn cmd_role(ctx: &mut Ctx<'_>, args: &[String]) {
     {
         None | Some("list") => {
             ctx.reply("Roles:");
-            for role in ROLES {
-                let privileges = privileges_for_role(role);
+            for role in role_codes() {
+                let privileges = privileges_for_role(&role);
                 ctx.reply(format!(
                     "  {role}: {} privilege(s)",
-                    if role == &"admin" {
+                    if role == "admin" {
                         ALL_PRIVILEGES.len()
                     } else {
                         privileges.len()
@@ -5669,7 +5689,7 @@ async fn cmd_role(ctx: &mut Ctx<'_>, args: &[String]) {
                 ctx.reply("Usage: /role privilege <role>");
                 return;
             };
-            if ROLES.iter().any(|known| known.eq_ignore_ascii_case(role)) {
+            if is_known_role(role) {
                 ctx.reply(format!(
                     "{}: {}",
                     role,
@@ -5689,10 +5709,10 @@ async fn cmd_role(ctx: &mut Ctx<'_>, args: &[String]) {
                 return;
             }
             let role = args[2].to_ascii_lowercase();
-            if !ROLES.iter().any(|known| known.eq_ignore_ascii_case(&role)) {
+            if !is_known_role(&role) {
                 ctx.error(format!(
                     "Unknown role '{role}'. Valid roles: {}",
-                    ROLES.join(", ")
+                    role_codes().join(", ")
                 ));
                 return;
             }
@@ -5710,7 +5730,7 @@ async fn cmd_role(ctx: &mut Ctx<'_>, args: &[String]) {
         Some(token) => {
             if let Some(target) = find_player(ctx.state, token) {
                 ctx.reply(format!("{} has role '{}'.", target.name, target.role()));
-            } else if ROLES.iter().any(|known| known.eq_ignore_ascii_case(token)) {
+            } else if is_known_role(token) {
                 ctx.reply(format!(
                     "{}: {}",
                     token,
@@ -5785,10 +5805,10 @@ async fn cmd_player(ctx: &mut Ctx<'_>, args: &[String]) {
         Some("role") => {
             if let Some(role) = args.get(2) {
                 let role = role.to_ascii_lowercase();
-                if !ROLES.iter().any(|known| known.eq_ignore_ascii_case(&role)) {
+                if !is_known_role(&role) {
                     ctx.error(format!(
                         "Unknown role '{role}'. Valid roles: {}",
-                        ROLES.join(", ")
+                        role_codes().join(", ")
                     ));
                     return;
                 }
@@ -6671,6 +6691,25 @@ mod tests {
         assert!(role_has_privilege("creative", "give"));
         assert_eq!(mode_name(mode_id("creative").unwrap()), "creative");
         assert_eq!(mode_id("sp"), Some(3));
+    }
+
+    #[test]
+    fn imported_vanilla_roles_drive_privileges_and_listing() {
+        crate::roles::install(&serde_json::json!([
+            {
+                "Code": "builder",
+                "Name": "Builder",
+                "PrivilegeLevel": 40,
+                "Privileges": ["chat", "build", "give"]
+            }
+        ]))
+        .unwrap();
+        assert_eq!(privileges_for_role("Builder"), vec!["build", "chat", "give"]);
+        assert!(is_known_role("builder"));
+        assert!(role_codes().iter().any(|code| code == "builder"));
+        assert!(role_has_privilege("builder", "build"));
+        assert!(!role_has_privilege("builder", "controlserver"));
+        crate::roles::reset();
     }
 
     #[tokio::test]
