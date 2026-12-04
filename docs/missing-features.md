@@ -90,7 +90,7 @@ startup warning; the comment explains the missing subsystem.
 | `MaxMainThreadBlockTicks`, `BlockTickInterval` | Block ticks are fixed at 10 Hz and capped per simulation pass; the chunk range and sample count are configurable. |
 | `SkipEveryChunkRow`, `SkipEveryChunkRowWidth` | No chunk-row skipping; streaming radius is controlled by `chunk_radius`/`flat_radius`. |
 | `ModPaths`, `ModIdWhiteList`, `ModIdBlackList`, `DisableModSafetyCheck`, `DisableAutoRemap` | No vanilla mod loader, mod asset merge, or save remap support. Vanilla mods are intentionally unsupported; native Rust server modding is planned ([FAQ](../FAQ.md)). |
-| `AntiAbuse*` | No vanilla block-burst anti-abuse system. This server has its own melee/projectile cooldowns. |
+| `AntiAbuse*` | `AntiAbuse` (Off/Basic), `AntiAbuseBufferSize`, `AntiAbuseTriggerOnBlockBreakCount`, `AntiAbuseTriggerOnDurationMs` and `AntiAbuseBlockBurstAbuseBanDays` drive the vanilla block-break burst monitor (ring buffer, 1 s check, timed ban and disconnect). The `Basic` interaction-range half is not enforced; edits go through this server's own block pipeline. |
 | `HostedMode`, `HostedModeAllowMods` | No hosted-mode feature gating. |
 | `DefaultSpawn` | Obsolete in vanilla; spawns come from the save or `spawn_*` plus bed spawns. |
 | `ConfigVersion`, `FileEditWarning`, `LastLaunchMods`, `LastLaunchPlaystyle`, `ServerIdentifier`, `VhIdentifier`, `ServerLanguage`, `MasterserverUrl`, `ModDbUrl` | Metadata accepted for compatibility; values are preserved only in the file. |

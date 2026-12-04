@@ -2740,6 +2740,8 @@ pub struct ServerState {
     pub master_server: Arc<crate::heartbeat::MasterServer>,
     /// Vanilla `/LogBlockBreakPlace` audit log.
     pub block_log: Arc<crate::blocklog::BlockLog>,
+    /// Vanilla `PlayerAntiAbuseMonitor` block-break burst detection.
+    pub anti_abuse: Arc<crate::antiabuse::AntiAbuse>,
     /// Vanilla calendar-time climate (seasons, day/night, weather rainfall).
     pub climate: crate::climate::WorldClimate,
     /// Vanilla hourly snow accumulation snapshots and per-chunk snow depth.
@@ -2948,6 +2950,13 @@ impl ServerState {
             &logs_dir,
             config.log_file_split_after_line,
         ));
+        let anti_abuse = Arc::new(crate::antiabuse::AntiAbuse::from_mode(
+            &config.anti_abuse,
+            config.anti_abuse_buffer_size,
+            config.anti_abuse_trigger_on_block_break_count,
+            config.anti_abuse_trigger_on_duration_ms,
+            config.anti_abuse_block_burst_abuse_ban_days,
+        ));
         Self {
             config,
             fixtures,
@@ -2983,6 +2992,7 @@ impl ServerState {
             allow_lan,
             master_server,
             block_log,
+            anti_abuse,
             climate,
             snow,
             groups,
@@ -4137,6 +4147,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                 .and_then(|block| block.code.clone())
                                 .unwrap_or_default();
                             state.block_log.removed(&handle.name, &code, pos);
+                            state.anti_abuse.record(&handle.uid);
                         }
                         state.worldsim.on_block_broken(&state, pos, break_id);
                         if broken_crop {
@@ -6902,6 +6913,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
         state.generic.dismount_boat(client_id, &player, &state);
     }
     if let Some(handle) = state.world.remove_player(client_id) {
+        state.anti_abuse.note_logout(&handle.uid);
         state.mobs.close_trades_for_player(&handle.uid);
         if let Some(stack) = state.auctions.leave(&handle.uid) {
             spawn_player_drop(&state, &handle, stack);

@@ -38,6 +38,10 @@
   the player is in creative mode or an admin granted `allowcharselonce`, and
   joins grant the vanilla one-free/`allowClassChangeAfterMonths` allowance.
   First-join and last-selection timestamps persist in the world state.
+- Anti-abuse burst monitor: `AntiAbuse` (Off/Basic), buffer size, trigger
+  count/duration and ban days are mapped from `serverconfig.json`. Breaks are
+  recorded per player, checked every second, and a burst inside the window
+  adds a timed ban and disconnects the player (gamemode/controlserver exempt).
 - `/wgen structures list [index]`: metadata comes from the lazily initialized
   worldgen worker (`StructureGen`), matching the vanilla two-line listing and
   per-structure schematic-file listing. Structure spawning and `testvillage`
@@ -74,6 +78,28 @@
   the runtime-partial systems (dynamic relighting, scripted boss phases,
   save repair, 1k-player validation) are untouched.
 
+
+## Parity closeout: repair, audit log, roles and structure listing (2026-12-04)
+
+- Vanilla save repair: `RepairMode`, `AnalyzeMode`, `RegenerateCorruptChunks`
+  and `CorruptionProtection` are mapped. The opt-in startup scan uses the
+  loader's decoders for `chunk`, `mapchunk` and `mapregion`; repair deletes
+  corrupt rows for worldgen, analyze only logs, and SQLite `cell_size_check`
+  is enabled on the save connections.
+- Block audit log: `LogBlockBreakPlace` writes vanilla-shaped `[Build]` lines
+  to `Logs/server-build.log` for player breaks (including felled trees) and
+  placements; `LogFileSplitAfterLine` rotates to `server-build-N.log`.
+- Custom roles: `serverconfig.json` `Roles` are imported into a process-wide
+  registry and drive privilege checks, `/role` listing and `DefaultRoleCode`.
+- `/wgen structures list [index]` is served from the lazily initialized
+  worldgen worker and matches the vanilla listing shape. Structure spawning
+  still needs a live schematic-paste adapter.
+- `SpawnCapPlayerScaling` drives both spawner caps; `EntityEidolon` ignores
+  thrown boulders, scales damage by nearby survival players, suppresses
+  knockback and duplicates drops per hurt player.
+- Remaining large gaps: `/npc` `EntityAnimalBot` command engine, eidolon/erel
+  scripted phases, `/wgen` debug bitmaps/testvillage/spawn, dynamic
+  relighting, AntiAbuse burst bans, zone actors and 1,000-player validation.
 
 ## Worldgen memory: lazy init + idle unload (2026-11-29)
 

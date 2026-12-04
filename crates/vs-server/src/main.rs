@@ -2,6 +2,7 @@ mod ai;
 mod auction;
 mod aiming;
 mod binary;
+mod antiabuse;
 mod blocklog;
 mod blocks;
 mod chunkcache;
@@ -2067,6 +2068,18 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
                 clock_world.total_seconds_start(),
             );
             clock_world.broadcast(&packet, None);
+        }
+    });
+
+    // Vanilla `PlayerAntiAbuseMonitor` ticks every second.
+    let anti_abuse_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            let compress = anti_abuse_state.config.compress_packets();
+            anti_abuse_state.anti_abuse.check(&anti_abuse_state.world, compress);
         }
     });
 

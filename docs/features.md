@@ -72,6 +72,7 @@ approximations.
 | UPnP port mapping | Implemented | IGD discovery, TCP/UDP mappings, 600 s lease renewal and `/upnp` |
 | Resource shutdown guards | Implemented | Disk-space startup check, 90%/100% memory warning/soft-stop and error-count soft-stop |
 | Custom vanilla roles | Implemented | `Roles` from `serverconfig.json` drive privilege checks, `/role` listing and `DefaultRoleCode` |
+| Anti-abuse monitor | Implemented | `AntiAbuse` block-break burst detection with ring buffer, timed ban and disconnect (`Basic` range checks remain server-specific) |
 | Block audit log | Implemented | `LogBlockBreakPlace` writes `Logs/server-build.log` with vanilla line shape and rotation |
 | Master-server advertisement | Implemented | Vanilla register/heartbeat (120 s)/unregister against `MasterserverUrl` |
 | Zone actors and cross-zone handoff | Missing | Mobs/entities are not yet split into independent zone simulations |

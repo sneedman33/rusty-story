@@ -84,6 +84,38 @@ pub struct Config {
     #[arg(long, env = "VS_SPAWN_CAP_PLAYER_SCALING", default_value_t = 0.5)]
     pub spawn_cap_player_scaling: f32,
 
+    /// Vanilla `AntiAbuse`: `Off` or `Basic` (block-break burst monitor).
+    #[arg(long, env = "VS_ANTI_ABUSE", default_value = "Off")]
+    pub anti_abuse: String,
+
+    /// Vanilla `AntiAbuseBufferSize`: ring-buffer size per player.
+    #[arg(long, env = "VS_ANTI_ABUSE_BUFFER_SIZE", default_value_t = 100)]
+    pub anti_abuse_buffer_size: usize,
+
+    /// Vanilla `AntiAbuseTriggerOnBlockBreakCount`.
+    #[arg(
+        long,
+        env = "VS_ANTI_ABUSE_TRIGGER_ON_BLOCK_BREAK_COUNT",
+        default_value_t = 40
+    )]
+    pub anti_abuse_trigger_on_block_break_count: usize,
+
+    /// Vanilla `AntiAbuseTriggerOnDurationMs`.
+    #[arg(
+        long,
+        env = "VS_ANTI_ABUSE_TRIGGER_ON_DURATION_MS",
+        default_value_t = 2000
+    )]
+    pub anti_abuse_trigger_on_duration_ms: i64,
+
+    /// Vanilla `AntiAbuseBlockBurstAbuseBanDays`.
+    #[arg(
+        long,
+        env = "VS_ANTI_ABUSE_BLOCK_BURST_ABUSE_BAN_DAYS",
+        default_value_t = 14.0
+    )]
+    pub anti_abuse_block_burst_abuse_ban_days: f64,
+
     /// Log block break/place events to `Logs/server-build.log`.
     #[arg(long, env = "VS_LOG_BLOCK_BREAK_PLACE", default_value_t = false)]
     pub log_block_break_place: bool,
@@ -700,6 +732,23 @@ pub fn apply_file() -> Result<LoadedConfig> {
     applied += usize::from(apply_value(
         "VS_SPAWN_CAP_PLAYER_SCALING",
         &file.spawn_cap_player_scaling,
+    ));
+    applied += usize::from(apply_value("VS_ANTI_ABUSE", &file.anti_abuse));
+    applied += usize::from(apply_value(
+        "VS_ANTI_ABUSE_BUFFER_SIZE",
+        &file.anti_abuse_buffer_size,
+    ));
+    applied += usize::from(apply_value(
+        "VS_ANTI_ABUSE_TRIGGER_ON_BLOCK_BREAK_COUNT",
+        &file.anti_abuse_trigger_on_block_break_count,
+    ));
+    applied += usize::from(apply_value(
+        "VS_ANTI_ABUSE_TRIGGER_ON_DURATION_MS",
+        &file.anti_abuse_trigger_on_duration_ms,
+    ));
+    applied += usize::from(apply_value(
+        "VS_ANTI_ABUSE_BLOCK_BURST_ABUSE_BAN_DAYS",
+        &file.anti_abuse_block_burst_abuse_ban_days,
     ));
     applied += usize::from(apply_value(
         "VS_LOG_BLOCK_BREAK_PLACE",
@@ -1365,6 +1414,16 @@ struct FileConfig {
     corruption_protection: Option<bool>,
     #[serde(default, alias = "SpawnCapPlayerScaling")]
     spawn_cap_player_scaling: Option<f32>,
+    #[serde(default, alias = "AntiAbuse")]
+    anti_abuse: Option<String>,
+    #[serde(default, alias = "AntiAbuseBufferSize")]
+    anti_abuse_buffer_size: Option<usize>,
+    #[serde(default, alias = "AntiAbuseTriggerOnBlockBreakCount")]
+    anti_abuse_trigger_on_block_break_count: Option<usize>,
+    #[serde(default, alias = "AntiAbuseTriggerOnDurationMs")]
+    anti_abuse_trigger_on_duration_ms: Option<i64>,
+    #[serde(default, alias = "AntiAbuseBlockBurstAbuseBanDays")]
+    anti_abuse_block_burst_abuse_ban_days: Option<f64>,
     #[serde(default, alias = "LogBlockBreakPlace")]
     log_block_break_place: Option<bool>,
     #[serde(default, alias = "LogFileSplitAfterLine")]
@@ -1616,6 +1675,25 @@ struct VanillaWorldConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_anti_abuse_keys() {
+        let file: FileConfig = serde_json::from_str(
+            r#"{
+                "AntiAbuse": "Basic",
+                "AntiAbuseBufferSize": 50,
+                "AntiAbuseTriggerOnBlockBreakCount": 20,
+                "AntiAbuseTriggerOnDurationMs": 1500,
+                "AntiAbuseBlockBurstAbuseBanDays": 7.5
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(file.anti_abuse.as_deref(), Some("Basic"));
+        assert_eq!(file.anti_abuse_buffer_size, Some(50));
+        assert_eq!(file.anti_abuse_trigger_on_block_break_count, Some(20));
+        assert_eq!(file.anti_abuse_trigger_on_duration_ms, Some(1500));
+        assert_eq!(file.anti_abuse_block_burst_abuse_ban_days, Some(7.5));
+    }
 
     #[test]
     fn imports_custom_vanilla_roles_and_default_role_code() {
