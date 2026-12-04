@@ -916,8 +916,10 @@ startup warning; the comment explains the missing subsystem.
   "inactive" start state still needs the boss behaviour that wakes the
   eidolon. The erel now runs `flywander`, `flycircle`, `flycircleifentity`,
   `flycircletarget`, `flyswoopattack`, `flydiveattack` and
-  `firefeathersattack` (all seven flight tasks); its tower boss mode,
-  `annoyed`/`flyleave` trigger and dimension switching are still missing.
+  `firefeathersattack` (all seven flight tasks), uses its 1024-block
+  simulation range/always-active flag, applies the nearby-survival-player
+  damage divisor and protects its last health point. Tower boss mode,
+  `annoyed`/`flyleave` activation and dimension switching are still missing.
   Screen shake from the slam has no packet in this port yet.
 - **Mob animation trees** — movement/attack animations come from the active
   AI task (Walk/Canter/Run/attack-withwindup), with metadata speed overrides,

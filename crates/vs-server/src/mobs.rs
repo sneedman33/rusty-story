@@ -32,6 +32,15 @@ use crate::treeattr::{self, Attr, Tree};
 use crate::world::{Position, World};
 
 const MOB_SIMULATION_RANGE: i32 = 128;
+
+/// `EntityErel.SimulationRange` is 1024 and `AlwaysActive` is true.
+fn simulation_range(def: &MobDefinition) -> i32 {
+    if def.class == "EntityErel" {
+        1024
+    } else {
+        MOB_SIMULATION_RANGE
+    }
+}
 const GRAVITY: f64 = 18.0;
 const TERMINAL_VELOCITY: f64 = 50.0;
 /// Initial upward speed for a one-block step at the 10 Hz mob step. Discrete
@@ -1919,7 +1928,7 @@ impl MobManager {
             &packets::entity_spawn(vec![proto::Entity {
                 entity_type: Some(code.to_string()),
                 entity_id: Some(entity_id),
-                simulation_range: Some(MOB_SIMULATION_RANGE),
+                simulation_range: Some(simulation_range(&mob.def)),
                 data: Some(data.to_vec()),
             }]),
             self.compress,
@@ -2437,7 +2446,7 @@ impl MobManager {
                 (dx * dx + dy * dy + dz * dz <= radius_sq).then(|| proto::Entity {
                     entity_type: Some(mob.def.code.clone()),
                     entity_id: Some(mob.entity_id),
-                    simulation_range: Some(MOB_SIMULATION_RANGE),
+                    simulation_range: Some(simulation_range(&mob.def)),
                     data: Some(mob.data().to_vec()),
                 })
             })
@@ -2473,7 +2482,7 @@ impl MobManager {
         let entity = proto::Entity {
             entity_type: Some(mob.def.code.clone()),
             entity_id: Some(mob.entity_id),
-            simulation_range: Some(MOB_SIMULATION_RANGE),
+            simulation_range: Some(simulation_range(&mob.def)),
             data: Some(mob.data().to_vec()),
         };
         Some(packets::frame(&packets::entity_spawn(vec![entity]), self.compress).into())
@@ -2806,6 +2815,16 @@ impl MobManager {
             let divisor = 1.0 + (((nearby.saturating_sub(1)) / 2) as f32).sqrt();
             damage /= divisor;
             knockback_strength = 0.0;
+        } else if mob.def.class == "EntityErel" {
+            // `EntityErel.ReceiveDamage`: nearby survival players divide the
+            // hit and the last health point is protected (the erel is only
+            // killable through its scripted story fight).
+            let nearby = self.nearby_survival_players(mob.position());
+            let divisor = 1.0 + (((nearby.saturating_sub(1)) / 4) as f32).sqrt();
+            damage /= divisor;
+            if runtime.health - damage < 0.0 {
+                damage = (runtime.health - 1.0).max(0.0);
+            }
         }
         if runtime.behavior.health_state == 0 {
             if let Some(config) = mob.def.behavior("mortallywoundable") {
@@ -3081,7 +3100,8 @@ impl MobManager {
                     })
                     .fold(f64::INFINITY, f64::min)
             };
-            let active = nearest < vanilla::SIMULATION_RANGE * vanilla::SIMULATION_RANGE;
+            let active = mob.def.class == "EntityErel"
+                || nearest < vanilla::SIMULATION_RANGE * vanilla::SIMULATION_RANGE;
             let lifecycle_done = self.update_lifecycle(
                 mob,
                 &mut runtime,

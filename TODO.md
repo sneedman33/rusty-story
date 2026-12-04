@@ -74,7 +74,10 @@
   `flycircletarget`, `flyswoopattack`, `flydiveattack`,
   `firefeathersattack`). Flying agents no longer apply gravity, so
   `Controls.WalkVector` drives `PModuleInAir` like vanilla. Tower boss mode,
-  `annoyed`/flyleave activation and dimension switching remain.
+  `annoyed`/flyleave activation and dimension switching remain. Erel damage
+  now scales with nearby survival players and protects its last health point,
+  and its 1024-block simulation range/always-active flag match
+  `EntityErel`.
 - Block audit logging: `LogBlockBreakPlace` writes vanilla-shaped
   `d.M.yyyy HH:mm:ss [Build] player placed/removed ... at x/y/z` lines to
   `Logs/server-build.log` for player breaks (including felled trees) and
