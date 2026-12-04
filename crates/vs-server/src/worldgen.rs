@@ -850,6 +850,8 @@ struct GenWorker {
     snow_block_id: i32,
     snow_max_temp: i32,
     snow_transition: i32,
+    skip_every_chunk_row: i32,
+    skip_every_chunk_row_width: i32,
     meta: SchematicMetaBlocks,
     flags: Arc<GenerationFlags>,
 
@@ -1255,6 +1257,8 @@ impl GenWorker {
             snow_block_id,
             snow_max_temp,
             snow_transition,
+            skip_every_chunk_row: config.skip_every_chunk_row.max(0),
+            skip_every_chunk_row_width: config.skip_every_chunk_row_width.max(0),
             meta,
             flags,
             region_maps: HashMap::from([(initial_region, initial_maps)]),
@@ -2448,11 +2452,26 @@ impl GenWorker {
         for key in requested.iter().copied() {
             if installed.insert((key.0, key.2)) {
                 if let Some(column) = self.column_world.column(key.0, key.2) {
-                    self.world.set_generated_column(
-                        key.0,
-                        key.2,
-                        generated_chunk_data(column, key.0, key.2),
-                    );
+                    let skip = self.skip_every_chunk_row > 0
+                        && key.0.rem_euclid(
+                            self.skip_every_chunk_row + self.skip_every_chunk_row_width,
+                        ) < self.skip_every_chunk_row_width;
+                    if skip {
+                        // Vanilla leaves skipped rows as empty, sunlight-only
+                        // chunks; do not expose the generated terrain through
+                        // collision, snow or random ticks.
+                        self.world.set_generated_column(
+                            key.0,
+                            key.2,
+                            crate::world::GeneratedChunkData::default(),
+                        );
+                    } else {
+                        self.world.set_generated_column(
+                            key.0,
+                            key.2,
+                            generated_chunk_data(column, key.0, key.2),
+                        );
+                    }
                 }
             }
         }
@@ -2499,6 +2518,8 @@ impl GenWorker {
         }
         let assets = &self.assets;
         let light_ref = &light;
+        let skip_every = self.skip_every_chunk_row;
+        let skip_width = self.skip_every_chunk_row_width;
         let encoded = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(thread_count);
             for queue in queues {
@@ -2521,6 +2542,8 @@ impl GenWorker {
                                 key,
                                 &column.column,
                                 column_light,
+                                skip_every,
+                                skip_width,
                                 &mut unknown,
                                 &mut meta,
                                 &mut seen,
@@ -3560,11 +3583,17 @@ impl GenWorker {
         key: ChunkKey,
         column: &ChunkColumn,
         column_light: Option<&[u8]>,
+        skip_every: i32,
+        skip_width: i32,
         unknown_blocks: &mut HashSet<i32>,
         meta_blocks: &mut HashSet<String>,
         seen: &mut [u32],
         stamp: u32,
     ) -> proto::ServerChunk {
+        // `SkipEveryChunkRow`: vanilla leaves matching chunk-X rows empty
+        // (sunlight only) without running worldgen passes.
+        let skip = skip_every > 0
+            && key.0.rem_euclid(skip_every + skip_width) < skip_width;
         let sections = (column.map_size_y.div_euclid(CHUNK_SIZE)).max(0) as i32;
         let section = key.1.clamp(0, sections.saturating_sub(1));
         let base_y = section * CHUNK_SIZE;
@@ -3581,6 +3610,10 @@ impl GenWorker {
         liquids.extend_from_slice(fluid);
         if liquids.len() < BLOCKS_PER_CHUNK {
             liquids.resize(BLOCKS_PER_CHUNK, 0);
+        }
+        if skip {
+            blocks.fill(0);
+            liquids.fill(0);
         }
         let empty = blocks.iter().all(|id| *id == 0) && liquids.iter().all(|id| *id == 0);
         let mut unique_ids = Vec::with_capacity(64);
@@ -3612,9 +3645,12 @@ impl GenWorker {
         // instead of turning into black patches.
         let section_start = (base_y * CHUNK_SIZE * CHUNK_SIZE) as usize;
         let section_end = section_start + BLOCKS_PER_CHUNK;
-        let (light, light_sat) = match column_light
-            .and_then(|column_light| column_light.get(section_start..section_end))
-        {
+        let (light, light_sat) = if skip {
+            encode_light_section(&vec![31u8; BLOCKS_PER_CHUNK])
+        } else {
+            match column_light
+                .and_then(|column_light| column_light.get(section_start..section_end))
+            {
             Some(section) => encode_light_section(section),
             None => {
                 tracing::debug!(
@@ -3625,11 +3661,12 @@ impl GenWorker {
                 );
                 fallback_light_section(column, base_y)
             }
+            }
         };
 
         let mut decors_pos = Vec::new();
         let mut decors_ids = Vec::new();
-        for ((x, y, z, face), id) in &column.decor {
+        for ((x, y, z, face), id) in column.decor.iter().filter(|_| !skip) {
             if *y as i32 >= base_y && (*y as i32) < base_y + CHUNK_SIZE {
                 let index =
                     ((*y as i32 - base_y) * CHUNK_SIZE + *z as i32) * CHUNK_SIZE + *x as i32;
@@ -3638,7 +3675,7 @@ impl GenWorker {
             }
         }
         let mut block_entities = Vec::new();
-        for ((x, y, z), data) in &column.block_entities {
+        for ((x, y, z), data) in column.block_entities.iter().filter(|_| !skip) {
             if *y as i32 >= base_y && (*y as i32) < base_y + CHUNK_SIZE {
                 let index =
                     ((*y as i32 - base_y) * CHUNK_SIZE + *z as i32) * CHUNK_SIZE + *x as i32;

@@ -1420,7 +1420,8 @@ impl WorldSim {
         }
         // A hard cap prevents an accidental fluid flood from stalling the
         // whole async runtime. Leftover entries are requeued for the next tick.
-        let overflow: Vec<_> = due.drain(8192.min(due.len())..).collect();
+        let cap = state.config.max_main_thread_block_ticks.max(1);
+        let overflow: Vec<_> = due.drain(cap.min(due.len())..).collect();
         for key in due {
             match key.kind {
                 TickKind::Fluid => self.tick_fluid(state, key.pos),
@@ -1434,7 +1435,8 @@ impl WorldSim {
         }
         self.tick_cave_in_layers(state);
         self.tick_pumpkins(state);
-        if now % 10 == 0 {
+        let interval_ticks = (state.config.block_tick_interval_ms.max(100) / 100) as u64;
+        if interval_ticks > 0 && now % interval_ticks == 0 {
             self.random_tick(state);
         }
     }
@@ -1478,9 +1480,22 @@ impl WorldSim {
         } else {
             1.0
         };
-        let samples = state.config.random_block_ticks_per_chunk.max(1);
+        // Vanilla `tickChunk`: `samples = RandomBlockTicksPerChunk *
+        // Calendar.SpeedOfTime / 60`, with the fractional part rolled once per
+        // chunk. `time_scale` is in-game seconds per real second; 30 matches
+        // the vanilla default SpeedOfTime of 60 with calendar speed 0.5.
+        let time_scale = state
+            .world
+            .effective_time_scale(state.config.time_scale)
+            .max(0) as f32;
+        let samples = (state.config.random_block_ticks_per_chunk as f32 * time_scale / 30.0)
+            .max(0.0);
+        let base_samples = samples.floor() as u32;
+        let fraction = samples - base_samples as f32;
         for chunk in chunks {
-            for _ in 0..samples {
+            let roll = (self.next_rand() >> 11) as f64 / (1u64 << 53) as f64;
+            let extra = u32::from(roll < f64::from(fraction));
+            for _ in 0..base_samples + extra {
                 let x = chunk.0 * 32 + (self.next_rand() % 32) as i32;
                 let y = chunk.1 * 32 + (self.next_rand() % 32) as i32;
                 let z = chunk.2 * 32 + (self.next_rand() % 32) as i32;

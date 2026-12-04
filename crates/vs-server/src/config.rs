@@ -208,13 +208,29 @@ pub struct Config {
     #[arg(long, env = "VS_PROPICK_NODE_SEARCH_RADIUS", default_value_t = 6)]
     pub propick_node_search_radius: i32,
 
-    /// Chunk radius around players that receives random block ticks.
-    #[arg(long, env = "VS_BLOCK_TICK_CHUNK_RANGE", default_value_t = 1)]
+    /// Vanilla `MaxMainThreadBlockTicks`: cap on queued block ticks per pass.
+    #[arg(long, env = "VS_MAX_MAIN_THREAD_BLOCK_TICKS", default_value_t = 10_000)]
+    pub max_main_thread_block_ticks: usize,
+
+    /// Vanilla `BlockTickChunkRange`: chunk radius that receives random ticks.
+    #[arg(long, env = "VS_BLOCK_TICK_CHUNK_RANGE", default_value_t = 5)]
     pub block_tick_chunk_range: i32,
 
-    /// Random block samples per active chunk per second.
-    #[arg(long, env = "VS_RANDOM_BLOCK_TICKS_PER_CHUNK", default_value_t = 4)]
+    /// Vanilla `RandomBlockTicksPerChunk`: samples per chunk per block tick.
+    #[arg(long, env = "VS_RANDOM_BLOCK_TICKS_PER_CHUNK", default_value_t = 16)]
     pub random_block_ticks_per_chunk: u32,
+
+    /// Vanilla `SkipEveryChunkRow`: skip generation for chunk-X rows (debug).
+    #[arg(long, env = "VS_SKIP_EVERY_CHUNK_ROW", default_value_t = 0)]
+    pub skip_every_chunk_row: i32,
+
+    /// Vanilla `SkipEveryChunkRowWidth`: generated rows between skipped rows.
+    #[arg(long, env = "VS_SKIP_EVERY_CHUNK_ROW_WIDTH", default_value_t = 0)]
+    pub skip_every_chunk_row_width: i32,
+
+    /// Vanilla `BlockTickInterval`: milliseconds between block simulation ticks.
+    #[arg(long, env = "VS_BLOCK_TICK_INTERVAL", default_value_t = 300)]
+    pub block_tick_interval_ms: i64,
 
     /// Newline-separated console commands run once after startup.
     #[arg(long, env = "VS_STARTUP_COMMANDS", default_value = "")]
@@ -801,6 +817,22 @@ pub fn apply_file() -> Result<LoadedConfig> {
     applied += usize::from(apply_value(
         "VS_PROPICK_NODE_SEARCH_RADIUS",
         &file.propick_node_search_radius,
+    ));
+    applied += usize::from(apply_value(
+        "VS_MAX_MAIN_THREAD_BLOCK_TICKS",
+        &file.max_main_thread_block_ticks,
+    ));
+    applied += usize::from(apply_value(
+        "VS_SKIP_EVERY_CHUNK_ROW",
+        &file.skip_every_chunk_row,
+    ));
+    applied += usize::from(apply_value(
+        "VS_SKIP_EVERY_CHUNK_ROW_WIDTH",
+        &file.skip_every_chunk_row_width,
+    ));
+    applied += usize::from(apply_value(
+        "VS_BLOCK_TICK_INTERVAL",
+        &file.block_tick_interval_ms,
     ));
     applied += usize::from(apply_value(
         "VS_BLOCK_TICK_CHUNK_RANGE",
@@ -1631,6 +1663,14 @@ struct FileConfig {
     allow_deathwaypointing: Option<bool>,
     #[serde(default, alias = "PropickNodeSearchRadius")]
     propick_node_search_radius: Option<i32>,
+    #[serde(default, alias = "MaxMainThreadBlockTicks")]
+    max_main_thread_block_ticks: Option<usize>,
+    #[serde(default, alias = "SkipEveryChunkRow")]
+    skip_every_chunk_row: Option<i32>,
+    #[serde(default, alias = "SkipEveryChunkRowWidth")]
+    skip_every_chunk_row_width: Option<i32>,
+    #[serde(default, alias = "BlockTickInterval")]
+    block_tick_interval_ms: Option<i64>,
     #[serde(default, alias = "BlockTickChunkRange")]
     block_tick_chunk_range: Option<i32>,
     #[serde(default, alias = "RandomBlockTicksPerChunk")]

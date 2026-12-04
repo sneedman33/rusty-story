@@ -38,6 +38,14 @@
   the player is in creative mode or an admin granted `allowcharselonce`, and
   joins grant the vanilla one-free/`allowClassChangeAfterMonths` allowance.
   First-join and last-selection timestamps persist in the world state.
+- Chunk-row skipping: `SkipEveryChunkRow`/`SkipEveryChunkRowWidth` emit empty
+  sunlight-only chunks for matching chunk-X rows, matching the vanilla
+  `PopulateChunk` branch, and hide the skipped terrain from collision, snow
+  and random ticks.
+- Block simulation cadence: `BlockTickInterval` (default 300 ms),
+  `BlockTickChunkRange` (default 5), `RandomBlockTicksPerChunk` (default 16,
+  scaled by `SpeedOfTime / 60`) and `MaxMainThreadBlockTicks` now drive the
+  random-tick loop instead of a fixed 1 s / 4-sample approximation.
 - Anti-abuse burst monitor: `AntiAbuse` (Off/Basic), buffer size, trigger
   count/duration and ban days are mapped from `serverconfig.json`. Breaks are
   recorded per player, checked every second, and a burst inside the window

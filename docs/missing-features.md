@@ -53,7 +53,8 @@ reported once at startup and listed below.
 | `WorldConfig.WorldConfiguration.gameMode` | `game_mode` |
 | `WorldConfig.WorldConfiguration.allowLandClaiming` | `land_claims` |
 | `AllowFireSpread`, `AllowFallingBlocks` | `allow_fire_spread`, `allow_falling_blocks` |
-| `BlockTickChunkRange`, `RandomBlockTicksPerChunk` | `worldsim` tick radius and samples per chunk |
+| `SkipEveryChunkRow`, `SkipEveryChunkRowWidth` | `skip_every_chunk_row`, `skip_every_chunk_row_width`; matching chunk-X rows are generated as empty sunlight-only chunks and are not exposed to collision, snow or random ticks |
+| `BlockTickChunkRange`, `RandomBlockTicksPerChunk`, `BlockTickInterval`, `MaxMainThreadBlockTicks` | `worldsim` tick radius, samples per chunk per tick (scaled by calendar speed like `SpeedOfTime / 60`), tick interval and per-pass queue cap |
 | `WorldConfig.WorldConfiguration.allowCropDeath` | `allow_crop_death` |
 | `WorldConfig.WorldConfiguration.deathPunishment` | `death_punishment` (`drop`/`keep`) |
 | `WorldConfig.WorldConfiguration.allowMap` | `allow_map` |
@@ -88,8 +89,6 @@ startup warning; the comment explains the missing subsystem.
 | --- | --- |
 | `EntityDebugMode` | Vanilla only enables `PhysicsManager` collision-debug traces; it has no gameplay effect. |
 | `TickTime` | Vanilla only lengthens the main-thread sleep when no clients are connected; the Rust loops are fixed-rate and already idle cheaply. |
-| `MaxMainThreadBlockTicks`, `BlockTickInterval` | Block ticks are fixed at 10 Hz and capped per simulation pass; the chunk range and sample count are configurable. |
-| `SkipEveryChunkRow`, `SkipEveryChunkRowWidth` | No chunk-row skipping; streaming radius is controlled by `chunk_radius`/`flat_radius`. |
 | `ModPaths`, `ModIdWhiteList`, `ModIdBlackList`, `DisableModSafetyCheck`, `DisableAutoRemap` | No vanilla mod loader, mod asset merge, or save remap support. Vanilla mods are intentionally unsupported; native Rust server modding is planned ([FAQ](../FAQ.md)). |
 | `HostedMode`, `HostedModeAllowMods` | No hosted-mode feature gating. |
 | `DefaultSpawn` | Obsolete in vanilla; spawns come from the save or `spawn_*` plus bed spawns. |
