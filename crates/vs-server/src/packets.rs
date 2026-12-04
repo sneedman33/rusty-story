@@ -1009,6 +1009,16 @@ pub fn ping() -> proto::Server {
     }
 }
 
+/// `ServerSystemNotifyPing.BroadcastPlayerPings`: every connected client's
+/// measured ping in milliseconds. The client renders the player-list latency.
+pub fn player_ping(client_ids: Vec<i32>, pings: Vec<i32>) -> proto::Server {
+    proto::Server {
+        id: Some(proto::server_id::PLAYER_PING),
+        player_ping: Some(proto::ServerPlayerPing { client_ids, pings }),
+        ..Default::default()
+    }
+}
+
 pub fn request_position_tcp() -> proto::Server {
     proto::Server {
         id: Some(proto::server_id::REQUEST_POSITION_TCP),
@@ -1457,6 +1467,16 @@ mod tests {
                 .any(|window| window == [0x10, 0xff, 0xff, 0xff, 0xff, 0x0f]),
             "lives_left must use the 5-byte unsigned varint, not a signed 10-byte varint"
         );
+    }
+
+    #[test]
+    fn player_ping_uses_vanilla_repeated_fields() {
+        let wire = encode(&player_ping(vec![1, 2], vec![30, 40]));
+        let decoded = proto::Server::decode(wire.as_slice()).unwrap();
+        assert_eq!(decoded.id, Some(proto::server_id::PLAYER_PING));
+        let ping = decoded.player_ping.expect("player ping");
+        assert_eq!(ping.client_ids, vec![1, 2]);
+        assert_eq!(ping.pings, vec![30, 40]);
     }
 
     #[test]

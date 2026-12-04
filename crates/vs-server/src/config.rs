@@ -4,6 +4,19 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use serde::Deserialize;
 
+/// Format a TCP/UDP bind address. Vanilla binds `IPv6Any` with dual mode when
+/// the configured address is the wildcard `0.0.0.0`, so IPv4 and IPv6 clients
+/// share the same port.
+pub fn bind_address(bind: &str, port: u16) -> String {
+    if bind == "0.0.0.0" {
+        format!("[::]:{port}")
+    } else if bind.contains(':') && !bind.starts_with('[') {
+        format!("[{bind}]:{port}")
+    } else {
+        format!("{bind}:{port}")
+    }
+}
+
 /// Rusty Story: protocol-compatible Vintage Story 1.22.7 server.
 #[derive(Debug, Clone, Parser)]
 #[command(name = "vs-server", version, about)]

@@ -35,6 +35,7 @@ mod official;
 mod outbound;
 mod outfits;
 mod packets;
+mod pmp;
 mod persistence;
 mod positions;
 mod projectiles;
@@ -1236,8 +1237,17 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         }
     }
 
-    let address = format!("{}:{}", config.bind, config.port);
-    let listener = TcpListener::bind(&address).await?;
+    let address = crate::config::bind_address(&config.bind, config.port);
+    let listener = match TcpListener::bind(&address).await {
+        Ok(listener) => listener,
+        // Some hosts disable IPv6. Fall back to the old IPv4 wildcard rather
+        // than refusing to start.
+        Err(err) if config.bind == "0.0.0.0" => {
+            warn!("dual-stack TCP bind on {address} failed: {err}; using 0.0.0.0");
+            TcpListener::bind(format!("0.0.0.0:{}", config.port)).await?
+        }
+        Err(err) => return Err(err.into()),
+    };
     info!(
         "Vintage Story 1.22.7 compatible server listening on {} (network version 1.22.6)",
         listener.local_addr()?
@@ -2189,6 +2199,7 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
     }
     crate::monitor::start(Arc::clone(&state));
     crate::heartbeat::start(Arc::clone(&state));
+    crate::session::spawn_player_ping_broadcast(Arc::clone(&state));
 
     // Save on Ctrl-C / SIGTERM because RUN.sh execs this process directly.
     let ctrl_state = Arc::clone(&state);

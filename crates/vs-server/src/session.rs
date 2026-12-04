@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
@@ -3267,6 +3267,14 @@ fn configured_spawn_position(state: &ServerState) -> Position {
     }
 }
 
+/// Per-connection keepalive state mirroring vanilla `Ping`.
+#[derive(Default)]
+struct ClientPingState {
+    sent_ms: AtomicU64,
+    replied: AtomicBool,
+    rtt_ms: AtomicI32,
+}
+
 pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Result<()> {
     let peer = socket.peer_addr().ok();
     let is_local = peer.map(|addr| is_loopback(addr.ip())).unwrap_or(false);
@@ -3338,16 +3346,55 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
     });
 
     let ping_tx = Arc::clone(&outbound);
+    let ping_server = Arc::clone(&state);
+    let ping_started = state.started;
+    let ping_state = Arc::new(ClientPingState::default());
+    let ping_reply_state = Arc::clone(&ping_state);
     let ping_task = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(10));
-        interval.tick().await; // consume immediate tick
+        let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker.tick().await; // consume immediate tick
         loop {
-            interval.tick().await;
+            ticker.tick().await;
+            let now_ms = ping_started.elapsed().as_millis() as u64;
+            // Vanilla `Ping.DidUdpTimeout`: 30 s without a datagram falls
+            // back to TCP position packets and sends `RequestPositionTCP`.
+            if let Some(udp) = ping_server.udp.as_ref() {
+                if let Some(handle) = ping_server.world.player(client_id) {
+                    if !handle.position_fallback_requested() {
+                        if let Some(last_seen) = udp.last_seen(client_id) {
+                            if last_seen.elapsed() >= Duration::from_secs(30) {
+                                udp.remove_client(client_id);
+                                if handle.request_position_fallback() {
+                                    info!(
+                                        "client {client_id} UDP inactive for 30s; positions now use TCP"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let sent = ping_state.sent_ms.load(Ordering::Relaxed);
+            let replied = ping_state.replied.load(Ordering::Relaxed);
+            if sent != 0 && !replied {
+                if now_ms.saturating_sub(sent) > 15_000 {
+                    warn!("client {client_id} ping timeout; disconnecting");
+                    let frame: Arc<[u8]> =
+                        packets::frame(&packets::disconnect("Ping timeout"), true).into();
+                    ping_tx.push(Outbound::Frame(frame));
+                    ping_tx.close();
+                    break;
+                }
+                continue;
+            }
             if !ping_tx.push(Outbound::Frame(
                 packets::frame(&packets::ping(), true).into(),
             )) {
                 break;
             }
+            ping_state.sent_ms.store(now_ms, Ordering::Relaxed);
+            ping_state.replied.store(false, Ordering::Relaxed);
         }
     });
 
@@ -6702,7 +6749,16 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 );
             }
             2 => {
-                // PingReply: keepalive only.
+                let now_ms = state.started.elapsed().as_millis() as u64;
+                let sent = ping_reply_state.sent_ms.load(Ordering::Relaxed);
+                if sent != 0 {
+                    let rtt = now_ms.saturating_sub(sent) as i32;
+                    ping_reply_state.rtt_ms.store(rtt, Ordering::Relaxed);
+                    ping_reply_state.replied.store(true, Ordering::Relaxed);
+                    if let Some(handle) = state.world.player(client_id) {
+                        handle.set_ping_rtt_ms(rtt);
+                    }
+                }
             }
             14 => {
                 debug!("client {client_id} left");
@@ -7104,7 +7160,12 @@ fn valid_playername(name: &str) -> bool {
 fn is_loopback(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => ip.is_loopback(),
-        IpAddr::V6(ip) => ip.is_loopback(),
+        IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|mapped| mapped.is_loopback())
+        }
     }
 }
 
@@ -28442,6 +28503,35 @@ async fn send_flat_world_at(
 /// Without this, a client whose UDP is blocked keeps sending position packets
 /// into a dead UDP channel. The server then never learns where the player is,
 /// which also breaks position-based systems such as ground-item pickup.
+/// Vanilla `ServerSystemNotifyPing.BroadcastPlayerPings` every five seconds.
+pub fn spawn_player_ping_broadcast(state: Arc<ServerState>) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        interval.tick().await; // consume immediate tick
+        loop {
+            interval.tick().await;
+            let players = state.world.players();
+            if players.is_empty() {
+                continue;
+            }
+            let mut client_ids = Vec::with_capacity(players.len());
+            let mut pings = Vec::with_capacity(players.len());
+            for player in &players {
+                client_ids.push(player.client_id);
+                pings.push(player.ping_rtt_ms());
+            }
+            let frame: Arc<[u8]> = packets::frame(
+                &packets::player_ping(client_ids, pings),
+                state.config.compress_packets(),
+            )
+            .into();
+            for player in &players {
+                player.outbound.push(Outbound::Frame(Arc::clone(&frame)));
+            }
+        }
+    });
+}
+
 fn spawn_udp_fallback(state: &Arc<ServerState>, client_id: i32) {
     spawn_udp_fallback_after(state, client_id, Duration::from_secs(10));
 }

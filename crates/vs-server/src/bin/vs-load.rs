@@ -257,6 +257,8 @@ struct Stats {
     block_updates: AtomicU64,
     /// Total horizontal distance walked by all bots, in centimeters.
     walked: AtomicU64,
+    /// Set by the reader when a server keepalive arrives.
+    ping_reply: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -281,6 +283,7 @@ impl Stats {
             edits: AtomicU64::new(0),
             block_updates: AtomicU64::new(0),
             walked: AtomicU64::new(0),
+            ping_reply: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         }
     }
@@ -1267,6 +1270,9 @@ async fn run_bot(
                 | proto::server_id::SET_BLOCKS_MINIMAL => {
                     reader_stats.block_updates.fetch_add(1, Ordering::Relaxed);
                 }
+                proto::server_id::PING => {
+                    reader_stats.ping_reply.store(true, Ordering::Relaxed);
+                }
                 _ => {}
             }
             if count_entities || print_chat {
@@ -1343,6 +1349,13 @@ async fn run_bot(
             return Ok(());
         }
         ticker.tick().await;
+        if stats.ping_reply.swap(false, Ordering::Relaxed) {
+            let packet = proto::Client {
+                id: Some(proto::client_id::PING_REPLY),
+                ..Default::default()
+            };
+            send_client(&mut writer, &packet).await?;
+        }
         let mut moving = false;
         let mut motion = (0.0f64, 0.0f64);
         if args.attack {

@@ -523,6 +523,8 @@ pub struct PlayerHandle {
     /// Server uptime in milliseconds of the last vanilla `LastActivityTotalMs`
     /// update: `PlayerReady` or a changed movement key.
     last_activity_ms: AtomicU64,
+    /// Last measured vanilla `Ping.RoundtripTimeTotalMilliseconds`.
+    ping_rtt_ms: AtomicI32,
     /// `ServerSystemKickAfkPlayers.warnedClients` membership.
     afk_warned: AtomicBool,
     /// Custom leave broadcast, used to report AFK kicks like vanilla
@@ -632,6 +634,7 @@ impl PlayerHandle {
             item_collect_mode: AtomicI32::new(0),
             move_keys: AtomicU64::new(0),
             last_activity_ms: AtomicU64::new(0),
+            ping_rtt_ms: AtomicI32::new(0),
             afk_warned: AtomicBool::new(false),
             leave_message: Mutex::new(None),
             shift_key: AtomicBool::new(false),
@@ -1586,6 +1589,14 @@ impl PlayerHandle {
 
     pub fn last_activity_ms(&self) -> u64 {
         self.last_activity_ms.load(Ordering::Relaxed)
+    }
+
+    pub fn set_ping_rtt_ms(&self, value: i32) {
+        self.ping_rtt_ms.store(value.max(0), Ordering::Relaxed);
+    }
+
+    pub fn ping_rtt_ms(&self) -> i32 {
+        self.ping_rtt_ms.load(Ordering::Relaxed)
     }
 
     pub fn afk_warned(&self) -> bool {
@@ -5408,6 +5419,11 @@ mod tests {
         assert!(!handle.is_sleeping());
         handle.set_sleeping(true);
         assert!(handle.is_sleeping());
+        assert_eq!(handle.ping_rtt_ms(), 0);
+        handle.set_ping_rtt_ms(42);
+        assert_eq!(handle.ping_rtt_ms(), 42);
+        handle.set_ping_rtt_ms(-5);
+        assert_eq!(handle.ping_rtt_ms(), 0);
         handle.receive_damage(1.0);
         assert!(!handle.is_sleeping());
         let mut tree = crate::treeattr::Tree::new();

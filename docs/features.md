@@ -68,6 +68,8 @@ approximations.
 | Load-test harness | Implemented | Synthetic clients, random movement, block edits and UDP mode |
 | 1,000 players / 256 visible | Missing | Architecture prepared; production validation not completed |
 | 5,000 players / 512 visible | Missing | Requires larger hardware and further zone work |
+| Keepalive, ping and UDP fallback | Implemented | 1 s `Ping`, RTT, `PlayerPing` broadcast, 15 s timeout, 30 s UDP-to-TCP fallback |
+| IPv6 dual-stack | Implemented | `[::]` TCP/UDP bind with IPv4-mapped clients and IPv4 fallback |
 | Admission control and AFK handling | Implemented | Join queue, login flood protection, temporary IP blocks, idle TCP timeout and vanilla AFK warning/kick timers |
 | UPnP port mapping | Implemented | IGD discovery, TCP/UDP mappings, 600 s lease renewal and `/upnp` |
 | Resource shutdown guards | Implemented | Disk-space startup check, 90%/100% memory warning/soft-stop and error-count soft-stop |

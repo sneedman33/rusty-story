@@ -201,10 +201,22 @@ impl UdpServer {
         assets: Option<Arc<vs_assets::AssetRegistry>>,
         config: Config,
     ) -> Result<Arc<Self>> {
-        let address = format!("{bind}:{port}");
-        let socket = UdpSocket::bind(&address)
-            .await
-            .map_err(|err| anyhow::anyhow!("could not bind UDP {address}: {err}"))?;
+        let address = crate::config::bind_address(bind, port);
+        let socket = match UdpSocket::bind(&address).await {
+            Ok(socket) => socket,
+            Err(err) if bind == "0.0.0.0" => {
+                let fallback = format!("0.0.0.0:{port}");
+                tracing::warn!(
+                    "dual-stack UDP bind on {address} failed: {err}; using {fallback}"
+                );
+                UdpSocket::bind(&fallback).await.map_err(|err| {
+                    anyhow::anyhow!("could not bind UDP {fallback}: {err}")
+                })?
+            }
+            Err(err) => {
+                return Err(anyhow::anyhow!("could not bind UDP {address}: {err}"));
+            }
+        };
         // Large connection/movement bursts (1k load tests, server joins) can
         // overflow the default 208 KiB datagram queue before the single UDP
         // receive loop drains it. The kernel doubles these values.
@@ -944,6 +956,15 @@ impl UdpServer {
 
     pub fn connected_clients(&self) -> usize {
         self.clients.read().expect("udp clients lock").len()
+    }
+
+    /// Last datagram (position or keepalive) received from this client.
+    pub fn last_seen(&self, client_id: i32) -> Option<std::time::Instant> {
+        self.clients
+            .read()
+            .expect("udp clients lock")
+            .get(&client_id)
+            .and_then(|(_, state)| state.last_seen)
     }
 
     /// Whether this client completed the UDP handshake.

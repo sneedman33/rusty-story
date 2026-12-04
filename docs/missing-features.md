@@ -78,7 +78,7 @@ reported once at startup and listed below.
 | `DieBelowDiskSpaceMb` | `die_below_disk_space_mb`; fatal at startup when free save-disk space is below the threshold (`-1` disables) |
 | `DieAboveMemoryUsageMb` | `die_above_memory_usage_mb`; warns at 90% every 60 s and soft-stops above the limit (`-1` disables) |
 | `DieAboveErrorCount` | `die_above_error_count`; counts `ERROR` log events and soft-stops above the threshold (`-1` disables) |
-| `Upnp`, `UpnpInfiniteLifetime` | `upnp`, `upnp_infinite_lifetime`; UPnP IGD TCP/UDP mapping with a 600 s lease (renewed every 540 s) or an infinite lease. NAT-PMP is not implemented. |
+| `Upnp`, `UpnpInfiniteLifetime` | `upnp`, `upnp_infinite_lifetime`; tries NAT-PMP first and falls back to UPnP IGD, with TCP/UDP mappings, a 600 s UPnP lease (renewed every 540 s) or an infinite lease, and NAT-PMP one-hour leases renewed halfway. |
 
 ### Accepted but not implemented
 
@@ -1046,6 +1046,8 @@ startup warning; the comment explains the missing subsystem.
   `Packet_Client{Id=35}`/`Server{Id=79}` TCP fallback and UDP channel
   advertisement in `NetworkChannels`. Entity animations remain on the TCP
   `EntityAnims` channel because that is what the 1.22.7 client registers.
+- **Keepalive, ping and UDP fallback** — the server sends the vanilla one-second `Ping` keepalive, handles `PingReply`, measures round-trip time, broadcasts `PlayerPing` for every connected client every five seconds, disconnects after the vanilla 15 s ping timeout, and switches a silent UDP channel to TCP position packets with `RequestPositionTCP` after 30 s, matching `ServerSystemNotifyPing`.
+- **IPv6 dual-stack** — TCP and UDP bind to `[::]` (IPv6 wildcard) with IPv6-only disabled when the configured address is `0.0.0.0`, so IPv4 and IPv6 clients share the same port like vanilla's `IPAddress.IPv6Any`; hosts without IPv6 fall back to IPv4.
 - **Admission queue/per-client bandwidth budget** — implemented: `MaxClientsInQueue` queues identified clients with `Packet_QueuePacket` positions, `ClientConnectionTimeout` enforces idle TCP timeouts, `client_bandwidth_bytes_per_sec` applies a per-client outbound token bucket (default unlimited), and `WarnClientsAfterAfkSeconds`/`KickClientsAfterAfkSeconds` provide the vanilla AFK warning and kick timers.
 - **Zone actors, cross-zone handoff, multi-node placement** — single process.
 - **1k-player/256-visible production validation** — not yet demonstrated at

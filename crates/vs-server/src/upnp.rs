@@ -16,15 +16,18 @@ use anyhow::{anyhow, Context, Result};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use tokio::net::UdpSocket;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::packets;
+use crate::pmp;
 use crate::session::ServerState;
 
 const SSDP_ADDRESS: &str = "239.255.255.250:1900";
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 const LEASE_SECONDS: u32 = 600;
 const RENEW_SECONDS: u64 = 540;
+/// NAT-PMP has no permanent mapping; use one hour and renew halfway.
+const PMP_LIFETIME: u32 = 3600;
 
 #[derive(Debug, Clone)]
 struct IgdService {
@@ -62,6 +65,7 @@ pub struct UpnpManager {
     enabled: AtomicBool,
     generation: AtomicU64,
     mapping: Mutex<Option<ActiveMapping>>,
+    pmp: Mutex<Option<pmp::PmpMapping>>,
     external_ip: RwLock<Option<String>>,
     state: OnceLock<Weak<ServerState>>,
     client: reqwest::Client,
@@ -75,6 +79,7 @@ impl UpnpManager {
             enabled: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             mapping: Mutex::new(None),
+            pmp: Mutex::new(None),
             external_ip: RwLock::new(None),
             state: OnceLock::new(),
             client: reqwest::Client::builder()
@@ -127,8 +132,8 @@ impl UpnpManager {
             return;
         }
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        self.broadcast_info("Begin searching for UPnP devices...");
-        info!("UPnP: begin searching for an Internet Gateway Device");
+        self.broadcast_info("Begin searching for PMP and UPnP devices...");
+        info!("UPnP: begin searching for PMP and UPnP devices");
         let manager = Arc::clone(self);
         tokio::spawn(async move {
             manager.discover_and_map(generation).await;
@@ -138,6 +143,19 @@ impl UpnpManager {
     pub fn stop(&self) {
         let was_enabled = self.enabled.swap(false, Ordering::AcqRel);
         self.generation.fetch_add(1, Ordering::AcqRel);
+        let pmp_mapping = self.pmp.lock().expect("pmp mapping lock").take();
+        if let Some(mapping) = pmp_mapping {
+            let port = self.port;
+            self.external_ip
+                .write()
+                .expect("upnp external ip lock")
+                .take();
+            info!("PMP: deleting port mapping");
+            tokio::spawn(async move {
+                pmp::unmap(&mapping, port).await;
+            });
+            return;
+        }
         let Some(mapping) = self.mapping.lock().expect("upnp mapping lock").take() else {
             if was_enabled {
                 info!("UPnP: disabled (no active port mapping)");
@@ -165,6 +183,20 @@ impl UpnpManager {
     pub async fn shutdown(&self) {
         self.enabled.store(false, Ordering::Release);
         self.generation.fetch_add(1, Ordering::AcqRel);
+        let pmp_mapping = self.pmp.lock().expect("pmp mapping lock").take();
+        if let Some(mapping) = pmp_mapping {
+            self.external_ip
+                .write()
+                .expect("upnp external ip lock")
+                .take();
+            info!("PMP: deleting port mapping");
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                pmp::unmap(&mapping, self.port),
+            )
+            .await;
+            return;
+        }
         let Some(mapping) = self.mapping.lock().expect("upnp mapping lock").take() else {
             return;
         };
@@ -201,6 +233,29 @@ impl UpnpManager {
     }
 
     async fn discover_and_map(self: &Arc<Self>, generation: u64) {
+        // Vanilla `ServerSystemUpnp` tries PMP before UPnP (`Mono.Nat`
+        // `PortMapper.Pmp`). PMP is simpler and works on routers that expose
+        // no IGD, so use it when the gateway answers.
+        match pmp::map(self.port, PMP_LIFETIME).await {
+            Ok(mapping) => {
+                if generation != self.generation.load(Ordering::Acquire) || !self.is_enabled() {
+                    pmp::unmap(&mapping, self.port).await;
+                    return;
+                }
+                *self.pmp.lock().expect("pmp mapping lock") = Some(mapping);
+                *self.external_ip.write().expect("upnp external ip lock") =
+                    Some(mapping.external_ip.to_string());
+                let message = format!(
+                    "PMP device found. Created mapping for TCP/UDP port {}!",
+                    self.port
+                );
+                info!("PMP: {message}");
+                self.broadcast_info(&message);
+                self.spawn_pmp_renewal(generation);
+                return;
+            }
+            Err(err) => debug!("PMP: no port mapping: {err:#}"),
+        }
         let result = self.discover_and_map_inner(generation).await;
         if generation != self.generation.load(Ordering::Acquire) || !self.is_enabled() {
             return;
@@ -268,6 +323,29 @@ impl UpnpManager {
         }
         let external_ip = self.get_external_ip(&mapping).await.ok();
         Ok((mapping, external_ip))
+    }
+
+    fn spawn_pmp_renewal(self: &Arc<Self>, generation: u64) {
+        let manager = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                let Some(mapping) = *manager.pmp.lock().expect("pmp mapping lock") else {
+                    break;
+                };
+                let sleep_secs = u64::from(mapping.lifetime / 2).max(30);
+                tokio::time::sleep(Duration::from_secs(sleep_secs)).await;
+                if generation != manager.generation.load(Ordering::Acquire)
+                    || !manager.is_enabled()
+                {
+                    break;
+                }
+                if let Err(err) = pmp::renew(&mapping, manager.port).await {
+                    warn!("PMP: failed to renew port mapping: {err:#}");
+                    manager.stop();
+                    break;
+                }
+            }
+        });
     }
 
     fn spawn_renewal(self: &Arc<Self>, generation: u64) {
