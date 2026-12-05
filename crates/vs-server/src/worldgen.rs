@@ -531,6 +531,9 @@ fn fail_request(request: Request) {
         Request::SpawnStructure { reply, .. } => {
             let _ = reply.send(Err("World generation is not available.".to_string()));
         }
+        Request::TestVillage { reply, .. } => {
+            let _ = reply.send(Err("World generation is not available.".to_string()));
+        }
         Request::Prefetch { .. } | Request::Forget { .. } => {}
     }
 }
@@ -571,6 +574,12 @@ enum Request {
         schematic: usize,
         rotation: usize,
         pos: (i32, i32, i32),
+        reply: oneshot::Sender<Result<StructurePaste, String>>,
+    },
+    /// `/wgen testvillage`: up to 50 `GenVillage` attempts at a chunk.
+    TestVillage {
+        chunk_x: i32,
+        chunk_z: i32,
         reply: oneshot::Sender<Result<StructurePaste, String>>,
     },
     /// Generate chunks ahead of the player without a reply. The encoded
@@ -851,6 +860,25 @@ impl WorldGenHandle {
                 schematic,
                 rotation,
                 pos,
+                reply,
+            })
+            .is_err()
+        {
+            return Err("World generation is not available.".to_string());
+        }
+        rx.await
+            .unwrap_or_else(|_| Err("World generation is not available.".to_string()))
+    }
+
+    /// `/wgen testvillage` at a chunk. `Ok` carries "Generated after N
+    /// tries" and the edits; `Err` the failure message.
+    pub async fn test_village(&self, chunk_x: i32, chunk_z: i32) -> Result<StructurePaste, String> {
+        let (reply, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Request::TestVillage {
+                chunk_x,
+                chunk_z,
                 reply,
             })
             .is_err()
@@ -1417,6 +1445,15 @@ impl GenWorker {
                     self.spawn_structure(index, schematic, rotation, pos)
                 }))
                 .unwrap_or_else(|_| Err("Structure placement failed.".to_string()));
+                let _ = reply.send(result);
+            }
+            Request::TestVillage {
+                chunk_x,
+                chunk_z,
+                reply,
+            } => {
+                let result = catch_unwind(AssertUnwindSafe(|| self.test_village(chunk_x, chunk_z)))
+                    .unwrap_or_else(|_| Err("Village generation failed.".to_string()));
                 let _ = reply.send(result);
             }
             Request::StructuresAt { pos, reply } => {
@@ -2783,6 +2820,87 @@ impl GenWorker {
     // Map regions and patch maps
     // ------------------------------------------------------------------
 
+    /// Vanilla `WgenCommands.OnCmdTestVillage`: pick a random village type up
+    /// to 50 times and run `GenStructures.GenVillage` at the chunk. The
+    /// worker's `ColumnWorld` temporarily holds live-world copies of the
+    /// surrounding columns; the changed cells become the returned edits.
+    fn test_village(&mut self, chunk_x: i32, chunk_z: i32) -> Result<StructurePaste, String> {
+        // Candidate centres stay within 24 blocks of the chunk centre and
+        // village schematics are smaller than a chunk, so three chunks of
+        // margin cover every write.
+        const WINDOW: i32 = 3;
+        let count = self.villages.village_count();
+        if count == 0 {
+            return Err("Unable to generate, likely not flat enough here.".to_string());
+        }
+        self.ensure_regions(
+            chunk_x - WINDOW,
+            chunk_z - WINDOW,
+            chunk_x + WINDOW,
+            chunk_z + WINDOW,
+        );
+        let map_size_y = self.column_world.map_size_y;
+        let mut keys = Vec::new();
+        for cz in chunk_z - WINDOW..=chunk_z + WINDOW {
+            for cx in chunk_x - WINDOW..=chunk_x + WINDOW {
+                keys.push((cx, cz));
+            }
+        }
+        let mut originals = Vec::with_capacity(keys.len());
+        let mut snapshots = HashMap::with_capacity(keys.len());
+        for key in &keys {
+            let top_rock = self
+                .final_cache
+                .get(key)
+                .or_else(|| self.base_cache.get(key))
+                .map(|column| column.column.top_rock.clone());
+            let column = live_column(&self.world, *key, map_size_y, top_rock);
+            snapshots.insert(*key, (column.solid.clone(), column.fluid.clone()));
+            let previous = self.column_world.columns.insert(
+                *key,
+                vs_worldgen::generator::GeneratedColumn {
+                    column,
+                    y_max: map_size_y - 1,
+                    hot_springs: Vec::new(),
+                    grass_rnd: LcgRandom::new(self.column_world.world_seed),
+                },
+            );
+            originals.push((*key, previous));
+        }
+        let mut result = Err("Unable to generate, likely not flat enough here.".to_string());
+        for attempt in 0..50 {
+            let index = ((crate::world::world_random() * count as f64) as usize).min(count - 1);
+            if self.villages.gen_village(
+                &mut self.column_world,
+                index,
+                chunk_x,
+                chunk_z,
+                (self.spawn.0, self.spawn.2),
+                self.structures.block_layers(),
+                &self.meta,
+                &mut self.generated_structures,
+            ) {
+                result = Ok(format!("Generated after {} tries", attempt + 1));
+                break;
+            }
+        }
+        let mut paste = StructurePaste::default();
+        for (key, previous) in originals {
+            let live = match previous {
+                Some(previous) => self.column_world.columns.insert(key, previous),
+                None => self.column_world.columns.remove(&key),
+            };
+            let (Some(live), Some((solid, fluid))) = (live, snapshots.get(&key)) else {
+                continue;
+            };
+            column_edits(&live.column, key, solid, fluid, &mut paste);
+        }
+        result.map(|message| {
+            paste.message = message;
+            paste
+        })
+    }
+
     /// Vanilla `WgenCommandsExt.OnStructuresSpawn` against the live world.
     fn spawn_structure(
         &mut self,
@@ -4105,6 +4223,87 @@ impl vs_worldgen::schematic::SchematicWorld for LiveSchematicWorld<'_> {
     }
 }
 
+/// A `ChunkColumn` copy of a live-world column (blocks, fluids, height
+/// maps) for running worldgen passes against the current world.
+fn live_column(
+    world: &World,
+    key: (i32, i32),
+    map_size_y: i32,
+    top_rock: Option<Vec<i32>>,
+) -> ChunkColumn {
+    let mut column = ChunkColumn::new(map_size_y);
+    let base_x = key.0 * CHUNK_SIZE;
+    let base_z = key.1 * CHUNK_SIZE;
+    for z in 0..CHUNK_SIZE {
+        for x in 0..CHUNK_SIZE {
+            let (wx, wz) = (base_x + x, base_z + z);
+            let index = (z * CHUNK_SIZE + x) as usize;
+            column.rain_height[index] = world.rain_height_at(wx, wz).unwrap_or(0).max(0) as u16;
+            column.terrain_height[index] =
+                world.terrain_height_at(wx, wz).unwrap_or(0).max(0) as u16;
+        }
+    }
+    let cells = (CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE) as usize;
+    for section in 0..map_size_y.div_euclid(CHUNK_SIZE) {
+        let (solid, fluid) = world.chunk_layers((key.0, section, key.1));
+        let start = section as usize * cells;
+        column.solid[start..start + cells].copy_from_slice(&solid);
+        column.fluid[start..start + cells].copy_from_slice(&fluid);
+    }
+    if let Some(top_rock) = top_rock {
+        column.top_rock = top_rock;
+    }
+    column
+}
+
+/// Append the cells of `after` that differ from the `solid`/`fluid`
+/// snapshot, plus its decors and block entities, as world edits.
+fn column_edits(
+    after: &ChunkColumn,
+    key: (i32, i32),
+    solid: &[i32],
+    fluid: &[i32],
+    paste: &mut StructurePaste,
+) {
+    let base_x = key.0 * CHUNK_SIZE;
+    let base_z = key.1 * CHUNK_SIZE;
+    let world_pos = |cell: usize| {
+        let cell = cell as i32;
+        let x = cell % CHUNK_SIZE;
+        let z = (cell / CHUNK_SIZE) % CHUNK_SIZE;
+        let y = cell / (CHUNK_SIZE * CHUNK_SIZE);
+        (base_x + x, y, base_z + z)
+    };
+    for (cell, (now, before)) in after.solid.iter().zip(solid).enumerate() {
+        if now != before {
+            paste.solids.push((world_pos(cell), *now));
+        }
+    }
+    for (cell, (now, before)) in after.fluid.iter().zip(fluid).enumerate() {
+        if now != before {
+            paste.fluids.push((world_pos(cell), *now));
+        }
+    }
+    let mut decors: Vec<_> = after.decor.iter().collect();
+    decors.sort();
+    for ((x, y, z, face), id) in decors {
+        paste.decors.push((
+            (base_x + *x as i32, *y as i32, base_z + *z as i32),
+            *face as i32,
+            *id,
+        ));
+    }
+    let mut entities: Vec<_> = after.block_entities.iter().collect();
+    entities.sort();
+    for ((x, y, z), data) in entities {
+        let bytes = vs_worldgen::dungeonmeta::decode_ascii85(data)
+            .unwrap_or_else(|_| data.as_bytes().to_vec());
+        paste
+            .block_entities
+            .push(((base_x + *x as i32, *y as i32, base_z + *z as i32), bytes));
+    }
+}
+
 fn load_json5<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("read worldgen config {}", path.display()))?;
@@ -4354,6 +4553,145 @@ mod tests {
         assert!(translocator, "the pasted blocks include the translocator");
         for (pos, _) in &paste.solids {
             assert!((pos.0 - 512_000).abs() < 64 && (pos.2 - 512_000).abs() < 64);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wgen_testvillage_generates_on_flat_live_terrain() {
+        let Ok(assets) =
+            vs_assets::AssetRegistry::load(std::path::Path::new("../../data/serverassets.frame"))
+        else {
+            return;
+        };
+        let assets_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted-client/assets");
+        let (Ok(structures_config), Ok(villages_config)) = (
+            load_json5::<WorldGenStructuresConfigJson>(
+                &assets_root.join("survival/worldgen/structures.json"),
+            ),
+            load_json5::<WorldGenVillagesConfigJson>(
+                &assets_root.join("survival/worldgen/villages.json"),
+            ),
+        ) else {
+            return;
+        };
+        let registry: &'static ServerBlockRegistry =
+            Box::leak(Box::new(ServerBlockRegistry::new(Arc::new(assets))));
+        let granite = registry.id("rock-granite").expect("granite");
+        let soil = registry.id("soil-medium-normal").expect("soil");
+        let rock_types = vec![("granite".to_string(), granite)];
+        let mut villages = VillageGen::new(
+            villages_config,
+            &structures_config,
+            &assets_root,
+            registry,
+            &rock_types,
+            42,
+        );
+        let block_layers = vs_worldgen::data::block_layers();
+        let structures = StructureGen::new(
+            structures_config,
+            &assets_root,
+            registry,
+            &rock_types,
+            42,
+            (0, 0),
+            &block_layers,
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "vs-wgen-village-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let world = World::load(&dir, false);
+        let map_size_y = 256;
+        let surface = 100;
+        let (chunk_x, chunk_z) = (500, 500);
+        let mut section_solid = Vec::new();
+        for section in 0..map_size_y / CHUNK_SIZE {
+            let mut cells = vec![0; BLOCKS_PER_CHUNK];
+            for (cell, id) in cells.iter_mut().enumerate() {
+                let y = section * CHUNK_SIZE + cell as i32 / (CHUNK_SIZE * CHUNK_SIZE);
+                *id = if y < surface {
+                    granite
+                } else if y == surface {
+                    soil
+                } else {
+                    0
+                };
+            }
+            section_solid.push(Arc::<[i32]>::from(cells));
+        }
+        let empty: Arc<[i32]> = Arc::from(vec![0; BLOCKS_PER_CHUNK]);
+        let mut column_world = ColumnWorld::new(registry, map_size_y, 110);
+        column_world.map_size_x = 1_024_000;
+        column_world.map_size_z = 1_024_000;
+        let mut snapshots = HashMap::new();
+        for cz in chunk_z - 3..=chunk_z + 3 {
+            for cx in chunk_x - 3..=chunk_x + 3 {
+                world.set_generated_column(
+                    cx,
+                    cz,
+                    crate::world::GeneratedChunkData {
+                        solid: section_solid.clone(),
+                        fluid: vec![Arc::clone(&empty); (map_size_y / CHUNK_SIZE) as usize],
+                        rain_height: vec![surface as u16; 1024],
+                        terrain_height: vec![surface as u16; 1024],
+                        block_entities: HashMap::new(),
+                    },
+                );
+                if (cx, cz) == (chunk_x + 3, chunk_z + 3) {
+                    // A saved block edit must show through the bulk read.
+                    let pos = (cx * CHUNK_SIZE + 5, surface + 1, cz * CHUNK_SIZE + 6);
+                    world.set_block(pos, granite);
+                    assert_eq!(world.solid_layer(pos), granite);
+                }
+                let column = live_column(&world, (cx, cz), map_size_y, Some(vec![granite; 1024]));
+                if (cx, cz) == (chunk_x + 3, chunk_z + 3) {
+                    assert_eq!(column.get_block(5, surface + 1, 6), granite);
+                }
+                assert_eq!(column.get_block(3, surface, 7), soil);
+                assert_eq!(column.terrain_height[0], surface as u16);
+                snapshots.insert((cx, cz), (column.solid.clone(), column.fluid.clone()));
+                column_world.columns.insert(
+                    (cx, cz),
+                    vs_worldgen::generator::GeneratedColumn {
+                        column,
+                        y_max: map_size_y - 1,
+                        hot_springs: Vec::new(),
+                        grass_rnd: LcgRandom::new(42),
+                    },
+                );
+            }
+        }
+        let meta = SchematicMetaBlocks::default();
+        let mut generated = Vec::new();
+        let success = (0..villages.village_count() * 10).any(|attempt| {
+            villages.gen_village(
+                &mut column_world,
+                attempt % villages.village_count(),
+                chunk_x,
+                chunk_z,
+                (0, 0),
+                structures.block_layers(),
+                &meta,
+                &mut generated,
+            )
+        });
+        assert!(success, "a village fits on perfectly flat terrain");
+        assert!(!generated.is_empty());
+        let mut paste = StructurePaste::default();
+        for (key, (solid, fluid)) in &snapshots {
+            column_edits(&column_world.columns[key].column, *key, solid, fluid, &mut paste);
+        }
+        assert!(paste.solids.len() > 100, "{} solids", paste.solids.len());
+        for (pos, id) in &paste.solids {
+            assert_ne!(world.solid_layer(*pos), *id, "only changed cells are edits");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

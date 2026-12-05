@@ -102,6 +102,22 @@ impl ChunkCache {
         }
     }
 
+    pub async fn test_village(
+        &self,
+        chunk_x: i32,
+        chunk_z: i32,
+    ) -> Result<crate::worldgen::StructurePaste, String> {
+        let handle = self
+            .worldgen
+            .lock()
+            .expect("worldgen handle lock")
+            .clone();
+        match handle {
+            Some(handle) => handle.test_village(chunk_x, chunk_z).await,
+            None => Err("World generation is not available.".to_string()),
+        }
+    }
+
     pub async fn structures(&self) -> Vec<vs_worldgen::structuregen::StructureInfo> {
         let handle = self
             .worldgen

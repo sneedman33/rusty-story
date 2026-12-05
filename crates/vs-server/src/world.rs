@@ -2978,6 +2978,47 @@ impl World {
             .collect()
     }
 
+    /// Solid and fluid layers of one 32^3 chunk, indexed `(y * 32 + z) * 32
+    /// + x`. Bulk equivalent of `solid_layer`/`fluid_layer` for every cell.
+    pub fn chunk_layers(&self, key: (i32, i32, i32)) -> (Vec<i32>, Vec<i32>) {
+        const CELLS: usize = 32 * 32 * 32;
+        let saved = self
+            .official
+            .read()
+            .expect("official world lock")
+            .as_ref()
+            .and_then(|official| official.chunk_block_layers(key));
+        let (mut solid, mut fluid) = match saved {
+            Some((solid, fluid)) => (solid.to_vec(), fluid.to_vec()),
+            None => {
+                let column = self.generated_column(key.0, key.2);
+                let section = |layers: Option<&Vec<Arc<[i32]>>>| {
+                    usize::try_from(key.1)
+                        .ok()
+                        .and_then(|y| layers?.get(y))
+                        .map(|cells| cells.to_vec())
+                        .unwrap_or_else(|| vec![0; CELLS])
+                };
+                (
+                    section(column.as_ref().map(|column| &column.solid)),
+                    section(column.as_ref().map(|column| &column.fluid)),
+                )
+            }
+        };
+        solid.resize(CELLS, 0);
+        fluid.resize(CELLS, 0);
+        let index = |pos: (i32, i32, i32)| {
+            ((pos.1.rem_euclid(32) * 32 + pos.2.rem_euclid(32)) * 32 + pos.0.rem_euclid(32)) as usize
+        };
+        for (pos, id) in self.block_edits_in_chunk(key) {
+            solid[index(pos)] = id;
+        }
+        for (pos, id) in self.liquid_edits_in_chunk(key) {
+            fluid[index(pos)] = id;
+        }
+        (solid, fluid)
+    }
+
     /// Solid-layer block id at `pos` (edits, then the save, then generated
     /// terrain), without block-state overlays.
     pub fn solid_layer(&self, pos: (i32, i32, i32)) -> i32 {

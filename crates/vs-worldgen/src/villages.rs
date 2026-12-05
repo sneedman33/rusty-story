@@ -359,6 +359,43 @@ impl VillageGen {
         true
     }
 
+    /// Number of `villages.json` village types.
+    pub fn village_count(&self) -> usize {
+        self.villages.len()
+    }
+
+    /// `GenStructures.GenVillage`: one `WorldGenVillage.TryGenerate` attempt
+    /// for a single village type at the chunk centre, without the chance
+    /// roll. Used by `/wgen testvillage`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gen_village(
+        &mut self,
+        world: &mut ColumnWorld<'_>,
+        village_index: usize,
+        chunk_x: i32,
+        chunk_z: i32,
+        spawn: (i32, i32),
+        layers: &BlockLayerGenerator,
+        meta: &SchematicMetaBlocks,
+        generated: &mut Vec<GeneratedStructure>,
+    ) -> bool {
+        let Some(village) = self.villages.get_mut(village_index) else {
+            return false;
+        };
+        let mut unused = LcgRandom::new(0);
+        village.try_generate(
+            world,
+            chunk_x,
+            chunk_z,
+            &mut unused,
+            spawn,
+            layers,
+            meta,
+            generated,
+            &mut self.orientation_warm,
+        )
+    }
+
     /// `GenStructures.TryGenVillages`.
     #[allow(clippy::too_many_arguments)]
     pub fn generate_chunk(

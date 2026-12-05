@@ -4439,7 +4439,7 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
     }
     let Some(sub) = args.first().map(|value| value.to_ascii_lowercase()) else {
         ctx.reply(
-            "Usage: /wgen <decopass|autogen|gt|pos|structures|pregen|del|delr|delrange|regen|regenk|regenc|regenrange>",
+            "Usage: /wgen <decopass|autogen|gt|pos|structures|testvillage|pregen|del|delr|delrange|regen|regenk|regenc|regenrange>",
         );
         return;
     };
@@ -4480,6 +4480,7 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
         }
         "pos" => wgen_pos(ctx, rest).await,
         "structures" => wgen_structures(ctx, rest).await,
+        "testvillage" => wgen_testvillage(ctx).await,
         "del" | "delr" | "delrange" | "regen" | "regenk" | "regenc" | "regenrange"
         | "pregen" => wgen_range_command(ctx, &sub, rest).await,
         other => ctx.error(format!("Unknown /wgen subcommand '{other}'.")),
@@ -4614,6 +4615,26 @@ async fn wgen_structures_spawn(ctx: &mut Ctx<'_>, args: &[String]) {
             ctx.reply(message);
         }
         Err(message) => ctx.reply(message),
+    }
+}
+
+/// `/wgen testvillage` (vanilla `WgenCommands.OnCmdTestVillage`): up to 50
+/// random village types at the caller's chunk.
+async fn wgen_testvillage(ctx: &mut Ctx<'_>) {
+    let Some(player) = ctx.current_player() else {
+        return;
+    };
+    let position = player.position();
+    // Vanilla `(int)pos.X / 32` truncates toward zero.
+    let chunk_x = position.x as i32 / 32;
+    let chunk_z = position.z as i32 / 32;
+    match ctx.state.chunks.test_village(chunk_x, chunk_z).await {
+        Ok(paste) => {
+            let message = paste.message.clone();
+            apply_structure_paste(ctx.state, paste);
+            ctx.reply(message);
+        }
+        Err(message) => ctx.error(message),
     }
 }
 

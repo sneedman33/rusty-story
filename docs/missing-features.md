@@ -396,8 +396,12 @@ startup warning; the comment explains the missing subsystem.
 - **Chunk deletion/regeneration** — `/wgen` deletes `chunk`/`mapchunk`/`mapregion`
   rows from the writable save, drops the official reader caches, the process
   chunk cache and the worldgen worker's column/region caches, then regenerates
-  the requested columns through the native worker. Debug-only map bitmaps and
-  the village test command are still missing. `/wgen structures list` is
+  the requested columns through the native worker. Debug-only map bitmaps are
+  still missing. `/wgen testvillage` runs vanilla's 50 random `GenVillage`
+  attempts at the caller's chunk against live-world copies of the surrounding
+  columns and applies the changed blocks, decors and block entities; vanilla
+  reads the height map and climate of whichever chunk was generated last,
+  which this server replaces with the caller's chunk. `/wgen structures list` is
   implemented from the loaded `structures.json`, and `/wgen pos structures`
   walks the generated structure bounding boxes. `/wgen structures spawn` pastes
   at the looked-at block (server-side eye raytrace against block selection
