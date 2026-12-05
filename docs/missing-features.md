@@ -1118,9 +1118,10 @@ startup warning; the comment explains the missing subsystem.
   state are serialized, along with `lastActivity`. As in vanilla, active
   villager activities and the last attacker are not. Dead corpses and unsupported entity classes are persisted as opaque
   blobs rather than simulated.
-- **Offline entity simulation** — restored mobs/items/projectiles only advance
-  while the server is running; there is no catch-up simulation for time the
-  server was offline.
+- **Offline entity simulation** — matches vanilla: `ServerSystemCalendar`
+  resumes from the saved `TotalGameSeconds`, so no game time passes while the
+  server is offline and restored mobs/items/projectiles have nothing to catch
+  up on.
 - **Other dimensions** — only the overworld is loaded.
 - **Modded assets** — unsupported.
 
