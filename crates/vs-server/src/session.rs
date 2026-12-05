@@ -28620,31 +28620,39 @@ async fn send_flat_world_at(
         }
 
         let mut new_map_chunks = 0;
-        for z in (center.1 - radius)..=(center.1 + radius) {
-            for x in (center.0 - radius)..=(center.0 + radius) {
-                if sent_map_chunks.insert((x, z)) {
-                    new_map_chunks += 1;
-                    let frame = if worldgen {
-                        state
-                            .chunks
-                            .worldgen_map_chunk_frame((x, z), state.config.compress_packets())
-                            .await
-                            .unwrap_or_else(|| {
-                                state.chunks.map_chunk_frame(
-                                    (x, z),
-                                    state.config.ground_y,
-                                    state.config.compress_packets(),
-                                )
-                            })
-                    } else {
-                        state.chunks.map_chunk_frame(
-                            (x, z),
-                            state.config.ground_y,
-                            state.config.compress_packets(),
-                        )
-                    };
-                    send_raw_frame(tx, &frame).await?;
+        let missing_map_chunks: Vec<(i32, i32)> = (center.1 - radius..=center.1 + radius)
+            .flat_map(|z| (center.0 - radius..=center.0 + radius).map(move |x| (x, z)))
+            .filter(|key| !sent_map_chunks.contains(key))
+            .collect();
+        if worldgen {
+            // The worker builds the height maps in small batches, so the join
+            // does not pin the entire visible map's terrain columns in memory.
+            // Send each group as soon as it is ready so the client map fills
+            // in progressively instead of waiting for the whole sweep.
+            const MAP_CHUNKS_PER_REQUEST: usize = 64;
+            for group in missing_map_chunks.chunks(MAP_CHUNKS_PER_REQUEST) {
+                let frames = state
+                    .chunks
+                    .worldgen_map_chunk_frames(group, state.config.compress_packets())
+                    .await;
+                for (key, frame) in group.iter().copied().zip(frames) {
+                    if let Some(frame) = frame {
+                        send_raw_frame(tx, &frame).await?;
+                        sent_map_chunks.insert(key);
+                        new_map_chunks += 1;
+                    }
                 }
+            }
+        } else {
+            for key in missing_map_chunks {
+                let frame = state.chunks.map_chunk_frame(
+                    key,
+                    state.config.ground_y,
+                    state.config.compress_packets(),
+                );
+                send_raw_frame(tx, &frame).await?;
+                sent_map_chunks.insert(key);
+                new_map_chunks += 1;
             }
         }
         debug!(

@@ -61,6 +61,10 @@ const BLOCKS_PER_CHUNK: usize = 32 * 32 * 32;
 /// Requested chunks are generated in tiles so a large join radius does not
 /// allocate a full screen's worth of columns at once.
 pub(crate) const TILE_CHUNKS: i32 = 9;
+/// Base-terrain columns are ~2 MiB each. A join requests a map chunk for every
+/// visible column, so caching all of them would pin hundreds of MiB for the
+/// whole session. Keep only a small window around the latest request.
+const MAX_CACHED_BASE_COLUMNS: usize = 64;
 /// Drop lazily initialized worldgen state after this much idle time. The
 /// schematics and tiled-dungeon caches are several hundred MiB, and a server
 /// playing inside its saved region does not need them resident.
@@ -689,6 +693,10 @@ impl WorldGenHandle {
                             Ok(initialized) => {
                                 tracing::info!("native worldgen worker initialized lazily");
                                 worker = Some(initialized);
+                                // Schematic loading allocates and frees many
+                                // small strings; hand the free pages back
+                                // before the first terrain request.
+                                trim_allocator();
                             }
                             Err(err) => {
                                 tracing::error!(
@@ -700,7 +708,21 @@ impl WorldGenHandle {
                         }
                     }
                     if let Some(worker) = worker.as_mut() {
+                        let heavy = matches!(
+                            &request,
+                            Request::Chunks { .. }
+                                | Request::Prefetch { .. }
+                                | Request::MapChunk { .. }
+                                | Request::MapChunks { .. }
+                                | Request::MapRegion { .. }
+                        );
                         worker.handle_request(request);
+                        if heavy {
+                            // Terrain requests allocate and release many
+                            // multi-MiB columns. Return the freed pages instead
+                            // of letting the allocator keep them resident.
+                            trim_allocator();
+                        }
                     }
                 }
             })
@@ -1569,8 +1591,7 @@ impl GenWorker {
 
         // A full generated column is several MiB. Keep only enough base
         // columns for the current tile plus one short look-ahead.
-        const MAX_BASE_COLUMNS: usize = 192;
-        let keep = MAX_BASE_COLUMNS.saturating_sub(work.len());
+        let keep = MAX_CACHED_BASE_COLUMNS.saturating_sub(work.len());
         while self.base_cache.len() > keep {
             let Some(key) = self.base_cache.keys().next().copied() else {
                 break;
@@ -1609,6 +1630,28 @@ impl GenWorker {
             });
         }
         generated
+    }
+
+    /// Insert a base-terrain column while keeping the cache bounded. Evicts
+    /// the column farthest from the newly inserted one (the current request
+    /// centre), which keeps the look-ahead around a moving player.
+    fn cache_base_column(
+        &mut self,
+        key: (i32, i32),
+        column: vs_worldgen::generator::GeneratedColumn,
+    ) {
+        self.base_cache.insert(key, column);
+        while self.base_cache.len() > MAX_CACHED_BASE_COLUMNS {
+            let farthest = self
+                .base_cache
+                .keys()
+                .copied()
+                .max_by_key(|&(x, z)| (x - key.0).abs() + (z - key.1).abs());
+            let Some(farthest) = farthest else {
+                break;
+            };
+            self.base_cache.remove(&farthest);
+        }
     }
 
     /// `GenVegetationAndPatches` is per-chunk deterministic, but trees and
@@ -1915,13 +1958,26 @@ impl GenWorker {
     }
 
     fn evict_final_cache(&mut self, min_x: i32, min_z: i32, max_x: i32, max_z: i32) {
-        // Keep enough columns for the next few chunk moves without letting
-        // the cache grow with exploration. A random count-based cap could
-        // evict columns the very next tile still needs.
-        const MARGIN: i32 = 3;
+        // Keep enough columns for the next chunk move without letting the
+        // cache grow with exploration. Fifteen columns of margin around a
+        // nine-chunk tile already covers the maximum halo the passes use.
+        const MARGIN: i32 = 1;
+        const MAX_FINAL_COLUMNS: usize = 144;
         self.final_cache.retain(|&(x, z), _| {
             x >= min_x - MARGIN && x <= max_x + MARGIN && z >= min_z - MARGIN && z <= max_z + MARGIN
         });
+        let center = ((min_x + max_x) / 2, (min_z + max_z) / 2);
+        while self.final_cache.len() > MAX_FINAL_COLUMNS {
+            let farthest = self
+                .final_cache
+                .keys()
+                .copied()
+                .max_by_key(|&(x, z)| (x - center.0).abs() + (z - center.1).abs());
+            let Some(farthest) = farthest else {
+                break;
+            };
+            self.final_cache.remove(&farthest);
+        }
     }
 
     fn save_region_rows(&self, columns: &[(i32, i32)]) -> Vec<((i32, i32), Vec<u8>)> {
@@ -3056,10 +3112,26 @@ impl GenWorker {
         {
             let generated = self.generate_base_columns_parallel(vec![(x, z)]);
             for (key, column) in generated {
-                self.base_cache.insert(key, column);
+                self.cache_base_column(key, column);
             }
         }
         self.build_map_chunk(x, z)
+    }
+
+    fn map_chunk_from_column(
+        x: i32,
+        z: i32,
+        column: &vs_worldgen::generator::GeneratedColumn,
+    ) -> proto::ServerMapChunk {
+        proto::ServerMapChunk {
+            chunk_x: Some(x),
+            chunk_z: Some(z),
+            ymax: Some(column.y_max),
+            rain_height_map: Some(heightmap_bytes(&column.column.rain_height)),
+            terrain_height_map: Some(heightmap_bytes(&column.column.terrain_height)),
+            structures: None,
+            moddata: None,
+        }
     }
 
     fn build_map_chunk(&mut self, x: i32, z: i32) -> Option<proto::ServerMapChunk> {
@@ -3072,15 +3144,7 @@ impl GenWorker {
             .get(&(x, z))
             .or_else(|| self.final_cache.get(&(x, z)))
             .or_else(|| self.base_cache.get(&(x, z)))?;
-        let map = proto::ServerMapChunk {
-            chunk_x: Some(x),
-            chunk_z: Some(z),
-            ymax: Some(column.y_max),
-            rain_height_map: Some(heightmap_bytes(&column.column.rain_height)),
-            terrain_height_map: Some(heightmap_bytes(&column.column.terrain_height)),
-            structures: None,
-            moddata: None,
-        };
+        let map = Self::map_chunk_from_column(x, z, column);
         self.cache_map_chunk((x, z), map.clone());
         Some(map)
     }
@@ -3151,13 +3215,29 @@ impl GenWorker {
         if !work.is_empty() {
             work.sort_unstable();
             work.dedup();
-            let generated = self.generate_base_columns_parallel(work);
-            for (key, column) in generated {
-                self.base_cache.insert(key, column);
+            // A join asks for every visible map chunk at once. Generating all
+            // of those 2 MiB columns in one batch pinned the full visible map
+            // in RAM, so build the height maps in small batches and keep only
+            // the bounded base cache for the chunk stream that follows.
+            const MAP_CHUNK_BATCH: usize = 32;
+            for batch in work.chunks(MAP_CHUNK_BATCH) {
+                let generated = self.generate_base_columns_parallel(batch.to_vec());
+                for (key, column) in generated {
+                    if !self.map_chunks.contains_key(&key) {
+                        let map = Self::map_chunk_from_column(key.0, key.1, &column);
+                        self.cache_map_chunk(key, map);
+                    }
+                    self.cache_base_column(key, column);
+                }
             }
         }
         keys.iter()
-            .map(|key| self.build_map_chunk(key.0, key.1))
+            .map(|key| {
+                self.map_chunks
+                    .get(key)
+                    .cloned()
+                    .or_else(|| self.build_map_chunk(key.0, key.1))
+            })
             .collect()
     }
 

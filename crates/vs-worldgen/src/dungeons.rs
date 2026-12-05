@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 
@@ -32,7 +33,9 @@ pub struct TileGenerator {
     pub require_opened: Vec<String>,
     pub require_closed: Vec<String>,
     pub require_unblocked: Vec<String>,
-    pub tiles: Vec<DungeonTile>,
+    /// Shared with the parent dungeon's `tiles_by_code` lookup and the
+    /// temporary sub-dungeon built during generation.
+    pub tiles: Vec<Arc<DungeonTile>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -52,8 +55,8 @@ pub struct TiledDungeon {
     pub ends: Vec<DungeonTileSchematic>,
     pub end_codes: Vec<String>,
     pub staircase: Option<Box<TiledDungeon>>,
-    pub tiles: Vec<DungeonTile>,
-    pub tiles_by_code: HashMap<String, DungeonTile>,
+    pub tiles: Vec<Arc<DungeonTile>>,
+    pub tiles_by_code: HashMap<String, Arc<DungeonTile>>,
     pub total_chance: f32,
     pub require_opened: Vec<String>,
     pub require_closed: Vec<String>,
@@ -216,7 +219,7 @@ fn resolve_tile(
             .into_iter()
             .flatten()
         {
-            tiles.push(resolve_tile(assets_root, tile, registry)?);
+            tiles.push(Arc::new(resolve_tile(assets_root, tile, registry)?));
         }
         let gen_code = string_field(generator, &["code"]).unwrap_or_default();
         Some(TileGenerator {
@@ -232,11 +235,13 @@ fn resolve_tile(
         None
     };
     if let Some(generator) = &tile_generator {
+        // A generator tile is placed by expanding its inner tiles, so the
+        // parent only needs their connector names. Copying every inner
+        // schematic into the parent duplicated the dungeon tile data.
         schematics.clear();
         cached_names.clear();
         for inner in &generator.tiles {
             for schematic in &inner.schematics {
-                schematics.push(schematic.clone());
                 for connector in &schematic.connectors[0] {
                     if !cached_names.contains(&connector.name) {
                         cached_names.push(connector.name.clone());
@@ -301,7 +306,7 @@ fn resolve_dungeon(
             // code; vanilla stores them in the dungeon's `TilesByCode`.
             generator.code = format!("TileGenerator-{}", tile.code);
         }
-        tiles.push(tile);
+        tiles.push(Arc::new(tile));
     }
     let mut group_max = HashMap::new();
     if let Some(groups) = field(json, &["GroupMax", "groupMax"]).and_then(|v| v.as_object()) {
@@ -436,12 +441,12 @@ pub fn load_tiled_dungeon_config(
         for tile in &dungeon.tiles {
             dungeon
                 .tiles_by_code
-                .insert(tile.code.clone(), tile.clone());
+                .insert(tile.code.clone(), Arc::clone(tile));
             if let Some(generator) = &tile.tile_generator {
                 for gen_tile in &generator.tiles {
                     dungeon
                         .tiles_by_code
-                        .insert(gen_tile.code.clone(), gen_tile.clone());
+                        .insert(gen_tile.code.clone(), Arc::clone(gen_tile));
                 }
             }
         }

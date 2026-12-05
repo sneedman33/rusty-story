@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::Deserialize;
 
@@ -90,7 +91,10 @@ fn default_max_y_diff() -> i32 {
 
 struct PreparedVillageSchematic {
     /// One entry per concrete schematic file, each with four orientations.
-    structures: Vec<[BlockSchematic; 4]>,
+    /// Shared across village types: the same house schematics feed many
+    /// village configs, and keeping a private rotated copy per type cost
+    /// hundreds of MiB.
+    structures: Vec<Arc<[BlockSchematic; 4]>>,
     weight: f64,
     min_quantity: i32,
     max_quantity: i32,
@@ -191,37 +195,50 @@ impl VillageGen {
                 .unwrap_or_else(|| crate::schematic::is_fluid_code(code))
         };
         let legacy_remaps = crate::structures::load_schematic_remaps(assets_root);
+        // Village types share most schematic directories (housetiny,
+        // housesmall, ...). Parsing and rotating them once per type kept
+        // thousands of duplicate schematic copies in memory.
+        let mut rotation_cache: HashMap<(String, i32), Vec<Arc<[BlockSchematic; 4]>>> =
+            HashMap::new();
         let mut villages = Vec::with_capacity(config.village_types.len());
         for (index, village) in config.village_types.into_iter().enumerate() {
             let mut schematics = Vec::new();
             for schem in &village.schematics {
-                let loaded = load_structure_schematics_with(assets_root, &schem.path, is_fluid)
-                    .unwrap_or_default();
-                let mut files = Vec::with_capacity(loaded.len());
-                for (path, mut schematic) in loaded {
-                    schematic.remap_legacy_codes(&legacy_remaps, registry);
-                    // `WorldGenStructureBase.getOffsetY`: villages inherit the
-                    // schematic Y offsets declared in worldgen/structures.json.
-                    let offset_key = path.strip_suffix(".json").unwrap_or(&path);
-                    schematic.offset_y = base
-                        .schematic_y_offsets
-                        .get(offset_key)
-                        .copied()
-                        .unwrap_or(0);
-                    schematic.from_file = Some(path.clone());
-                    schematic.max_y_diff = village.max_y_diff;
-                    let block_id = |code: &str| {
-                        let path = code.split_once(':').map(|(_, p)| p).unwrap_or(code);
-                        registry.id(path)
-                    };
-                    let rotations = [
-                        schematic.rotated(0, is_fluid, block_id),
-                        schematic.rotated(90, is_fluid, block_id),
-                        schematic.rotated(180, is_fluid, block_id),
-                        schematic.rotated(270, is_fluid, block_id),
-                    ];
-                    files.push(rotations);
-                }
+                let cache_key = (schem.path.clone(), village.max_y_diff);
+                let files = if let Some(cached) = rotation_cache.get(&cache_key) {
+                    cached.clone()
+                } else {
+                    let loaded =
+                        load_structure_schematics_with(assets_root, &schem.path, is_fluid)
+                            .unwrap_or_default();
+                    let mut files = Vec::with_capacity(loaded.len());
+                    for (path, mut schematic) in loaded {
+                        schematic.remap_legacy_codes(&legacy_remaps, registry);
+                        // `WorldGenStructureBase.getOffsetY`: villages inherit
+                        // the schematic Y offsets declared in
+                        // worldgen/structures.json.
+                        let offset_key = path.strip_suffix(".json").unwrap_or(&path);
+                        schematic.offset_y = base
+                            .schematic_y_offsets
+                            .get(offset_key)
+                            .copied()
+                            .unwrap_or(0);
+                        schematic.from_file = Some(path.clone());
+                        schematic.max_y_diff = village.max_y_diff;
+                        let block_id = |code: &str| {
+                            let path = code.split_once(':').map(|(_, p)| p).unwrap_or(code);
+                            registry.id(path)
+                        };
+                        files.push(Arc::new([
+                            schematic.rotated(0, is_fluid, block_id),
+                            schematic.rotated(90, is_fluid, block_id),
+                            schematic.rotated(180, is_fluid, block_id),
+                            schematic.rotated(270, is_fluid, block_id),
+                        ]));
+                    }
+                    rotation_cache.insert(cache_key, files.clone());
+                    files
+                };
                 schematics.push(PreparedVillageSchematic {
                     structures: files,
                     weight: schem.weight,

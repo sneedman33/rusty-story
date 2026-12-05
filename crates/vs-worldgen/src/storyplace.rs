@@ -280,7 +280,10 @@ fn prepare_structure(
             .unwrap_or(false)
     })
     .ok()?;
-    let (path, schematic) = loaded.first()?;
+    // Take ownership of the loaded schematic instead of cloning it: the big
+    // story schematics are hundreds of megabytes when parsed, and the clone
+    // doubled the transient peak during server start.
+    let (path, schematic) = loaded.into_iter().next()?;
     let key = path.trim_end_matches(".json");
     let offset_y = offsets
         .get(key)
