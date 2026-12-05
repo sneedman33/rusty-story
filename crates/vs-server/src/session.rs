@@ -26327,8 +26327,7 @@ fn handle_trader_transaction(state: &ServerState, player: &PlayerHandle, entity_
         }
     }
     // `ITradeableCollectible.OnTryTrade` for locator maps: each map needs a
-    // fresh structure location within 350 blocks. This also stamps the
-    // position attributes that `ItemLocatorMap.OnDidTrade` writes.
+    // fresh structure location within 350 blocks.
     for index in crate::trading::BUYING_CART_SLOTS {
         let Some(stack) = inventory.slots[index].as_ref() else {
             continue;
@@ -26340,11 +26339,11 @@ fn handle_trader_transaction(state: &ServerState, player: &PlayerHandle, entity_
         let Some(trader_position) = state.mobs.trader_position(entity_id) else {
             return;
         };
-        let Some((position, region_x, region_z)) =
-            state
-                .mobs
-                .take_structure_location(&code, trader_position, 350)
-        else {
+        if state
+            .mobs
+            .find_fresh_structure_location(&code, trader_position, 350)
+            .is_none()
+        {
             if let Some(trade) = &mut inventory.trade_items[index] {
                 trade.stock = 0;
             }
@@ -26365,14 +26364,7 @@ fn handle_trader_transaction(state: &ServerState, player: &PlayerHandle, entity_
             broadcast_trader_inventory(state, entity_id, &inventory);
             queue_trader_contents(state, player, entity_id, &inventory);
             return;
-        };
-        let mut stack = stack;
-        set_stack_int_attribute(&mut stack, "positionX", position.0);
-        set_stack_int_attribute(&mut stack, "positionY", position.1);
-        set_stack_int_attribute(&mut stack, "positionZ", position.2);
-        set_stack_int_attribute(&mut stack, "regionX", region_x);
-        set_stack_int_attribute(&mut stack, "regionZ", region_z);
-        inventory.slots[index] = Some(crate::trading::proto_to_saved(&stack));
+        }
     }
     // `HandleMoneyTransaction`.
     let deduct = total_cost - total_gain;
@@ -26407,11 +26399,24 @@ fn handle_trader_transaction(state: &ServerState, player: &PlayerHandle, entity_
                 }
             }
         }
-        give_station_stack(
-            state,
-            player,
-            crate::trading::saved_stack_to_proto(&stack),
-        );
+        let mut stack = crate::trading::saved_stack_to_proto(&stack);
+        // `ItemLocatorMap.OnDidTrade`: look the location up again, stamp it
+        // on the map and consume it.
+        if let Some(code) = crate::trading::locator_code(assets, &stack) {
+            if let Some(((x, y, z), region_x, region_z)) = state
+                .mobs
+                .trader_position(entity_id)
+                .and_then(|near| state.mobs.find_fresh_structure_location(&code, near, 350))
+            {
+                set_stack_int_attribute(&mut stack, "positionX", x);
+                set_stack_int_attribute(&mut stack, "positionY", y);
+                set_stack_int_attribute(&mut stack, "positionZ", z);
+                set_stack_int_attribute(&mut stack, "regionX", region_x);
+                set_stack_int_attribute(&mut stack, "regionZ", region_z);
+                state.mobs.consume_structure_location((x, y, z), region_x, region_z);
+            }
+        }
+        give_station_stack(state, player, stack);
     }
     for index in crate::trading::SELLING_CART_SLOTS {
         let Some(stack) = inventory.slots[index].take() else {

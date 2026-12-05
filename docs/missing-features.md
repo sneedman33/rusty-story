@@ -916,12 +916,15 @@ startup warning; the comment explains the missing subsystem.
   config, enter/leave/purchase/retrieve/place, the one-slot staging inventory,
   debt, five-second expiry, list/debt/response custom-channel packets and the
   official `auctionsData` StoreData blob (with save-id remapping) are ported.
-  `ItemLocatorMap` treasure trades read official map-region generated
-  structures within 350 blocks, stamp `positionX/Y/Z` and `regionX/Z` on the
-  bought map and consume the location. Remaining approximation: consumed
-  locations are runtime-only rather than persisted in the map-region
-  `consumedStrucLocPos` moddata, and a region generated after startup may
-  offer the map before its generated structures are written to the save.
+  `ItemLocatorMap` treasure trades port `ModSystemStructureLocator`:
+  `OnTryTrade` checks for a fresh map-region generated structure within 350
+  blocks, and `OnDidTrade` stamps `positionX/Y/Z` and `regionX/Z` on the
+  bought map and appends the location to the region's `consumedStrucLocPos`
+  moddata, which is saved in the mapregion row. The legacy
+  `consumedStructureLocations` index list is honoured. Structures generated
+  by the worldgen worker are added to the map region of the chunk that
+  generated them and appended to that region's saved row as each tile is
+  generated.
 - **NPC activities/dialogue** — villager/trader activity schedules, dialogue
   triggers and the trade/auction UI are implemented; uncommon activity actions such as
   block activation, mount blocks and variable scopes remain simplified.

@@ -1028,8 +1028,9 @@ pub struct MobManager {
     next_rope_id: AtomicI64,
     last_natural_spawn: Mutex<Instant>,
     last_trader_tick: Mutex<Instant>,
-    /// `ModSystemStructureLocator` consumed locations for treasure maps.
-    consumed_structure_locations: Mutex<HashSet<(i32, i32, i32)>>,
+    /// `ModSystemStructureLocator` `consumedStrucLocPos` map-region moddata,
+    /// for every region whose list was read or changed this run.
+    consumed_structure_locations: Mutex<HashMap<(i32, i32), Vec<(i32, i32, i32)>>>,
     player_attack_cooldowns: Mutex<HashMap<(i32, i64), Instant>>,
     activity_cache: Mutex<HashMap<String, Option<Arc<ActivityCollection>>>>,
     pending_alarms: Mutex<Vec<(i64, Intent, Instant)>>,
@@ -1109,7 +1110,7 @@ impl MobManager {
             next_rope_id: AtomicI64::new(1),
             last_natural_spawn: Mutex::new(Instant::now()),
             last_trader_tick: Mutex::new(Instant::now()),
-            consumed_structure_locations: Mutex::new(HashSet::new()),
+            consumed_structure_locations: Mutex::new(HashMap::new()),
             player_attack_cooldowns: Mutex::new(HashMap::new()),
             activity_cache: Mutex::new(HashMap::new()),
             pending_alarms: Mutex::new(Vec::new()),
@@ -1201,70 +1202,94 @@ impl MobManager {
         Some(data)
     }
 
-    /// `ModSystemStructureLocator.FindFreshStructureLocation`: scan official
-    /// map-region generated structures within `range` and consume the first
-    /// unused match for a locator map.
-    pub fn take_structure_location(
+    /// `ModSystemStructureLocator.FindFreshStructureLocation`: the first
+    /// generated structure within `range` of `near` whose code matches and
+    /// whose location the region has not consumed yet.
+    pub fn find_fresh_structure_location(
         &self,
         code: &str,
         near: Position,
         range: i32,
     ) -> Option<((i32, i32, i32), i32, i32)> {
+        const REGION_SIZE: i32 = 512;
         let official = self.world.official()?;
-        let center_x = (near.x.floor() as i32).div_euclid(512);
-        let center_z = (near.z.floor() as i32).div_euclid(512);
-        let radius = (range / 512).max(1);
+        // `trader.Pos.AsBlockPos`.
+        let (x, y, z) = (near.x as i32, near.y as i32, near.z as i32);
         let mut consumed = self
             .consumed_structure_locations
             .lock()
             .expect("structure locator lock");
-        for rx in (center_x - radius)..=(center_x + radius) {
-            for rz in (center_z - radius)..=(center_z + radius) {
+        // C# integer division truncates toward zero.
+        for rx in (x - range) / REGION_SIZE..=(x + range) / REGION_SIZE {
+            for rz in (z - range) / REGION_SIZE..=(z + range) / REGION_SIZE {
                 let Some(generation) = official.region_generation(rx, rz) else {
                     continue;
                 };
-                for structure in &generation.generated_structures {
-                    if !structure
-                        .code
-                        .split('/')
-                        .any(|part| part == code || part.ends_with(code))
+                let indices = official
+                    .region_moddata(rx, rz, "consumedStructureLocations")
+                    .map(|data| crate::official::decode_int_array(&data));
+                let positions = consumed.entry((rx, rz)).or_insert_with(|| {
+                    official
+                        .region_moddata(rx, rz, "consumedStrucLocPos")
+                        .map(|data| crate::official::decode_vec3i_list(&data))
+                        .unwrap_or_default()
+                });
+                for (index, structure) in generation.generated_structures.iter().enumerate() {
+                    let cx = x.clamp(structure.x1.min(structure.x2), structure.x2.max(structure.x1));
+                    let cy = y.clamp(structure.y1.min(structure.y2), structure.y2.max(structure.y1));
+                    let cz = z.clamp(structure.z1.min(structure.z2), structure.z2.max(structure.z1));
+                    let distance = (((x - cx) as f64).powi(2)
+                        + ((y - cy) as f64).powi(2)
+                        + ((z - cz) as f64).powi(2))
+                    .sqrt();
+                    if distance >= range as f64 {
+                        continue;
+                    }
+                    let parts: Vec<&str> = structure.code.split('/').collect();
+                    if !((parts.len() > 1 && parts[1] == code) || parts[0] == code) {
+                        continue;
+                    }
+                    let start = (structure.x1, structure.y1, structure.z1);
+                    if indices
+                        .as_ref()
+                        .is_some_and(|indices| indices.contains(&(index as i32)))
+                        || positions.contains(&start)
                     {
                         continue;
                     }
-                    if consumed.contains(&(structure.x1, structure.y1, structure.z1)) {
-                        continue;
-                    }
-                    let dx = near.x - (structure.x1 as f64);
-                    let dz = near.z - (structure.z1 as f64);
-                    // `Cuboid.ShortestDistanceFrom` in the horizontal plane
-                    // is enough for the 350-block treasure search range.
-                    let px = if near.x < structure.x1 as f64 {
-                        structure.x1 as f64 - near.x
-                    } else if near.x > structure.x2 as f64 {
-                        near.x - structure.x2 as f64
-                    } else {
-                        0.0
-                    };
-                    let pz = if near.z < structure.z1 as f64 {
-                        structure.z1 as f64 - near.z
-                    } else if near.z > structure.z2 as f64 {
-                        near.z - structure.z2 as f64
-                    } else {
-                        0.0
-                    };
-                    if px.hypot(pz) < range as f64 {
-                        let _ = (dx, dz);
-                        consumed.insert((structure.x1, structure.y1, structure.z1));
-                        return Some((
-                            (structure.x1, structure.y1, structure.z1),
-                            rx,
-                            rz,
-                        ));
-                    }
+                    return Some((start, rx, rz));
                 }
             }
         }
         None
+    }
+
+    /// `ModSystemStructureLocator.ConsumeStructureLocation`: append to the
+    /// region's `consumedStrucLocPos` moddata.
+    pub fn consume_structure_location(&self, position: (i32, i32, i32), region_x: i32, region_z: i32) {
+        let official = self.world.official();
+        self.consumed_structure_locations
+            .lock()
+            .expect("structure locator lock")
+            .entry((region_x, region_z))
+            .or_insert_with(|| {
+                official
+                    .and_then(|official| official.region_moddata(region_x, region_z, "consumedStrucLocPos"))
+                    .map(|data| crate::official::decode_vec3i_list(&data))
+                    .unwrap_or_default()
+            })
+            .push(position);
+    }
+
+    /// Encoded `consumedStrucLocPos` moddata for every region that has any.
+    pub fn consumed_structure_states(&self) -> Vec<(i32, i32, Vec<u8>)> {
+        self.consumed_structure_locations
+            .lock()
+            .expect("structure locator lock")
+            .iter()
+            .filter(|(_, positions)| !positions.is_empty())
+            .map(|(&(rx, rz), positions)| (rx, rz, crate::official::encode_vec3i_list(positions)))
+            .collect()
     }
 
     pub fn trading_entity_for_player(&self, uid: &str) -> Option<i64> {
