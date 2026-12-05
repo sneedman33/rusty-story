@@ -1158,8 +1158,12 @@ startup warning; the comment explains the missing subsystem.
   `boatseat-*` items register an extra seat at their storage attachment point
   (`attachableseat-*`), and occupying that seat blocks its removal.
   Entity-attached storage containers keep their contents in the item stack and
-  drop them on detach/deconstruction, but opening their contents in place is
-  not implemented. While a player is seated the server mirrors vanilla
+  drop them on detach/deconstruction. Baskets and chests open in place through
+  the `AttachableToEntity` entity packets (`slot << 11 | 1001` opens
+  `mountedbaginv-{slot}-{entityId}`, wrapped slot clicks, flips and Shift +
+  click inserts edit the stack's `backpack.slots`), crates put (Shift, + Ctrl
+  for the whole stack) and take (+ Ctrl for the whole stack) like
+  `BlockCrate`, and a non-empty container refuses `OnTryDetach`. While a player is seated the server mirrors vanilla
   `EntityBoat.updateBoatAngleAndMotion`/`SeatsToMotion`: forward/back oar
   strokes (reversed when the oar is pulled backwards), left/right turn,
   `speedMultiplier`, `swimmingOffsetY`, the `requiresPaddlingTool` hand check,

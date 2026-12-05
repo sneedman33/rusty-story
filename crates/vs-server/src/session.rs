@@ -16,6 +16,8 @@ use vs_assets::AssetRegistry;
 use vs_proto as proto;
 use vs_wire::{read_frame, DEFAULT_MAX_PACKET, INITIAL_MAX_PACKET};
 
+mod attached_bags;
+
 use crate::binary::BinaryReader;
 use crate::chunkcache::ChunkCache;
 use crate::config::Config;
@@ -1381,6 +1383,11 @@ fn handle_entity_interaction_packet(
                 if state.generic.boat_sail_selection(entity_id) == Some(selection) {
                     state.generic.toggle_boat_sail(entity_id, state);
                 }
+                if attached_bags::interact_attached_bag(state, player, entity_id, selection)
+                    == attached_bags::BagInteract::Handled
+                {
+                    return;
+                }
                 let attach_key = state.generic.boat_attach_key(
                     entity_id,
                     player.ctrl_key(),
@@ -1407,9 +1414,17 @@ fn handle_entity_interaction_packet(
                             persist_inventory(state, player);
                             queue_inventory_kind(state, player, "hotbar");
                         }
-                    } else if let Some(stack) =
-                        state.generic.detach_wearable(entity_id, selection, state)
+                    } else if let Some(stack) = state
+                        .generic
+                        .boat_wearable_slot_for_selection(entity_id, selection)
+                        .filter(|slot| attached_bags::can_detach(state, entity_id, *slot))
+                        .and_then(|_| state.generic.detach_wearable(entity_id, selection, state))
                     {
+                        if let Some(slot) =
+                            state.generic.boat_wearable_slot_for_selection(entity_id, selection)
+                        {
+                            state.close_attached_bags(entity_id, Some(slot));
+                        }
                         if give_station_stack(state, player, stack) {
                             persist_inventory(state, player);
                             queue_inventory_kind(state, player, "hotbar");
@@ -1622,8 +1637,13 @@ fn try_entity_interaction(
         }
     }
 
-    let attach_key = player.ctrl_key() || player.shift_key();
     let selection_box = interaction.selection_box_index.unwrap_or(0);
+    if attached_bags::interact_attached_bag(state, player, entity_id, selection_box)
+        == attached_bags::BagInteract::Handled
+    {
+        return true;
+    }
+    let attach_key = player.ctrl_key() || player.shift_key();
     if attach_key {
         if let Some(stack) = held.clone() {
             if state
@@ -1636,7 +1656,16 @@ fn try_entity_interaction(
                 queue_inventory_kind(state, player, "hotbar");
                 return true;
             }
-        } else if let Some(stack) = state.mobs.detach_wearable(entity_id, selection_box) {
+        } else if let Some(stack) = state
+            .mobs
+            .wearable_slot_for_selection(entity_id, selection_box)
+            .is_none_or(|slot| attached_bags::can_detach(state, entity_id, slot))
+            .then(|| state.mobs.detach_wearable(entity_id, selection_box))
+            .flatten()
+        {
+            if let Some(slot) = state.mobs.wearable_slot_for_selection(entity_id, selection_box) {
+                state.close_attached_bags(entity_id, Some(slot));
+            }
             if give_station_stack(state, player, stack) {
                 persist_inventory(state, player);
                 queue_inventory_kind(state, player, "hotbar");
@@ -2944,6 +2973,9 @@ pub struct ServerState {
     /// order. Vanilla `PlayerInventoryManager` includes opened inventories in
     /// shift-click transfers (`GetBestSuitedSlot(onlyPlayerInventory: false)`).
     open_stations: std::sync::Mutex<HashMap<i32, Vec<(i32, i32, i32)>>>,
+    /// Attached containers (`mountedbaginv-{slot}-{entity}`) each client has
+    /// open, as `(entity id, wearable slot)`.
+    open_attached_bags: std::sync::Mutex<HashMap<i32, Vec<(i64, usize)>>>,
     /// `EntityBehaviorAimingAccuracy` state of aiming players.
     pub(crate) aiming: crate::aiming::AimTracker,
     /// Bow draw start time by client, driven by `HandInteraction`.
@@ -3183,6 +3215,7 @@ impl ServerState {
             next_client_id: AtomicI32::new(1),
             active_connections: AtomicI32::new(0),
             open_stations: std::sync::Mutex::new(HashMap::new()),
+            open_attached_bags: std::sync::Mutex::new(HashMap::new()),
             attack_cooldowns: std::sync::Mutex::new(std::collections::HashMap::new()),
             aiming: crate::aiming::AimTracker::new(),
             bow_usage: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -6203,6 +6236,10 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 let Some(handle) = state.world.player(client_id) else {
                     continue;
                 };
+                if attached_bags::client_packet_targets_bag(&client) {
+                    attached_bags::handle_top_level_bag_packet(&state, &handle, &client);
+                    continue;
+                }
                 let Some(activate) = client.activate_inventory_slot.as_ref() else {
                     continue;
                 };
@@ -6294,9 +6331,10 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                 }
                             }
                             let open_stations = state.open_station_positions(client_id);
+                            let open_bags = state.open_attached_bags_of(client_id);
                             let mut changed_stations = Vec::new();
                             let mut targets: Vec<&'static str> = Vec::new();
-                            if open_stations.is_empty() {
+                            if open_stations.is_empty() && open_bags.is_empty() {
                                 targets = handle.with_inventory(|inventory| {
                                     shift_click_to_inventory(&state, inventory, kind, slot)
                                 });
@@ -6308,7 +6346,16 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                     take_slot(&state, inventory, kind, slot)
                                 });
                                 if let Some(mut stack) = taken {
+                                    if !open_bags.is_empty() {
+                                        stack = attached_bags::insert_into_open_bags(
+                                            &state, &handle, stack,
+                                        )
+                                        .unwrap_or_else(empty_proto_stack);
+                                    }
                                     for pos in open_stations.into_iter().rev() {
+                                        if stack.stack_size.unwrap_or(0) <= 0 {
+                                            break;
+                                        }
                                         if !claim_allows(
                                             &state,
                                             &handle,
@@ -6385,6 +6432,10 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 let Some(handle) = state.world.player(client_id) else {
                     continue;
                 };
+                if attached_bags::client_packet_targets_bag(&client) {
+                    attached_bags::handle_top_level_bag_packet(&state, &handle, &client);
+                    continue;
+                }
                 let Some(move_stack) = client.move_itemstack.as_ref() else {
                     continue;
                 };
@@ -6520,6 +6571,10 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 let Some(handle) = state.world.player(client_id) else {
                     continue;
                 };
+                if attached_bags::client_packet_targets_bag(&client) {
+                    attached_bags::handle_top_level_bag_packet(&state, &handle, &client);
+                    continue;
+                }
                 let Some(flip) = client.flipitemstacks.as_ref() else {
                     continue;
                 };
@@ -7205,6 +7260,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
 
     state.aiming.forget(client_id);
     state.forget_open_stations(client_id);
+    state.forget_open_attached_bags(client_id);
     state
         .bow_usage
         .lock()
@@ -24800,6 +24856,14 @@ async fn handle_inv_open_close(
             return Ok(());
         }
     }
+    if let Some((slot, entity_id)) = attached_bags::parse_bag_inventory_id(inventory_id) {
+        // The server only registers the inventory through entity packet
+        // 1001; `CloseInventoryAndSync` forgets it.
+        if open.opened.unwrap_or(0) == 0 {
+            state.set_attached_bag_open(player.client_id, entity_id, slot, false);
+        }
+        return Ok(());
+    }
     if let Some(entity_id) = harvest_inventory_entity(inventory_id) {
         let Some(corpse) = state.mobs.position(entity_id) else {
             return Ok(());
@@ -24937,6 +25001,17 @@ fn handle_entity_packet(state: &ServerState, player: &PlayerHandle, packet: &pro
                 _ => {}
             }
         }
+    }
+    // `EntityBehaviorAttachable.OnReceivedClientPacket`: the high bits name
+    // the wearable slot of an attached container.
+    if attached_bags::handle_attached_bag_packet(
+        state,
+        player,
+        entity_id,
+        packet_id,
+        packet.data.as_deref(),
+    ) {
+        return;
     }
     // Entity inventories wrap a serialized `Packet_Client` and use the
     // vanilla inventory packet ids (7/8/9); see
@@ -32920,6 +32995,259 @@ mod tests {
         assert!(state.generic.boat_has_occupants(spawned.entity_id));
         assert!(state.generic.dismount_boat(first.client_id, &first, &state));
         assert!(!state.generic.boat_has_occupants(spawned.entity_id));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn boat_with_attached(state: &ServerState, code: &str) -> (i64, usize, proto::ItemStack) {
+        let assets = state.assets.as_deref().unwrap();
+        let container = proto::ItemStack {
+            item_class: Some(0),
+            item_id: assets.block_by_code(code).and_then(|block| block.block_id),
+            stack_size: Some(1),
+            attributes: None,
+        };
+        let spawned = state
+            .generic
+            .spawn(
+                "boat-sailed-oak",
+                Position {
+                    x: 0.5,
+                    y: 1.0,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+                None,
+            )
+            .expect("boat spawn");
+        state
+            .generic
+            .attach_wearable(spawned.entity_id, 6, container.clone(), state)
+            .expect("container attaches to LStore1AP");
+        let slot = state
+            .generic
+            .boat_wearable_slot_for_selection(spawned.entity_id, 6)
+            .unwrap();
+        (spawned.entity_id, slot, container)
+    }
+
+    fn granite(state: &ServerState, size: i32) -> proto::ItemStack {
+        proto::ItemStack {
+            item_class: Some(1),
+            item_id: state
+                .assets
+                .as_deref()
+                .unwrap()
+                .item_by_code("stone-granite")
+                .and_then(|item| item.item_id),
+            stack_size: Some(size),
+            attributes: None,
+        }
+    }
+
+    fn bag_click_packet(slot: usize, entity_id: i64, index: i32, button: i32) -> Vec<u8> {
+        proto::Client {
+            id: Some(7),
+            activate_inventory_slot: Some(proto::ActivateInventorySlot {
+                target_inventory_id: Some(attached_bags::bag_inventory_id(slot, entity_id)),
+                target_slot: Some(index),
+                mouse_button: Some(button),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .encode_to_vec()
+    }
+
+    fn bag_contents_of(state: &ServerState, entity_id: i64, slot: usize) -> Vec<Option<proto::ItemStack>> {
+        let bag = state.generic.wearable_at(entity_id, slot).expect("attached bag");
+        attached_bags::bag_contents(state, &bag)
+    }
+
+    #[tokio::test]
+    async fn attached_basket_opens_in_place_and_takes_clicks() {
+        let (state, dir) = real_asset_state("boat-basket-open");
+        let player = test_player_handle(&state, 1, 11, "Sailor", "sailor-uid");
+        let (entity_id, slot, basket) = boat_with_attached(&state, "stationarybasket-north");
+        assert_eq!(
+            attached_bags::bag_kind(&state, &basket),
+            Some(attached_bags::BagKind::TypedContainer)
+        );
+        let slots = attached_bags::bag_quantity_slots(&state, &basket);
+        assert!(slots > 0, "basket has storage slots");
+        assert_eq!(bag_contents_of(&state, entity_id, slot).len(), slots);
+
+        // A right click without Ctrl is handled by the bag (the client opens
+        // its dialog) instead of mounting or detaching.
+        assert_eq!(
+            attached_bags::interact_attached_bag(&state, &player, entity_id, 6),
+            attached_bags::BagInteract::Handled
+        );
+        // Clicks before the 1001 open packet are ignored.
+        player.with_inventory(|inventory| inventory.mouse_set(Some(granite(&state, 5))));
+        let click = bag_click_packet(slot, entity_id, 0, 0);
+        assert!(attached_bags::handle_attached_bag_packet(
+            &state,
+            &player,
+            entity_id,
+            ((slot as i32) << 11) | 7,
+            Some(&click),
+        ));
+        assert!(bag_contents_of(&state, entity_id, slot)[0].is_none());
+
+        assert!(attached_bags::handle_attached_bag_packet(
+            &state,
+            &player,
+            entity_id,
+            ((slot as i32) << 11) | 1001,
+            None,
+        ));
+        assert!(state.attached_bag_is_open(player.client_id, entity_id, slot));
+
+        // Left click puts the whole mouse stack into the bag slot.
+        attached_bags::handle_attached_bag_packet(
+            &state,
+            &player,
+            entity_id,
+            ((slot as i32) << 11) | 7,
+            Some(&click),
+        );
+        let contents = bag_contents_of(&state, entity_id, slot);
+        assert_eq!(contents[0].as_ref().and_then(|s| s.stack_size), Some(5));
+        assert!(player.inventory().mouse[0].is_none());
+        // `OnTryDetach`: a non-empty bag stays attached.
+        assert!(!attached_bags::can_detach(&state, entity_id, slot));
+
+        // Right click with an empty mouse takes half (rounded up).
+        let right = bag_click_packet(slot, entity_id, 0, 2);
+        attached_bags::handle_attached_bag_packet(
+            &state,
+            &player,
+            entity_id,
+            ((slot as i32) << 11) | 7,
+            Some(&right),
+        );
+        assert_eq!(
+            player.inventory().mouse[0].as_ref().and_then(|s| s.stack_size),
+            Some(3)
+        );
+        assert_eq!(
+            bag_contents_of(&state, entity_id, slot)[0]
+                .as_ref()
+                .and_then(|s| s.stack_size),
+            Some(2)
+        );
+        // Left click merges the mouse back, then takes everything.
+        for _ in 0..2 {
+            attached_bags::handle_attached_bag_packet(
+                &state,
+                &player,
+                entity_id,
+                ((slot as i32) << 11) | 7,
+                Some(&click),
+            );
+        }
+        assert_eq!(
+            player.inventory().mouse[0].as_ref().and_then(|s| s.stack_size),
+            Some(5)
+        );
+        assert!(attached_bags::can_detach(&state, entity_id, slot));
+
+        // Ctrl passes through to the attach/detach handling.
+        player.set_ctrl_key(true);
+        assert_eq!(
+            attached_bags::interact_attached_bag(&state, &player, entity_id, 6),
+            attached_bags::BagInteract::PassThrough
+        );
+        state.set_attached_bag_open(player.client_id, entity_id, slot, false);
+        assert!(!state.attached_bag_is_open(player.client_id, entity_id, slot));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn boat_crate_puts_with_shift_and_takes_without() {
+        let (state, dir) = real_asset_state("boat-crate");
+        let player = test_player_handle(&state, 1, 11, "Sailor", "sailor-uid");
+        let (entity_id, slot, crate_stack) = boat_with_attached(&state, "crate");
+        assert_eq!(
+            attached_bags::bag_kind(&state, &crate_stack),
+            Some(attached_bags::BagKind::Crate)
+        );
+        assert!(attached_bags::bag_quantity_slots(&state, &crate_stack) > 0);
+        player.with_inventory(|inventory| {
+            inventory.hotbar[0] = Some(granite(&state, 10));
+            inventory.set_active_slot(0);
+        });
+
+        // Shift: put one.
+        player.set_shift_key(true);
+        assert_eq!(
+            attached_bags::interact_attached_bag(&state, &player, entity_id, 6),
+            attached_bags::BagInteract::PassThrough
+        );
+        let contents = bag_contents_of(&state, entity_id, slot);
+        assert_eq!(contents[0].as_ref().and_then(|s| s.stack_size), Some(1));
+        assert_eq!(
+            player.inventory().hotbar[0].as_ref().and_then(|s| s.stack_size),
+            Some(9)
+        );
+        // Shift+Ctrl: put the whole matching stack.
+        player.set_ctrl_key(true);
+        attached_bags::interact_attached_bag(&state, &player, entity_id, 6);
+        let total: i32 = bag_contents_of(&state, entity_id, slot)
+            .iter()
+            .flatten()
+            .map(|s| s.stack_size.unwrap_or(0))
+            .sum();
+        assert_eq!(total, 10);
+        assert!(player.inventory().hotbar[0].is_none());
+        assert!(!attached_bags::can_detach(&state, entity_id, slot));
+
+        // No shift: take one back.
+        player.set_shift_key(false);
+        player.set_ctrl_key(false);
+        attached_bags::interact_attached_bag(&state, &player, entity_id, 6);
+        let total: i32 = bag_contents_of(&state, entity_id, slot)
+            .iter()
+            .flatten()
+            .map(|s| s.stack_size.unwrap_or(0))
+            .sum();
+        assert_eq!(total, 9);
+        // Ctrl: take the whole first stack.
+        player.set_ctrl_key(true);
+        attached_bags::interact_attached_bag(&state, &player, entity_id, 6);
+        assert!(attached_bags::can_detach(&state, entity_id, slot));
+        let held: i32 = {
+            let inventory = player.inventory();
+            inventory
+                .hotbar
+                .iter()
+                .chain(inventory.backpack.iter())
+                .flatten()
+                .filter(|s| s.item_id == granite(&state, 1).item_id)
+                .map(|s| s.stack_size.unwrap_or(0))
+                .sum()
+        };
+        assert_eq!(held, 10);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn shift_click_fills_open_attached_bag() {
+        let (state, dir) = real_asset_state("boat-basket-shift");
+        let player = test_player_handle(&state, 1, 11, "Sailor", "sailor-uid");
+        let (entity_id, slot, _) = boat_with_attached(&state, "stationarybasket-north");
+        state.set_attached_bag_open(player.client_id, entity_id, slot, true);
+        let leftover = attached_bags::insert_into_open_bags(&state, &player, granite(&state, 7));
+        assert!(leftover.is_none());
+        assert_eq!(
+            bag_contents_of(&state, entity_id, slot)[0]
+                .as_ref()
+                .and_then(|s| s.stack_size),
+            Some(7)
+        );
+        state.close_attached_bags(entity_id, None);
+        assert!(state.open_attached_bags_of(player.client_id).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

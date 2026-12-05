@@ -578,6 +578,14 @@ fn attachable_info<'a>(attributes: &'a serde_json::Value, code: &str) -> Option<
 }
 
 fn stack_category(assets: &AssetRegistry, stack: &proto::ItemStack) -> Option<String> {
+    let block_class = (stack.item_class == Some(0))
+        .then(|| assets.block(stack.item_id.unwrap_or(0)))
+        .flatten()
+        .and_then(|block| block.blockclass.clone());
+    // `BlockCrate.GetCategoryCode` is hardcoded.
+    if block_class.as_deref() == Some("BlockCrate") {
+        return Some("crate".to_string());
+    }
     let (attributes, code) = collectible_attributes(assets, stack)?;
     let short = code.rsplit(':').next().unwrap_or(&code);
     if let Some(category) = attachable_info(&attributes, short)
@@ -586,9 +594,17 @@ fn stack_category(assets: &AssetRegistry, stack: &proto::ItemStack) -> Option<St
     {
         return Some(category.to_string());
     }
-    let by_type = attributes
+    // `BlockGenericTypedContainer.GetCategoryCode`:
+    // `attachableCategoryCode[type].AsString("chest")`.
+    let typed_container = block_class
+        .as_deref()
+        .is_some_and(|class| class.starts_with("BlockGenericTypedContainer"));
+    let Some(by_type) = attributes
         .get("attachableCategoryCode")
-        .and_then(serde_json::Value::as_object)?;
+        .and_then(serde_json::Value::as_object)
+    else {
+        return typed_container.then(|| "chest".to_string());
+    };
     let stack_attrs = stack
         .attributes
         .as_deref()
@@ -603,11 +619,13 @@ fn stack_category(assets: &AssetRegistry, stack: &proto::ItemStack) -> Option<St
                 .map(str::to_string)
         })
         .or_else(|| short.rsplit_once('-').map(|(_, suffix)| suffix.to_string()));
-    let type_name = type_name?;
-    by_type
-        .get(&type_name)
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string)
+    let category = type_name.and_then(|type_name| {
+        by_type
+            .get(&type_name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    });
+    category.or_else(|| typed_container.then(|| "chest".to_string()))
 }
 
 fn stack_seat_config(
@@ -1412,6 +1430,52 @@ impl GenericEntityManager {
         self.broadcast_seatdata(&entity, state);
         self.broadcast_wearables(&entity, &inventory);
         Some(stack)
+    }
+
+    /// The stack in one `wearablesInv` slot (attached bag, crate, chest...).
+    pub fn wearable_at(&self, entity_id: i64, index: usize) -> Option<proto::ItemStack> {
+        let entity = self
+            .entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .cloned()?;
+        self.wearables_for(&entity).get(index).cloned().flatten()
+    }
+
+    /// Replace one `wearablesInv` slot in place and broadcast the watched
+    /// attribute, as `EntityBehaviorAttachable.storeInv` does after an
+    /// attached container's contents changed.
+    pub fn set_wearable_at(
+        &self,
+        entity_id: i64,
+        index: usize,
+        stack: Option<proto::ItemStack>,
+    ) -> bool {
+        let Some(entity) = self
+            .entities
+            .read()
+            .expect("generic entities lock")
+            .get(&entity_id)
+            .cloned()
+        else {
+            return false;
+        };
+        let mut wearables = self.wearables_for(&entity);
+        let Some(slot) = wearables.get_mut(index) else {
+            return false;
+        };
+        *slot = stack;
+        let inventory = self.write_wearables(&entity, &wearables);
+        self.broadcast_wearables(&entity, &inventory);
+        true
+    }
+
+    /// Collision box (length, height) for pick-range checks.
+    pub fn hitbox(&self, entity_id: i64) -> Option<(f64, f64)> {
+        let entities = self.entities.read().expect("generic entities lock");
+        let entity = entities.get(&entity_id)?;
+        Some((entity.def.hitbox_x, entity.def.hitbox_y))
     }
 
     pub fn is_boat(&self, entity_id: i64) -> bool {

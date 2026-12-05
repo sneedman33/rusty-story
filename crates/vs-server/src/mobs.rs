@@ -5236,6 +5236,56 @@ impl MobManager {
         Some((&stack).into())
     }
 
+    /// The wearable slot `EntityBehaviorAttachable` resolves for a clicked
+    /// selection box (`seleBox - 1`).
+    pub fn wearable_slot_for_selection(&self, entity_id: i64, selection: i32) -> Option<usize> {
+        let mob = self.mobs.read().expect("mobs lock").get(&entity_id).cloned()?;
+        let index = usize::try_from(selection - 1).ok()?;
+        (index < wearable_slot_configs(mob.def.as_ref()).len()).then_some(index)
+    }
+
+    pub fn wearable_at(&self, entity_id: i64, index: usize) -> Option<proto::ItemStack> {
+        let mob = self.mobs.read().expect("mobs lock").get(&entity_id).cloned()?;
+        let runtime = mob.runtime.lock().expect("mob runtime lock");
+        runtime
+            .behavior
+            .wearables
+            .get(index)?
+            .as_ref()
+            .map(Into::into)
+    }
+
+    /// Replace one wearable slot; the tick rebuilds and broadcasts
+    /// `wearablesInv` from `behavior_dirty`.
+    pub fn set_wearable_at(
+        &self,
+        entity_id: i64,
+        index: usize,
+        stack: Option<proto::ItemStack>,
+    ) -> bool {
+        let Some(mob) = self.mobs.read().expect("mobs lock").get(&entity_id).cloned() else {
+            return false;
+        };
+        let slots = wearable_slot_configs(mob.def.as_ref()).len();
+        if index >= slots {
+            return false;
+        }
+        let mut runtime = mob.runtime.lock().expect("mob runtime lock");
+        if runtime.behavior.wearables.len() < slots {
+            runtime.behavior.wearables.resize(slots, None);
+        }
+        runtime.behavior.wearables[index] = stack.as_ref().map(SavedStack::from);
+        runtime.behavior_dirty = true;
+        true
+    }
+
+    /// Collision box (length, height) for pick-range checks.
+    pub fn hitbox(&self, entity_id: i64) -> Option<(f64, f64)> {
+        let mobs = self.mobs.read().expect("mobs lock");
+        let mob = mobs.get(&entity_id)?;
+        Some((mob.def.hitbox_x, mob.def.hitbox_y))
+    }
+
     pub fn has_wearable(
         &self,
         entity_id: i64,
