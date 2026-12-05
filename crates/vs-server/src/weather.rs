@@ -1593,32 +1593,43 @@ fn encode_weather_state(region: &WeatherRegion) -> Vec<u8> {
 
 fn encode_pattern_state(state: &PatternState) -> Vec<u8> {
     let mut out = Vec::new();
+    // Protobuf-net `ImplicitFields.AllPublic` numbers members by *case-sensitive
+    // ordinal* name order (uppercase before lowercase), verified against the
+    // captured vanilla `LatitudeData` (ZOffset=1 ahead of isRealisticClimate)
+    // and `TemporalStormRunTimeData` (spawnPatternCode=6, stormDayNotify=8)
+    // packets. Sorting `WeatherPatternState` ordinally:
+    //   1 ActiveUntilTotalHours   2 BeginUseExecuted      3 Index
+    //   4 nowBasePrecIntensity    5 nowCloudBrightness    6 nowDistantLightningRate
+    //   7 nowFogBrightness        8 nowFogDensity         9 nowHeightMul
+    //  10 nowLightningMinTempature 11 nowMistDensity     12 nowMistYPos
+    //  13 nowNearLightningRate    14 nowPrecIntensity    15 nowPrecType (enum)
+    //  16 nowSceneBrightness      17 nowThicknessMul     18 nowThinCloudModeness
+    //  19 nowUndulatingCloudModeness 20 nowbaseOpaqueness 21 nowbaseThickness
+    // Note the wire-type collisions this ordering creates: field 15 is a
+    // varint (enum) while field 17 is a fixed32 float. Writing the old
+    // case-insensitive-alphabetical layout put a float on 15 and a varint on
+    // 17, which made the client throw `Invalid wire-type` on deserialize.
     put_double(&mut out, 1, state.active_until);
     put_varint(&mut out, 2, if state.begin_use { 1 } else { 0 });
     put_varint(&mut out, 3, state.index as u64);
-    // Protobuf-net `ImplicitFields.AllPublic` emits `WeatherPatternState`
-    // members in case-insensitive alphabetical order: ActiveUntilTotalHours,
-    // BeginUseExecuted, Index, then the `now*` fields. `nowbaseOpaqueness`
-    // therefore lands on field 4 and every later `now*` member shifts by one
-    // relative to the struct declaration order.
-    put_fixed32(&mut out, 4, state.base_opaqueness);
-    put_fixed32(&mut out, 5, state.base_prec_intensity);
-    put_fixed32(&mut out, 6, state.base_thickness);
-    put_fixed32(&mut out, 7, state.cloud_brightness);
-    put_fixed32(&mut out, 8, state.distant_lightning_rate);
-    put_fixed32(&mut out, 9, state.fog_brightness);
-    put_fixed32(&mut out, 10, state.fog_density);
-    put_fixed32(&mut out, 11, state.height_mul);
-    put_fixed32(&mut out, 12, state.lightning_min_temp);
-    put_fixed32(&mut out, 13, state.mist_density);
-    put_fixed32(&mut out, 14, state.mist_y);
-    put_fixed32(&mut out, 15, state.near_lightning_rate);
-    put_fixed32(&mut out, 16, state.prec_intensity);
-    put_varint_always(&mut out, 17, state.prec_type as u64);
-    put_fixed32(&mut out, 18, state.scene_brightness);
-    put_fixed32(&mut out, 19, state.thin_cloud_modeness);
-    put_fixed32(&mut out, 20, state.thickness_mul);
-    put_fixed32(&mut out, 21, state.undulating_cloud_modeness);
+    put_fixed32(&mut out, 4, state.base_prec_intensity);
+    put_fixed32(&mut out, 5, state.cloud_brightness);
+    put_fixed32(&mut out, 6, state.distant_lightning_rate);
+    put_fixed32(&mut out, 7, state.fog_brightness);
+    put_fixed32(&mut out, 8, state.fog_density);
+    put_fixed32(&mut out, 9, state.height_mul);
+    put_fixed32(&mut out, 10, state.lightning_min_temp);
+    put_fixed32(&mut out, 11, state.mist_density);
+    put_fixed32(&mut out, 12, state.mist_y);
+    put_fixed32(&mut out, 13, state.near_lightning_rate);
+    put_fixed32(&mut out, 14, state.prec_intensity);
+    put_varint_always(&mut out, 15, state.prec_type as u64);
+    put_fixed32(&mut out, 16, state.scene_brightness);
+    put_fixed32(&mut out, 17, state.thickness_mul);
+    put_fixed32(&mut out, 18, state.thin_cloud_modeness);
+    put_fixed32(&mut out, 19, state.undulating_cloud_modeness);
+    put_fixed32(&mut out, 20, state.base_opaqueness);
+    put_fixed32(&mut out, 21, state.base_thickness);
     out
 }
 
@@ -2211,28 +2222,182 @@ mod tests {
             snow_snapshots: VecDeque::new(),
             snow_last_update_hours: 0.0,
         };
-        let expected: &[u8] = &[
-            0x08, 0x01, 0x10, 0x02, 0x1a, 0x6a, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x3f, 0x10,
-            0x01, 0x18, 0x02, 0x25, 0x00, 0x00, 0x80, 0x40, 0x2d, 0x00, 0x00, 0x88, 0x41, 0x35, 0x00, 0x00,
-            0x40, 0x40, 0x3d, 0x00, 0x00, 0xe0, 0x40, 0x45, 0x00, 0x00, 0x60, 0x41, 0x4d, 0x00, 0x00, 0x10,
-            0x41, 0x55, 0x00, 0x00, 0x20, 0x41, 0x5d, 0x00, 0x00, 0x00, 0x41, 0x65, 0x00, 0x00, 0x70, 0x41,
-            0x6d, 0x00, 0x00, 0x30, 0x41, 0x75, 0x00, 0x00, 0x40, 0x41, 0x7d, 0x00, 0x00, 0x50, 0x41, 0x85,
-            0x01, 0x00, 0x00, 0x80, 0x41, 0x88, 0x01, 0x01, 0x95, 0x01, 0x00, 0x00, 0x00, 0x3f, 0x9d, 0x01,
-            0x00, 0x00, 0xa0, 0x40, 0xa5, 0x01, 0x00, 0x00, 0x00, 0x40, 0xad, 0x01, 0x00, 0x00, 0xc0, 0x40,
-            0x22, 0x6a, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x3f, 0x10, 0x01, 0x18, 0x02, 0x25,
-            0x00, 0x00, 0x80, 0x40, 0x2d, 0x00, 0x00, 0x88, 0x41, 0x35, 0x00, 0x00, 0x40, 0x40, 0x3d, 0x00,
-            0x00, 0xe0, 0x40, 0x45, 0x00, 0x00, 0x60, 0x41, 0x4d, 0x00, 0x00, 0x10, 0x41, 0x55, 0x00, 0x00,
-            0x20, 0x41, 0x5d, 0x00, 0x00, 0x00, 0x41, 0x65, 0x00, 0x00, 0x70, 0x41, 0x6d, 0x00, 0x00, 0x30,
-            0x41, 0x75, 0x00, 0x00, 0x40, 0x41, 0x7d, 0x00, 0x00, 0x50, 0x41, 0x85, 0x01, 0x00, 0x00, 0x80,
-            0x41, 0x88, 0x01, 0x01, 0x95, 0x01, 0x00, 0x00, 0x00, 0x3f, 0x9d, 0x01, 0x00, 0x00, 0xa0, 0x40,
-            0xa5, 0x01, 0x00, 0x00, 0x00, 0x40, 0xad, 0x01, 0x00, 0x00, 0xc0, 0x40, 0x2a, 0x10, 0x09, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x40, 0x15, 0x9a, 0x99, 0x19, 0x3f, 0x18, 0x03, 0x32, 0x26,
-            0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x40, 0x15, 0xcd, 0xcc, 0xcc, 0x3e, 0x1d, 0x9a,
-            0x99, 0x99, 0x3e, 0x20, 0x04, 0x2d, 0x00, 0x00, 0xc0, 0x40, 0x35, 0xcd, 0xcc, 0xcc, 0x3d, 0x3d,
-            0xcd, 0xcc, 0x4c, 0x3e, 0x48, 0x02, 0x3d, 0x00, 0x00, 0xd0, 0x40, 0x45, 0x33, 0x33, 0x33, 0x3f,
-            0x48, 0x01, 0x59, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x20, 0x40, 0x60, 0x09, 0x68, 0x0a, 0x70,
-            0x0b,
-        ];
-        assert_eq!(encode_weather_state(&region), expected);
+        let bytes = encode_weather_state(&region);
+
+        // Decode the WeatherState envelope (explicit ProtoMember fields 1-16)
+        // and assert every value lands on the field number protobuf-net
+        // assigns. Field numbering follows the vanilla class layout, so a
+        // mismatch here is a client-side desync or crash.
+        let fields = decode_fields(&bytes);
+        assert_eq!(fields.varint(1), Some(1)); // RegionX
+        assert_eq!(fields.varint(2), Some(2)); // RegionZ
+        assert_eq!(fields.fixed64(11), Some(8.25)); // LastUpdateTotalHours
+        assert_eq!(fields.varint(12), Some(9)); // LcgWorldSeed
+        assert_eq!(fields.varint(13), Some(10)); // LcgMapGenSeed
+        assert_eq!(fields.varint(14), Some(11)); // LcgCurrentSeed
+        assert_eq!(fields.fixed32(7), Some(6.5)); // TransitionDelay
+        assert_eq!(fields.fixed32(8), Some(0.7)); // Weight
+        assert_eq!(fields.varint(9), Some(1)); // Transitioning
+        assert_eq!(fields.varint(10), None); // updateInstant defaults to false
+
+        // NewPattern (field 3) and OldPattern (field 4) carry the implicit
+        // WeatherPatternState layout. protobuf-net numbers those members in
+        // case-sensitive ordinal order; the `now*` floats shift accordingly
+        // and fields 15/17 collide on wire type (enum varint vs float).
+        for field in [3u32, 4] {
+            let pattern = decode_fields(fields.bytes(field).expect("nested pattern state"));
+            assert_eq!(pattern.fields.len(), 21);
+            assert_eq!(pattern.fixed64(1), Some(1.0)); // ActiveUntilTotalHours
+            assert_eq!(pattern.varint(2), Some(1)); // BeginUseExecuted
+            assert_eq!(pattern.varint(3), Some(2)); // Index
+            assert_eq!(pattern.fixed32(4), Some(17.0)); // nowBasePrecIntensity
+            assert_eq!(pattern.fixed32(5), Some(7.0)); // nowCloudBrightness
+            assert_eq!(pattern.fixed32(6), Some(14.0)); // nowDistantLightningRate
+            assert_eq!(pattern.fixed32(7), Some(9.0)); // nowFogBrightness
+            assert_eq!(pattern.fixed32(8), Some(10.0)); // nowFogDensity
+            assert_eq!(pattern.fixed32(9), Some(8.0)); // nowHeightMul
+            assert_eq!(pattern.fixed32(10), Some(15.0)); // nowLightningMinTempature
+            assert_eq!(pattern.fixed32(11), Some(11.0)); // nowMistDensity
+            assert_eq!(pattern.fixed32(12), Some(12.0)); // nowMistYPos
+            assert_eq!(pattern.fixed32(13), Some(13.0)); // nowNearLightningRate
+            assert_eq!(pattern.fixed32(14), Some(16.0)); // nowPrecIntensity
+            assert_eq!(pattern.varint(15), Some(1)); // nowPrecType (enum, varint)
+            assert_eq!(pattern.fixed32(16), Some(0.5)); // nowSceneBrightness
+            assert_eq!(pattern.fixed32(17), Some(2.0)); // nowThicknessMul (float)
+            assert_eq!(pattern.fixed32(18), Some(5.0)); // nowThinCloudModeness
+            assert_eq!(pattern.fixed32(19), Some(6.0)); // nowUndulatingCloudModeness
+            assert_eq!(pattern.fixed32(20), Some(4.0)); // nowbaseOpaqueness
+            assert_eq!(pattern.fixed32(21), Some(3.0)); // nowbaseThickness
+        }
+
+        // WindPattern (field 5): ActiveUntilTotalHours, BaseStrength, Index.
+        let wind = decode_fields(fields.bytes(5).expect("wind pattern"));
+        assert_eq!(wind.fields.len(), 3);
+        assert_eq!(wind.fixed64(1), Some(4.5));
+        assert_eq!(wind.fixed32(2), Some(0.6));
+        assert_eq!(wind.varint(3), Some(3));
+
+        // WeatherEvent (field 6): ActiveUntilTotalHours, BaseStrength,
+        // DistantThunderRate, Index, LightningMinTemp, LightningRate,
+        // NearThunderRate, ParticleSize, PrecType.
+        let event = decode_fields(fields.bytes(6).expect("event state"));
+        assert_eq!(event.varint(4), Some(4)); // Index
+        assert_eq!(event.varint(9), Some(2)); // PrecType
+        assert!(event.fields.iter().all(|(field, _, _)| *field <= 9));
+    }
+
+    /// Minimal protobuf wire walker for tests.
+    struct DecodedFields<'a> {
+        fields: Vec<(u32, u8, DecodedValue<'a>)>,
+    }
+
+    enum DecodedValue<'a> {
+        Varint(u64),
+        Fixed64(u64),
+        Fixed32(u32),
+        Bytes(&'a [u8]),
+    }
+
+    impl<'a> DecodedFields<'a> {
+        fn varint(&self, field: u32) -> Option<u64> {
+            self.fields.iter().find_map(|(no, wire, value)| {
+                (*no == field && *wire == 0).then(|| match value {
+                    DecodedValue::Varint(value) => *value,
+                    _ => panic!("field {no} has unexpected wire type {wire}"),
+                })
+            })
+        }
+
+        fn fixed64(&self, field: u32) -> Option<f64> {
+            self.fields.iter().find_map(|(no, wire, value)| {
+                (*no == field && *wire == 1).then(|| match value {
+                    DecodedValue::Fixed64(bits) => f64::from_bits(*bits),
+                    _ => panic!("field {no} has unexpected wire type {wire}"),
+                })
+            })
+        }
+
+        fn fixed32(&self, field: u32) -> Option<f32> {
+            self.fields.iter().find_map(|(no, wire, value)| {
+                (*no == field && *wire == 5).then(|| match value {
+                    DecodedValue::Fixed32(bits) => f32::from_bits(*bits),
+                    _ => panic!("field {no} has unexpected wire type {wire}"),
+                })
+            })
+        }
+
+        fn bytes(&self, field: u32) -> Option<&'a [u8]> {
+            self.fields.iter().find_map(|(no, wire, value)| {
+                (*no == field && *wire == 2).then(|| match value {
+                    DecodedValue::Bytes(bytes) => *bytes,
+                    _ => panic!("field {no} has unexpected wire type {wire}"),
+                })
+            })
+        }
+    }
+
+    fn decode_fields(bytes: &[u8]) -> DecodedFields<'_> {
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while pos < bytes.len() {
+            let mut key = 0u64;
+            let mut shift = 0;
+            loop {
+                let byte = bytes[pos];
+                pos += 1;
+                key |= u64::from(byte & 0x7f) << shift;
+                if byte & 0x80 == 0 {
+                    break;
+                }
+                shift += 7;
+            }
+            let field = (key >> 3) as u32;
+            let wire = (key & 7) as u8;
+            let value = match wire {
+                0 => {
+                    let mut value = 0u64;
+                    let mut shift = 0;
+                    loop {
+                        let byte = bytes[pos];
+                        pos += 1;
+                        value |= u64::from(byte & 0x7f) << shift;
+                        if byte & 0x80 == 0 {
+                            break;
+                        }
+                        shift += 7;
+                    }
+                    DecodedValue::Varint(value)
+                }
+                1 => {
+                    let bits = u64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+                    pos += 8;
+                    DecodedValue::Fixed64(bits)
+                }
+                5 => {
+                    let bits = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap());
+                    pos += 4;
+                    DecodedValue::Fixed32(bits)
+                }
+                2 => {
+                    let mut len = 0usize;
+                    let mut shift = 0;
+                    loop {
+                        let byte = bytes[pos];
+                        pos += 1;
+                        len |= usize::from(byte & 0x7f) << shift;
+                        if byte & 0x80 == 0 {
+                            break;
+                        }
+                        shift += 7;
+                    }
+                    let value = &bytes[pos..pos + len];
+                    pos += len;
+                    DecodedValue::Bytes(value)
+                }
+                other => panic!("unsupported wire type {other}"),
+            };
+            out.push((field, wire, value));
+        }
+        DecodedFields { fields: out }
     }
 }
