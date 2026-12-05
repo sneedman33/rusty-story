@@ -719,6 +719,7 @@ fn entity_agent_blob(
     position: Position,
     motion: (f64, f64, f64),
     watched_attributes: &[u8],
+    attributes: &[u8],
 ) -> Vec<u8> {
     let mut out = Vec::new();
     write_dotnet_string(&mut out, class_name);
@@ -730,7 +731,8 @@ fn entity_agent_blob(
     out.extend_from_slice(&position.y.to_le_bytes());
     out.extend_from_slice(&position.z.to_le_bytes());
     write_dotnet_string(&mut out, code);
-    out.extend_from_slice(&treeattr::encode(&treeattr::Tree::new()));
+    // Entity.Attributes, then the (empty) animation tree.
+    out.extend_from_slice(attributes);
     out.extend_from_slice(&treeattr::encode(&treeattr::Tree::new()));
     out.extend_from_slice(&0i32.to_le_bytes()); // EntityControls
     out
@@ -1164,7 +1166,7 @@ impl VanillaSave {
             removed_block_entities.entry(chunk).or_default().push(*pos);
         }
         let mut live_entities: HashMap<(i32, i32, i32), Vec<(i64, Vec<u8>)>> = HashMap::new();
-        for (id, code, class_name, position, motion, watched_attributes) in
+        for (id, code, class_name, position, motion, watched_attributes, attributes) in
             state.mobs.save_entities()
         {
             let chunk = (
@@ -1181,6 +1183,7 @@ impl VanillaSave {
                     position,
                     motion,
                     &watched_attributes,
+                    &attributes,
                 ),
             ));
         }
@@ -2159,6 +2162,7 @@ mod wire_tests {
             position,
             (0.0, 0.0, 0.0),
             &watched,
+            &treeattr::encode(&treeattr::Tree::new()),
         );
         let mut offset = 0;
         assert_eq!(

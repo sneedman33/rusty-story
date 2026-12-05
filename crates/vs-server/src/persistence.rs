@@ -171,6 +171,31 @@ pub struct SavedMobBehavior {
     pub multiply_cooldown_days: f64,
     #[serde(default)]
     pub last_milked_hours: f64,
+    /// `EntityBehaviorHarvestable.AnimalWeight` (`animalWeight`); `None`
+    /// reads as the vanilla default 1.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animal_weight: Option<f32>,
+    /// `lastWeightUpdateTotalHours` (vanilla default 1.0 when missing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_weight_update_hours: Option<f64>,
+    /// `lastMealEatenTotalHours` (vanilla default -9999 when missing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_meal_hours: Option<f64>,
+    /// `Entity.Attributes.lastActivity`: code of the last finished activity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity: Option<String>,
+    /// `deathReason` (`EnumDamageSource`) recorded on death.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub death_reason: Option<i32>,
+    /// `deathDamageType` (`EnumDamageType`) recorded on death.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub death_damage_type: Option<i32>,
+    /// `deathByEntity`: code of the creature that killed this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub death_by_entity: Option<String>,
+    /// `deathByPlayer`: name of the player who dealt the killing blow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub death_by_player: Option<String>,
     #[serde(default)]
     pub stress_level: f32,
     #[serde(default)]
@@ -907,6 +932,16 @@ pub(crate) fn saved_behavior_from_official(entity: &ImportedEntity) -> SavedMobB
     let Ok((tree, _)) = treeattr::decode(data) else {
         return SavedMobBehavior::default();
     };
+    let double_attr = |key: &str| -> Option<f64> {
+        tree.iter()
+            .find(|(name, _)| name == key)
+            .and_then(|(_, value)| match value {
+                treeattr::Attr::Double(value) => Some(*value),
+                treeattr::Attr::Float(value) => Some(f64::from(*value)),
+                treeattr::Attr::Int(value) => Some(f64::from(*value)),
+                _ => None,
+            })
+    };
     let bool_path = |path: &str| -> Option<bool> {
         let mut parts = path.split('/').peekable();
         let mut current = &tree;
@@ -950,6 +985,13 @@ pub(crate) fn saved_behavior_from_official(entity: &ImportedEntity) -> SavedMobB
             .unwrap_or(0.0) as f64,
         last_milked_hours: treeattr::get_float_path(&tree, "lastMilkedTotalHours").unwrap_or(0.0)
             as f64,
+        animal_weight: treeattr::get_float_path(&tree, "animalWeight"),
+        last_weight_update_hours: double_attr("lastWeightUpdateTotalHours"),
+        last_meal_hours: double_attr("lastMealEatenTotalHours"),
+        death_reason: treeattr::get_float_path(&tree, "deathReason").map(|v| v as i32),
+        death_damage_type: treeattr::get_float_path(&tree, "deathDamageType").map(|v| v as i32),
+        death_by_entity: treeattr::get_string_path(&tree, "deathByEntity"),
+        death_by_player: treeattr::get_string_path(&tree, "deathByPlayer"),
         stress_level: treeattr::get_float_path(&tree, "stressLevel").unwrap_or(0.0),
         dead_total_hours: treeattr::get_float_path(&tree, "decay/totalHoursDead").unwrap_or(0.0)
             as f64,

@@ -859,6 +859,17 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
     state.mobs.set_item_entities(Arc::clone(&state.entities));
     state.mobs.set_generic_entities(Arc::clone(&state.generic));
     {
+        let weak = Arc::downgrade(&state);
+        state.mobs.set_animal_weight_climate(
+            state.config.harsh_winters,
+            Arc::new(move |p, days| {
+                weak.upgrade().map_or(15.0, |s| {
+                    crate::climate::get(&s).sample_at_days(&s, p, days).temperature
+                })
+            }),
+        );
+    }
+    {
         // Vanilla AI climate (`GetClimateAt(..., ForSuppliedDate_TemperatureOnly)`)
         // and the farmland food POI registry.
         let weak = Arc::downgrade(&state);
@@ -1720,16 +1731,7 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
                     .broadcast_around(position, 96.0, frame, None);
             }
             for (position, code) in step.block_changes {
-                let Some(block) = mob_state
-                    .assets
-                    .as_ref()
-                    .and_then(|assets| assets.block_by_code(&code))
-                    .and_then(|block| block.block_id)
-                else {
-                    continue;
-                };
-                mob_state.world.set_block(position, block);
-                mob_state.world.broadcast_block_edit(position, block, None);
+                crate::session::place_decayed_block(&mob_state, position, &code);
             }
             for (code, position, behavior) in step.spawned {
                 mob_state

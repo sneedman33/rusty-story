@@ -1641,13 +1641,15 @@ const HARVEST_DURATION_SECS: f32 = 5.0;
 /// `EnumBlockMaterial.Plant`.
 const PLANT_MATERIAL: i32 = 13;
 
-/// Vanilla knife harvesting duration: base 5 s multiplied by
+/// Vanilla knife harvesting duration: `GetHarvestDuration` (base duration
+/// times the `animalHarvestingTime` stat) multiplied by
 /// `1 / ((plantMiningSpeed - 1) * 0.5 + 1)`.
 fn knife_harvest_duration(state: &ServerState, player: &PlayerHandle, entity_id: i64) -> f32 {
     let base = state
         .mobs
         .harvest_duration(entity_id)
-        .unwrap_or(HARVEST_DURATION_SECS);
+        .unwrap_or(HARVEST_DURATION_SECS)
+        * player.stat("animalHarvestingTime");
     let Some(assets) = state.assets.as_ref() else {
         return base;
     };
@@ -1883,7 +1885,23 @@ async fn finish_harvest(
     // Vanilla moves the generated loot into the carcass inventory, not into
     // the player's inventory. The corpse remains until the player right-clicks
     // it, takes the stacks and closes the dialog.
-    let Some((corpse, count)) = state.mobs.harvest(entity_id) else {
+    let stat = |name: &str| player.stat(name);
+    let has_nutrition = |stack: &proto::ItemStack| {
+        crate::food::nutrition(state, stack).is_some()
+            || state
+                .assets
+                .as_deref()
+                .and_then(|assets| crate::heating::smelted_stack(assets, stack))
+                .is_some_and(|smelted| crate::food::nutrition(state, &smelted).is_some())
+    };
+    let max_stack = |stack: &proto::ItemStack| max_stack_size(state, stack);
+    let ctx = crate::mobs::HarvestContext {
+        stat: &stat,
+        active_tool: held_tool(state, player),
+        has_nutrition: &has_nutrition,
+        max_stack_size: &max_stack,
+    };
+    let Some((corpse, count)) = state.mobs.harvest(entity_id, &ctx) else {
         return Ok(false);
     };
     // ItemKnife.OnHeldInteractStop damages the knife by 3 on a successful
@@ -11212,6 +11230,36 @@ async fn try_clayforming_item_use(
     )
     .await?;
     Ok(true)
+}
+
+/// Vanilla `EntityBehaviorDeadDecay.DecayNow` `decayedBlock` placement:
+/// the block goes at the corpse's block position when the block there is
+/// replaceable by it (`Block.IsReplacableBy`), otherwise at the first
+/// replaceable horizontal neighbour in N, E, S, W order. Returns where it was
+/// placed.
+pub(crate) fn place_decayed_block(
+    state: &ServerState,
+    pos: (i32, i32, i32),
+    code: &str,
+) -> Option<(i32, i32, i32)> {
+    let assets = state.assets.as_deref()?;
+    let decayed = assets.block_by_code(code)?;
+    let decayed_id = decayed.block_id?;
+    let decayed_replaceable = decayed.replacable.unwrap_or(0);
+    let replaceable_by = |at: (i32, i32, i32)| {
+        let existing = crate::blocks::effective_block_id(state, at);
+        let Some(block) = assets.block(existing) else {
+            return existing == 0 && decayed_replaceable < 9999;
+        };
+        let replaceable = block.replacable.unwrap_or(0);
+        (crate::blocks::is_fluid_layer_block(block) || replaceable >= 6000)
+            && decayed_replaceable < replaceable
+    };
+    let target = std::iter::once(pos)
+        .chain([(0, -1), (1, 0), (0, 1), (-1, 0)].map(|(dx, dz)| (pos.0 + dx, pos.1, pos.2 + dz)))
+        .find(|&at| replaceable_by(at))?;
+    state.worldsim.set_block(state, target, decayed_id);
+    Some(target)
 }
 
 fn block_is_replaceable(state: &ServerState, block_id: i32) -> bool {
@@ -23873,8 +23921,23 @@ async fn handle_inv_open_close(
                 );
                 send_harvest_contents(state, player, entity_id, slots);
             }
-        } else if let Some(position) = state.mobs.close_harvest(entity_id, player.client_id) {
-            if let Some((hitbox_x, hitbox_y)) = state.mobs.decay_box(entity_id) {
+        } else if let Some(decayed) = state.mobs.close_harvest(entity_id, player.client_id) {
+            // `EntityBehaviorHarvestable.Inv_OnInventoryClosed` ->
+            // `EntityBehaviorDeadDecay.DecayNow`.
+            let position = decayed.position;
+            if let Some(code) = decayed.decayed_block.as_deref() {
+                place_decayed_block(
+                    state,
+                    (
+                        position.x.floor() as i32,
+                        position.y.floor() as i32,
+                        position.z.floor() as i32,
+                    ),
+                    code,
+                );
+            }
+            {
+                let (hitbox_x, hitbox_y) = decayed.decay_box;
                 let particles = crate::mobs::decay_particle_frame(
                     position,
                     entity_id,
@@ -36732,11 +36795,34 @@ mod tests {
         for slot in 0..corpse.len() {
             state.mobs.set_harvest_slot(mob.entity_id, slot, None);
         }
-        assert!(state
+        let decayed = state
             .mobs
             .close_harvest(mob.entity_id, player.client_id)
-            .is_some());
+            .expect("empty closed carcass decays");
         assert_eq!(state.mobs.count(), 0, "empty closed carcass should decay");
+        // `EntityBehaviorDeadDecay.DecayNow` leaves the `decayedBlock` bones.
+        let bones = decayed.decayed_block.expect("pig carcass has a decayedBlock");
+        assert!(bones.starts_with("carcass-"), "unexpected decayed block {bones}");
+        let bones_id = assets.block_by_code(&bones).and_then(|b| b.block_id).unwrap();
+        let rock = assets
+            .block_by_code("rock-granite")
+            .and_then(|b| b.block_id)
+            .unwrap();
+        // Occupied corpse block: vanilla falls back to the first replaceable
+        // horizontal neighbour, north first.
+        state.world.set_block((1, 100, 0), rock);
+        assert_eq!(
+            place_decayed_block(&state, (1, 100, 0), &bones),
+            Some((1, 100, -1))
+        );
+        assert_eq!(crate::blocks::effective_block_id(&state, (1, 100, -1)), bones_id);
+        assert_eq!(crate::blocks::effective_block_id(&state, (1, 100, 0)), rock);
+        // Free corpse block: placed in place.
+        assert_eq!(
+            place_decayed_block(&state, (3, 100, 3), &bones),
+            Some((3, 100, 3))
+        );
+        assert_eq!(crate::blocks::effective_block_id(&state, (3, 100, 3)), bones_id);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

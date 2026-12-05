@@ -954,9 +954,10 @@ startup warning; the comment explains the missing subsystem.
   milk/growth timers, owner, lead/mount state, wearables, mouth/antler
   inventories, oxygen, sleeping/riding state and AI intent, target, emotion,
   active task and activity offset. The same watched attributes are written
-  into the vanilla `.vcdbs` entity blobs. Active villager activities, the
-  last attacker and arbitrary mod-specific watched attributes are not
-  serialized. Alive animals in an official `.vcdbs` are imported on the first
+  into the vanilla `.vcdbs` entity blobs, and the activity system's
+  `lastActivity` goes into the blob's `Entity.Attributes` tree. As in
+  vanilla, in-progress activities and the AI's last attacker are not
+  persisted (vanilla keeps both in memory only). Alive animals in an official `.vcdbs` are imported on the first
   run; opaque/dead classes are preserved byte-for-byte.
 - **Natural spawning** — `ServerSystemEntitySpawner` is ported: 7x7 chunk
   spawn areas per player refreshed every 10 s, per-type spawn states (chance
@@ -986,17 +987,26 @@ startup warning; the comment explains the missing subsystem.
 - **Mob fall damage/drowning/burning/equipment/item collection** — fall
   damage, suffocation/drowning, fire/lava damage, corpse decay, loose-item
   eating, crop eating, `mouthinventory`/`collectitems` pickup and mob
-  wearables are implemented. Entity body temperature and a few
-  equipment-specific interactions are not.
+  wearables are implemented. No vanilla creature declares the
+  `bodytemperature` behavior (players only), so mobs have no body
+  temperature to simulate. A few equipment-specific interactions are not
+  ported.
 - **Corpse harvesting** — Shift+hold with a knife now uses the vanilla
   `GetKnifeHarvestingSpeed` duration (4 s for a copper knife), generates drops
   into the carcass inventory, damages the knife by 3 and exposes the vanilla
   `harvestableContents-<entityId>` dialog for taking stacks. Move/flip packets
   against that inventory are applied to the carcass and the player inventory
   instead of bouncing the stack back. Emptied, closed
-  carcasses decay with cube particles; unharvested corpses decay without
-  spawning loot. Bones/decayed-block placement and partial-harvest containers
-  are not simulated.
+  carcasses decay with cube particles and place the `decayedBlock` (bones)
+  in place or on the first replaceable N/E/S/W neighbour; unharvested
+  corpses decay without spawning loot. Drops follow `GenerateDrops`:
+  harvestable `drops` NatFloat quantities with `RoundRandom`,
+  `animalLootDropRate` (unless `isMechanical`), `dropModbyStat`, `tool`,
+  `lastDrop`, max-stack splitting and `quantitySlots`, scaled by the
+  death-cause multiplier (crushed/fall 0.5, acid 0.25, killed by another
+  creature `deathByMultiplier`/0.4). Food drops scale with `animalWeight`,
+  which spawns at 0.66–0.86, grows after meals and drops in cold months of
+  starvation under `harshWinters`. Harvest time uses `animalHarvestingTime`.
 
 ## Persistence and save compatibility
 
@@ -1052,8 +1062,8 @@ startup warning; the comment explains the missing subsystem.
   unchanged with the server-side propagated light map used for simulation
   because the official client relights `SetBlock` edits itself.
 - **Mob AI state** — intent, target, emotion, active task and durable behavior
-  state are serialized. Active villager activities and the last attacker are
-  not. Dead corpses and unsupported entity classes are persisted as opaque
+  state are serialized, along with `lastActivity`. As in vanilla, active
+  villager activities and the last attacker are not. Dead corpses and unsupported entity classes are persisted as opaque
   blobs rather than simulated.
 - **Offline entity simulation** — restored mobs/items/projectiles only advance
   while the server is running; there is no catch-up simulation for time the

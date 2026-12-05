@@ -1289,7 +1289,7 @@ impl MobManager {
                     None
                 },
                 ignore_daylight_flee: rt.behavior.ignore_daylight_flee,
-                last_meal_total_hours: 0.0,
+                last_meal_total_hours: rt.behavior.last_meal_hours.unwrap_or(-9999.0),
                 saturation: rt.behavior.saturation,
                 should_eat: None,
                 portions_left_to_eat: 0.0,
@@ -2110,6 +2110,9 @@ impl MobManager {
         if body.watched_dirty {
             body.watched_dirty = false;
             rt.behavior.saturation = body.saturation;
+            if body.last_meal_total_hours > -9999.0 {
+                rt.behavior.last_meal_hours = Some(body.last_meal_total_hours);
+            }
             rt.behavior_dirty = true;
         }
         rt.behavior.stress_level = body.stress_level;

@@ -392,6 +392,13 @@ impl AiTask {
 }
 
 impl MobDefinition {
+    /// `deaddecay.decayedBlock` (e.g. `carcass-medium`).
+    pub fn decayed_block(&self) -> Option<String> {
+        self.behavior("deaddecay")
+            .and_then(|config| behavior_string(config, "decayedBlock"))
+            .filter(|code| !code.is_empty())
+    }
+
     pub fn behavior(&self, code: &str) -> Option<&serde_json::Value> {
         self.behaviors.get(code).or_else(|| {
             self.behaviors
@@ -416,6 +423,74 @@ pub struct MobDrop {
     pub avg: f32,
     #[serde(default)]
     pub var: f32,
+}
+
+/// Player-side inputs to `EntityBehaviorHarvestable.GenerateDrops`.
+pub struct HarvestContext<'a> {
+    /// `byPlayer.Entity.Stats.GetBlended(name)`.
+    pub stat: &'a dyn Fn(&str) -> f32,
+    /// `byPlayer.InventoryManager.ActiveTool` (`EnumTool` ordinal).
+    pub active_tool: Option<i32>,
+    /// Whether the stack, or its smelted output, carries nutrition.
+    pub has_nutrition: &'a dyn Fn(&proto::ItemStack) -> bool,
+    pub max_stack_size: &'a dyn Fn(&proto::ItemStack) -> i32,
+}
+
+/// One `BlockDropItemStack` of a harvestable behavior.
+struct HarvestDrop {
+    item_class: i32,
+    code: String,
+    quantity: crate::ai::NatFloat,
+    tool: Option<i32>,
+    drop_mod_by_stat: Option<String>,
+    last_drop: bool,
+}
+
+/// `EnumTool` names in ordinal order.
+const ENUM_TOOL_NAMES: [&str; 33] = [
+    "knife", "pickaxe", "axe", "sword", "shovel", "hammer", "spear", "bow", "shears", "sickle",
+    "hoe", "saw", "chisel", "scythe", "sling", "wrench", "probe", "meter", "drill", "firearm",
+    "crossbow", "javelin", "pike", "shield", "club", "mace", "warhammer", "poleaxe", "halberd",
+    "polearm", "staff", "tongs", "crowbar",
+];
+
+impl HarvestDrop {
+    fn from_json(value: &serde_json::Value) -> Option<Self> {
+        let item_class = match value.get("type").and_then(serde_json::Value::as_str) {
+            Some(kind) if kind.eq_ignore_ascii_case("block") => 0,
+            _ => 1,
+        };
+        let tool = match value.get("tool") {
+            Some(serde_json::Value::String(name)) => ENUM_TOOL_NAMES
+                .iter()
+                .position(|tool| tool.eq_ignore_ascii_case(name))
+                .map(|index| index as i32),
+            Some(serde_json::Value::Number(n)) => n.as_i64().map(|n| n as i32),
+            _ => None,
+        };
+        Some(Self {
+            item_class,
+            code: value.get("code")?.as_str()?.to_string(),
+            quantity: crate::ai::NatFloat::from_json(value.get("quantity"), 1.0, 0.0),
+            tool,
+            drop_mod_by_stat: value
+                .get("dropModbyStat")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+            last_drop: value.get("lastDrop").and_then(serde_json::Value::as_bool) == Some(true),
+        })
+    }
+
+    fn from_mob_drop(drop: &MobDrop) -> Self {
+        Self {
+            item_class: drop.item_class,
+            code: drop.code.clone(),
+            quantity: crate::ai::NatFloat::new(drop.avg, drop.var, crate::ai::Distribution::Uniform),
+            tool: None,
+            drop_mod_by_stat: None,
+            last_drop: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -610,7 +685,6 @@ struct ActivityState {
     collection: Option<Arc<ActivityCollection>>,
     load_attempted: bool,
     active: HashMap<i32, ActiveActivity>,
-    last: String,
     next_select: Instant,
 }
 
@@ -620,7 +694,6 @@ impl Default for ActivityState {
             collection: None,
             load_attempted: false,
             active: HashMap::new(),
-            last: String::new(),
             next_select: Instant::now(),
         }
     }
@@ -692,6 +765,8 @@ struct MobRuntime {
     fire_damage_accum: f32,
     /// Watched attributes changed and need a full client resync.
     behavior_dirty: bool,
+    /// `EntityBehaviorHarvestable.accum` (1.5 s weight update cadence).
+    weight_accum: f32,
     mounted_at: Option<Instant>,
     activities: ActivityState,
     /// Vanilla AI/physics state (`EntityBehaviorTaskAI` + controlled
@@ -918,6 +993,10 @@ pub struct MobManager {
     assets: Option<Arc<AssetRegistry>>,
     definitions: HashMap<String, Arc<MobDefinition>>,
     light: OnceLock<Arc<crate::light::BlockLightMap>>,
+    /// World config `harshWinters` (animal weight loss in winter).
+    harsh_winters: std::sync::atomic::AtomicBool,
+    /// `GetClimateAt(pos, ForSuppliedDate_TemperatureOnly, totalDays)`.
+    temperature_at_days: OnceLock<Arc<dyn Fn(Position, f64) -> f32 + Send + Sync>>,
     natural: Vec<Arc<MobDefinition>>,
     mobs: RwLock<HashMap<i64, Arc<Mob>>>,
     next_id: AtomicI64,
@@ -956,6 +1035,16 @@ pub struct MobManager {
 mod vanilla;
 pub use vanilla::ClimateAt;
 
+/// A carcass removed by `EntityBehaviorDeadDecay.DecayNow`.
+#[derive(Clone, Debug)]
+pub struct DecayedCorpse {
+    pub position: Position,
+    /// Width and dead-collision height for the decay particles.
+    pub decay_box: (f64, f64),
+    /// `deaddecay.decayedBlock`.
+    pub decayed_block: Option<String>,
+}
+
 impl MobManager {
     pub fn new(world: Arc<World>, assets: Option<Arc<AssetRegistry>>, config: &Config) -> Self {
         let assets_for_vanilla = assets.clone();
@@ -990,6 +1079,8 @@ impl MobManager {
             assets,
             definitions,
             light: OnceLock::new(),
+            harsh_winters: std::sync::atomic::AtomicBool::new(config.harsh_winters),
+            temperature_at_days: OnceLock::new(),
             natural,
             mobs: RwLock::new(HashMap::new()),
             next_id: AtomicI64::new(3_000_000_000),
@@ -1249,6 +1340,17 @@ impl MobManager {
                 0.0
             },
             antler_last_shed_days: -1.0,
+            // `EntityBehaviorHarvestable.AfterInitialized(onSpawn: true)`.
+            animal_weight: def.behavior("harvestable").map(|config| {
+                if config.get("fixedweight").and_then(serde_json::Value::as_bool) == Some(true) {
+                    1.0
+                } else {
+                    0.66 + 0.2 * self.rng_unit() as f32
+                }
+            }),
+            last_weight_update_hours: def
+                .has_behavior("harvestable")
+                .then(|| (self.total_hours() - 168.0).max(1.0)),
             last_birth_days: -9999.0,
             multiply_cooldown_days: self.total_days(),
             oxygen: if def.has_behavior("breathe") {
@@ -1502,7 +1604,11 @@ impl MobManager {
     }
 
     /// Live mobs in the form needed by the vanilla save writer.
-    pub fn save_entities(&self) -> Vec<(i64, String, String, Position, (f64, f64, f64), Vec<u8>)> {
+    /// Live mobs as `(id, code, class, pos, motion, watched tree, Entity.Attributes tree)`.
+    #[allow(clippy::type_complexity)]
+    pub fn save_entities(
+        &self,
+    ) -> Vec<(i64, String, String, Position, (f64, f64, f64), Vec<u8>, Vec<u8>)> {
         let mobs: Vec<Arc<Mob>> = self
             .mobs
             .read()
@@ -1526,6 +1632,12 @@ impl MobManager {
                     &runtime.behavior,
                     now_hours,
                 );
+                // Server-only `Entity.Attributes`: the activity system's
+                // `lastActivity` (read by `AfterActivityCondition`).
+                let mut attributes = treeattr::Tree::new();
+                if let Some(last) = runtime.behavior.last_activity.as_deref() {
+                    treeattr::set_string_path(&mut attributes, "lastActivity", last);
+                }
                 drop(runtime);
                 let (_, tree, _) = treeattr::split_entity_data(&data)?;
                 Some((
@@ -1535,6 +1647,7 @@ impl MobManager {
                     mob.position(),
                     mob.motion(),
                     treeattr::encode(&tree),
+                    treeattr::encode(&attributes),
                 ))
             })
             .collect()
@@ -1780,7 +1893,8 @@ impl MobManager {
                 // Check air on the first active tick.
                 breath_accum: 1.0,
                     fire_damage_accum: 0.0,
-                    behavior_dirty: false,
+                        behavior_dirty: false,
+                    weight_accum: 0.0,
                     mounted_at: None,
                     activities: ActivityState::default(),
                     ai: None,
@@ -1931,6 +2045,7 @@ impl MobManager {
                 breath_accum: 1.0,
                 fire_damage_accum: 0.0,
                 behavior_dirty: false,
+                weight_accum: 0.0,
                 mounted_at: None,
                 activities: ActivityState::default(),
                 ai: None,
@@ -2008,7 +2123,7 @@ impl MobManager {
     /// generates loot into the corpse's own `harvestableInv`; the player then
     /// opens the corpse dialog to take the stacks. The corpse stays in the
     /// world until its inventory is emptied and closed.
-    pub fn harvest(&self, entity_id: i64) -> Option<(Position, usize)> {
+    pub fn harvest(&self, entity_id: i64, ctx: &HarvestContext<'_>) -> Option<(Position, usize)> {
         let mob = {
             self.mobs
                 .read()
@@ -2016,17 +2131,16 @@ impl MobManager {
                 .get(&entity_id)
                 .cloned()?
         };
-        {
+        let behavior = {
             let runtime = mob.runtime.lock().expect("mob runtime lock");
             if runtime.alive || runtime.harvested {
                 return None;
             }
-        }
-        let mut drops: Vec<Option<proto::ItemStack>> = mob
-            .def
-            .drops
-            .iter()
-            .filter_map(|drop| self.drop_stack(drop))
+            runtime.behavior.clone()
+        };
+        let mut drops: Vec<Option<proto::ItemStack>> = self
+            .generate_harvest_drops(&mob.def, &behavior, ctx)
+            .into_iter()
             .map(Some)
             .collect();
         if let Some(antler) = mob
@@ -2055,7 +2169,13 @@ impl MobManager {
             }
         }
         let count = drops.iter().flatten().count();
-        drops.resize(drops.len().max(4), None);
+        let slots = mob
+            .def
+            .behavior("harvestable")
+            .and_then(|config| config.get("quantitySlots"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(4) as usize;
+        drops.resize(drops.len().max(slots), None);
         {
             let mut runtime = mob.runtime.lock().expect("mob runtime lock");
             if runtime.alive || runtime.harvested {
@@ -2098,7 +2218,7 @@ impl MobManager {
 
     /// Close a viewer. Emptying a carcass and closing it decays the body,
     /// matching vanilla `EntityBehaviorHarvestable.Inv_OnInventoryClosed`.
-    pub fn close_harvest(&self, entity_id: i64, client_id: i32) -> Option<Position> {
+    pub fn close_harvest(&self, entity_id: i64, client_id: i32) -> Option<DecayedCorpse> {
         let mob = {
             self.mobs
                 .read()
@@ -2115,7 +2235,18 @@ impl MobManager {
             return None;
         }
         let removed = self.mobs.write().expect("mobs lock").remove(&entity_id)?;
-        Some(removed.position())
+        Some(DecayedCorpse {
+            position: removed.position(),
+            decay_box: (
+                removed.def.hitbox_x,
+                if removed.def.dead_hitbox_y > 0.0 {
+                    removed.def.dead_hitbox_y
+                } else {
+                    removed.def.hitbox_y
+                },
+            ),
+            decayed_block: removed.def.decayed_block(),
+        })
     }
 
     pub fn has_harvest_open(&self, entity_id: i64, client_id: i32) -> bool {
@@ -3067,6 +3198,12 @@ impl MobManager {
             runtime.alive = false;
             runtime.death_at = Some(now);
             runtime.behavior.dead_total_hours = self.total_hours();
+            match attacker {
+                // EnumDamageSource.Player / Entity, EnumDamageType.BluntAttack.
+                Some(TargetRef::Player(_)) => self.record_death(&mut runtime, 1, 2, attacker),
+                Some(TargetRef::Mob(_)) => self.record_death(&mut runtime, 8, 2, attacker),
+                None => {}
+            }
             if let Some(config) = mob.def.behavior("reviveondeath") {
                 let min = behavior_number(config, "minHours").unwrap_or(24.0);
                 let max = behavior_number(config, "maxHours").unwrap_or(72.0).max(min);
@@ -3218,10 +3355,8 @@ impl MobManager {
                     let dead_hours = self.total_hours() - death_at.elapsed().as_secs_f64() / 3600.0;
                     if self.total_hours() >= dead_hours + hours_to_decay {
                         let position = mob.position();
-                        if let Some(config) = mob.def.behavior("deaddecay") {
-                            if let Some(block) = behavior_string(config, "decayedBlock")
-                                .filter(|code| !code.is_empty())
-                            {
+                        {
+                            if let Some(block) = mob.def.decayed_block() {
                                 result.block_changes.push((
                                     (
                                         position.x.floor() as i32,
@@ -3281,6 +3416,9 @@ impl MobManager {
             );
             if lifecycle_done {
                 continue;
+            }
+            if active {
+                self.update_animal_weight(mob, &mut runtime, dt as f32);
             }
             let position = mob.position();
             if mob.def.has_behavior("mouthinventory") && runtime.behavior.left_hand.is_none() {
@@ -3699,6 +3837,8 @@ impl MobManager {
                                 runtime.alive = false;
                                 runtime.death_at = Some(now);
                                 runtime.behavior.dead_total_hours = self.total_hours();
+                                // EnumDamageSource.Fall, EnumDamageType.Gravity.
+                                self.record_death(&mut runtime, 2, 0, None);
                             } else if damage > 1.0 {
                                 runtime.hurt_anim_until = now + Duration::from_millis(500);
                             }
@@ -6812,40 +6952,107 @@ impl MobManager {
         next_f64(&mut rng) < probability
     }
 
-    fn drop_stack(&self, drop: &MobDrop) -> Option<proto::ItemStack> {
-        let assets = self.assets.as_ref()?;
-        let id = if drop.item_class == 0 {
-            assets
-                .block_by_code(&drop.code)
-                .and_then(|block| block.block_id)
-        } else {
-            assets
-                .item_by_code(&drop.code)
-                .and_then(|item| item.item_id)
-        }?;
-        let roll = next_f64(&mut self.rng.lock().expect("mob rng lock")) as f32;
-        // Vanilla average quantities below one behave as a drop chance;
-        // values above one use the configured variance range.
-        let quantity = if drop.avg < 1.0 {
-            if roll < drop.avg {
-                1
-            } else {
-                0
-            }
-        } else {
-            let low = (drop.avg - drop.var).max(0.0);
-            let high = (drop.avg + drop.var).max(low);
-            (low + roll * (high - low)).round() as i32
-        };
-        if quantity <= 0 {
-            return None;
+    /// Vanilla `EntityBehaviorHarvestable.dropQuantityMultiplier`.
+    fn death_drop_multiplier(&self, behavior: &SavedMobBehavior) -> f32 {
+        if behavior.death_reason == Some(2) || behavior.death_damage_type == Some(9) {
+            return 0.5;
         }
-        Some(proto::ItemStack {
-            item_class: Some(drop.item_class),
-            item_id: Some(id),
-            stack_size: Some(quantity as i32),
-            attributes: None,
-        })
+        if behavior.death_damage_type == Some(14) {
+            return 0.25;
+        }
+        match &behavior.death_by_entity {
+            Some(code) if behavior.death_by_player.is_none() => {
+                let bare = code.strip_prefix("game:").unwrap_or(code);
+                self.definitions
+                    .get(bare)
+                    .or_else(|| self.definitions.get(code.as_str()))
+                    .and_then(|def| def.attributes.get("deathByMultiplier"))
+                    .and_then(serde_json::Value::as_f64)
+                    .map_or(0.4, |value| value as f32)
+            }
+            _ => 1.0,
+        }
+    }
+
+    /// Vanilla `EntityBehaviorHarvestable.GenerateDrops`.
+    fn generate_harvest_drops(
+        &self,
+        def: &MobDefinition,
+        behavior: &SavedMobBehavior,
+        ctx: &HarvestContext<'_>,
+    ) -> Vec<proto::ItemStack> {
+        let Some(assets) = self.assets.as_ref() else {
+            return Vec::new();
+        };
+        let mechanical = def
+            .attributes
+            .get("isMechanical")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        let mut multiplier = self.death_drop_multiplier(behavior);
+        if !mechanical {
+            multiplier *= (ctx.stat)("animalLootDropRate");
+        }
+        let weight = behavior.animal_weight.unwrap_or(1.0);
+        let specs: Vec<HarvestDrop> = match def
+            .behavior("harvestable")
+            .and_then(|config| config.get("drops"))
+            .and_then(serde_json::Value::as_array)
+        {
+            Some(list) => list.iter().filter_map(HarvestDrop::from_json).collect(),
+            None => def.drops.iter().map(HarvestDrop::from_mob_drop).collect(),
+        };
+        let mut rng = crate::ai::Rng::new(next_u64(&mut self.rng.lock().expect("mob rng lock")));
+        let mut out = Vec::new();
+        for spec in specs {
+            if let Some(tool) = spec.tool {
+                if ctx.active_tool != Some(tool) {
+                    continue;
+                }
+            }
+            let code = expand_companion(&spec.code, def);
+            let id = if spec.item_class == 0 {
+                assets.block_by_code(&code).and_then(|block| block.block_id)
+            } else {
+                assets.item_by_code(&code).and_then(|item| item.item_id)
+            };
+            let Some(id) = id else {
+                continue;
+            };
+            let mut stack = proto::ItemStack {
+                item_class: Some(spec.item_class),
+                item_id: Some(id),
+                stack_size: Some(1),
+                attributes: None,
+            };
+            let mut extra = 1.0;
+            if let Some(stat) = &spec.drop_mod_by_stat {
+                extra = (ctx.stat)(stat);
+            }
+            if (ctx.has_nutrition)(&stack) {
+                extra *= weight;
+            }
+            let mut quantity = spec.quantity;
+            let value = quantity.next_float(multiplier * extra, &mut rng);
+            let fraction = value - value.trunc();
+            let quantity = value as i32 + i32::from(rng.next_double() < f64::from(fraction));
+            if quantity <= 0 {
+                continue;
+            }
+            let max = (ctx.max_stack_size)(&stack).max(1);
+            let mut remaining = quantity;
+            while remaining > max {
+                stack.stack_size = Some(max);
+                out.push(stack.clone());
+                remaining -= max;
+            }
+            stack.stack_size = Some(remaining);
+            out.push(stack);
+            if spec.last_drop {
+                break;
+            }
+        }
+        out
     }
 
     /// Vanilla `EntityBehaviorActivityDriven`: pick the matching activity with
@@ -7078,7 +7285,8 @@ impl MobManager {
             if finished {
                 if let Some(active) = runtime.activities.active.remove(&slot) {
                     if let Some(activity) = collection.activities.get(active.index) {
-                        runtime.activities.last = activity.code.clone();
+                        runtime.behavior.last_activity = Some(activity.code.clone());
+                        runtime.behavior_dirty = true;
                     }
                 }
             } else if let Some(active) = runtime.activities.active.get_mut(&slot) {
@@ -7245,7 +7453,7 @@ impl MobManager {
             }
             ActivityCondition::AfterActivity { activities, .. } => activities
                 .iter()
-                .any(|activity| activity == &runtime.activities.last),
+                .any(|activity| runtime.behavior.last_activity.as_deref() == Some(activity.as_str())),
             ActivityCondition::Random { chance, .. } => (self.rng_unit() as f64) < *chance,
             ActivityCondition::BlockVicinity { code, range, .. } => {
                 self.activity_block_near(position, code, *range)
@@ -8260,6 +8468,124 @@ impl MobManager {
         false
     }
 
+    pub fn set_animal_weight_climate(
+        &self,
+        harsh_winters: bool,
+        temperature_at_days: Arc<dyn Fn(Position, f64) -> f32 + Send + Sync>,
+    ) {
+        self.harsh_winters.store(harsh_winters, Ordering::Relaxed);
+        let _ = self.temperature_at_days.set(temperature_at_days);
+    }
+
+    /// Vanilla `EntityBehaviorHarvestable.OnGameTick`: every 1.5 s, advance
+    /// the animal weight in 3-hour steps (at most one month per update).
+    /// Fed animals gain weight, animals that went four months without a
+    /// meal lose 0.003 per step while the temperature is at or below zero,
+    /// down to the 0.5 minimum.
+    fn update_animal_weight(&self, mob: &Arc<Mob>, runtime: &mut MobRuntime, dt: f32) {
+        let Some(config) = mob.def.behavior("harvestable") else {
+            return;
+        };
+        runtime.weight_accum += dt;
+        if runtime.weight_accum <= 1.5 {
+            return;
+        }
+        runtime.weight_accum = 0.0;
+        let fixed = config.get("fixedweight").and_then(serde_json::Value::as_bool) == Some(true);
+        if !self.harsh_winters.load(Ordering::Relaxed) || fixed {
+            if runtime.behavior.animal_weight != Some(1.0) {
+                runtime.behavior.animal_weight = Some(1.0);
+                runtime.behavior_dirty = true;
+            }
+            return;
+        }
+        let hours_per_day = self.hours_per_day();
+        let days_per_month = 9.0;
+        let mut start_hours = runtime.behavior.last_weight_update_hours.unwrap_or(1.0);
+        let total_hours = self
+            .total_hours()
+            .min(start_hours + hours_per_day * days_per_month);
+        if start_hours >= total_hours - 1.0 {
+            return;
+        }
+        let last_eaten = runtime.behavior.last_meal_hours.unwrap_or(-9999.0);
+        let four_months = 4.0 * days_per_month * hours_per_day;
+        let one_week = 7.0 * hours_per_day;
+        let position = mob.position();
+        let mut weight = runtime.behavior.animal_weight.unwrap_or(1.0);
+        let previous = weight;
+        let step = 3.0f32;
+        let temperature = self.temperature_at_days.get().cloned();
+        loop {
+            start_hours += f64::from(step);
+            let mut meal_diff = start_hours - last_eaten;
+            if meal_diff < 0.0 {
+                meal_diff = four_months;
+            }
+            if meal_diff >= four_months {
+                if weight <= 0.5 {
+                    start_hours = total_hours;
+                    break;
+                }
+                let Some(temperature) = temperature.as_ref() else {
+                    return;
+                };
+                if temperature(position, start_hours / hours_per_day) <= 0.0 {
+                    weight = (weight - step * 0.001).max(0.5);
+                }
+            } else {
+                let ate_recently = meal_diff < one_week;
+                weight = (weight + step * (0.001 + if ate_recently { 0.05 } else { 0.0 })).min(1.0);
+            }
+            if start_hours >= total_hours - 1.0 {
+                break;
+            }
+        }
+        if weight != previous {
+            runtime.behavior.animal_weight = Some(weight);
+        }
+        runtime.behavior.last_weight_update_hours = Some(start_hours);
+        runtime.behavior_dirty = true;
+    }
+
+    /// `Entity.Die` death watched attributes (`deathReason`,
+    /// `deathDamageType`, `deathByEntity`, `deathByPlayer`).
+    fn record_death(
+        &self,
+        runtime: &mut MobRuntime,
+        source: i32,
+        damage_type: i32,
+        attacker: Option<TargetRef>,
+    ) {
+        runtime.behavior.death_reason = Some(source);
+        runtime.behavior.death_damage_type = Some(damage_type);
+        runtime.behavior.death_by_entity = None;
+        runtime.behavior.death_by_player = None;
+        match attacker {
+            Some(TargetRef::Player(client)) => {
+                runtime.behavior.death_by_entity = Some("game:player".to_string());
+                runtime.behavior.death_by_player =
+                    self.world.player(client).map(|player| player.name.clone());
+            }
+            Some(TargetRef::Mob(id)) => {
+                runtime.behavior.death_by_entity = self
+                    .mobs
+                    .read()
+                    .expect("mobs lock")
+                    .get(&id)
+                    .map(|other| {
+                        if other.def.code.contains(':') {
+                            other.def.code.clone()
+                        } else {
+                            format!("game:{}", other.def.code)
+                        }
+                    });
+            }
+            None => {}
+        }
+        runtime.behavior_dirty = true;
+    }
+
     fn rng_unit(&self) -> f64 {
         let mut rng = self.rng.lock().expect("mob rng lock");
         next_f64(&mut rng)
@@ -8786,6 +9112,27 @@ fn build_mob_data(
     }
     if let Some(uid) = &behavior.trading_player_uid {
         tree.push(("tradingPlayerUID".to_string(), Attr::Str(uid.clone())));
+    }
+    if let Some(weight) = behavior.animal_weight {
+        tree.push(("animalWeight".to_string(), Attr::Float(weight)));
+    }
+    if let Some(hours) = behavior.last_weight_update_hours {
+        tree.push(("lastWeightUpdateTotalHours".to_string(), Attr::Double(hours)));
+    }
+    if let Some(hours) = behavior.last_meal_hours {
+        tree.push(("lastMealEatenTotalHours".to_string(), Attr::Double(hours)));
+    }
+    if let Some(reason) = behavior.death_reason {
+        tree.push(("deathReason".to_string(), Attr::Int(reason)));
+    }
+    if let Some(damage_type) = behavior.death_damage_type {
+        tree.push(("deathDamageType".to_string(), Attr::Int(damage_type)));
+    }
+    if let Some(code) = &behavior.death_by_entity {
+        tree.push(("deathByEntity".to_string(), Attr::Str(code.clone())));
+    }
+    if let Some(name) = &behavior.death_by_player {
+        tree.push(("deathByPlayer".to_string(), Attr::Str(name.clone())));
     }
     if def.has_behavior("milkable") {
         tree.push((
@@ -10718,6 +11065,116 @@ mod tests {
         std::fs::remove_dir_all(restore_dir).unwrap();
     }
 
+    fn neutral_harvest() -> HarvestContext<'static> {
+        HarvestContext {
+            stat: &|_| 1.0,
+            active_tool: Some(0),
+            has_nutrition: &|_| true,
+            max_stack_size: &|_| 64,
+        }
+    }
+
+    #[test]
+    fn harvest_drop_multiplier_follows_death_cause() {
+        let (manager, dir) = test_manager("death-mul");
+        let mut behavior = SavedMobBehavior::default();
+        assert_eq!(manager.death_drop_multiplier(&behavior), 1.0);
+        behavior.death_reason = Some(2);
+        assert_eq!(manager.death_drop_multiplier(&behavior), 0.5);
+        behavior.death_reason = Some(1);
+        behavior.death_damage_type = Some(14);
+        assert_eq!(manager.death_drop_multiplier(&behavior), 0.25);
+        behavior.death_damage_type = Some(2);
+        behavior.death_by_entity = Some("game:wolf-eurasian-adult-male".to_string());
+        assert_eq!(manager.death_drop_multiplier(&behavior), 0.4);
+        behavior.death_by_player = Some("tester".to_string());
+        assert_eq!(manager.death_drop_multiplier(&behavior), 1.0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn harvest_drops_scale_with_loot_stat_and_weight() {
+        let (manager, dir) = test_manager("harvest-gen");
+        let def = manager.definition("pig-eurasian-adult-male").expect("pig");
+        let behavior = SavedMobBehavior {
+            animal_weight: Some(1.0),
+            ..SavedMobBehavior::default()
+        };
+        let none = HarvestContext {
+            stat: &|_| 0.0,
+            ..neutral_harvest()
+        };
+        assert!(manager.generate_harvest_drops(&def, &behavior, &none).is_empty());
+        let full: i32 = (0..40)
+            .flat_map(|_| manager.generate_harvest_drops(&def, &behavior, &neutral_harvest()))
+            .map(|stack| stack.stack_size.unwrap_or(0))
+            .sum();
+        let thin = SavedMobBehavior {
+            animal_weight: Some(0.5),
+            ..behavior
+        };
+        let half: i32 = (0..40)
+            .flat_map(|_| manager.generate_harvest_drops(&def, &thin, &neutral_harvest()))
+            .map(|stack| stack.stack_size.unwrap_or(0))
+            .sum();
+        assert!(full > 0);
+        assert!(
+            (half as f32) < full as f32 * 0.7,
+            "half-weight animals yield about half: {half} vs {full}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn animal_weight_starts_light_and_tracks_meals() {
+        let (manager, dir) = test_manager("animal-weight");
+        let spawn = manager
+            .spawn(
+                "pig-eurasian-adult-male",
+                Position {
+                    x: 0.5,
+                    y: 101.0,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+            )
+            .expect("spawn");
+        let mob = manager
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&spawn.entity_id)
+            .cloned()
+            .expect("mob");
+        let now = manager.total_hours();
+        {
+            let runtime = mob.runtime.lock().expect("mob runtime lock");
+            let weight = runtime.behavior.animal_weight.expect("harvestable weight");
+            assert!((0.66..=0.86).contains(&weight), "spawn weight {weight}");
+        }
+        manager.set_animal_weight_climate(true, Arc::new(|_, _| -10.0));
+        let mut runtime = mob.runtime.lock().expect("mob runtime lock");
+        // Recently fed: 30 hours of 3-hour steps at 0.051 each reach full weight.
+        runtime.behavior.animal_weight = Some(0.6);
+        runtime.behavior.last_meal_hours = Some(now - 40.0);
+        runtime.behavior.last_weight_update_hours = Some(now - 30.0);
+        manager.update_animal_weight(&mob, &mut runtime, 2.0);
+        assert_eq!(runtime.behavior.animal_weight, Some(1.0));
+        // Starving in the cold: loses 0.003 per 3-hour step.
+        runtime.behavior.last_meal_hours = None;
+        runtime.behavior.last_weight_update_hours = Some(now - 31.0);
+        manager.update_animal_weight(&mob, &mut runtime, 2.0);
+        let weight = runtime.behavior.animal_weight.unwrap();
+        assert!((weight - 0.97).abs() < 1e-4, "starved weight {weight}");
+        // harshWinters off pins the weight at 1.
+        manager.harsh_winters.store(false, Ordering::Relaxed);
+        manager.update_animal_weight(&mob, &mut runtime, 2.0);
+        assert_eq!(runtime.behavior.animal_weight, Some(1.0));
+        drop(runtime);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn spawning_and_killing_a_mob_produces_loot() {
         let (manager, dir) = test_manager("spawn-loot");
@@ -10743,7 +11200,9 @@ mod tests {
             .expect("mob");
         manager.apply_damage(&mob, 1000.0, TargetRef::Mob(1));
         assert!(!mob.is_alive());
-        let (_corpse, stacks) = manager.harvest(spawn.entity_id).expect("skin pig");
+        let (_corpse, stacks) = manager
+            .harvest(spawn.entity_id, &neutral_harvest())
+            .expect("skin pig");
         assert!(stacks > 0, "expected pig loot on the carcass");
         let inventory = manager
             .harvest_inventory(spawn.entity_id)
