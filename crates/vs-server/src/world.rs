@@ -2298,6 +2298,8 @@ pub struct World {
     official: RwLock<Option<Arc<crate::official::OfficialWorld>>>,
     /// `GenMaps` region maps for the flat world.
     flat_maps: RwLock<Option<Arc<crate::flatmaps::FlatRegionMaps>>>,
+    /// `ServerSystemRelight`: queued lighting tasks and relit chunk layers.
+    pub light_store: crate::relight::LightStore,
     /// Runtime rain-height overrides keyed by world (x, z). These mirror the
     /// vanilla map-chunk `RainHeightMap` after player edits.
     rain_heights: RwLock<HashMap<(i32, i32), u16>>,
@@ -2400,6 +2402,7 @@ impl World {
             generated: RwLock::new(HashMap::new()),
             official: RwLock::new(None),
             flat_maps: RwLock::new(None),
+            light_store: crate::relight::LightStore::default(),
             rain_heights: RwLock::new(HashMap::new()),
             block_rain_permeable: RwLock::new(HashMap::new()),
             block_snow_level: RwLock::new(HashMap::new()),
@@ -3016,6 +3019,16 @@ impl World {
 
     /// Solid and fluid layers of one 32^3 chunk, indexed `(y * 32 + z) * 32
     /// + x`. Bulk equivalent of `solid_layer`/`fluid_layer` for every cell.
+    /// The saved chunk's `ServerChunk` field, including its light layer.
+    pub fn official_chunk_field(&self, key: (i32, i32, i32)) -> Option<Arc<[u8]>> {
+        self.official
+            .read()
+            .expect("official world lock")
+            .as_ref()
+            .and_then(|official| official.chunk(key))
+            .map(|chunk| Arc::clone(&chunk.field))
+    }
+
     pub fn chunk_layers(&self, key: (i32, i32, i32)) -> (Vec<i32>, Vec<i32>) {
         const CELLS: usize = 32 * 32 * 32;
         let saved = self
@@ -3119,6 +3132,9 @@ impl World {
     /// Saved sunlight (0..31) from the official chunk light layer. Blocks
     /// edited since load are not relit server-side.
     pub fn saved_sunlight_at(&self, pos: (i32, i32, i32)) -> Option<u8> {
+        if let Some(level) = self.light_store.sunlight_at(pos) {
+            return Some(level);
+        }
         self.official
             .read()
             .expect("official world lock")
@@ -3832,6 +3848,9 @@ impl World {
             .entry(chunk_key(pos))
             .or_default()
             .insert(pos, id);
+        if old_id != id {
+            self.light_store.enqueue(old_id, id, pos);
+        }
         // A block replacement always invalidates a chiseled shape at the
         // position. A microblock placement inserts its own state immediately
         // after this call.
@@ -4078,6 +4097,9 @@ impl World {
             .entry(chunk_key(pos))
             .or_default()
             .insert(pos, id);
+        if old_id != id {
+            self.light_store.enqueue(old_id, id, pos);
+        }
         self.light_dirty
             .lock()
             .expect("light dirty lock")

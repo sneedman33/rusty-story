@@ -1292,6 +1292,7 @@ impl OfficialWorld {
         extra_entities: Option<&[(i64, Vec<u8>)]>,
         managed_entity_classes: &HashSet<String>,
         managed_raw_entity_ids: &HashSet<i64>,
+        light: Option<&crate::relight::SavedChunkLight>,
     ) -> Option<Vec<u8>> {
         let data = self.with_connection(|connection| {
             connection
@@ -1418,6 +1419,12 @@ impl OfficialWorld {
                 .entities
                 .extend(entities.iter().map(|(_, data)| data.clone()));
             saved.entities_count = Some(saved.entities.len() as u32);
+        }
+        if let Some(light) = light {
+            // `ServerSystemRelight` updated this chunk's light layer.
+            saved.light = Some(light.light.clone());
+            saved.light_sat = Some(light.light_sat.clone());
+            saved.light_positions = light.light_positions.clone();
         }
         saved.saved_compression_version = Some(2);
         Some(saved.encode_to_vec())

@@ -68,6 +68,15 @@ impl ChunkCache {
         self.chunks.lock().expect("chunk cache poisoned").len()
     }
 
+    /// A chunk field the server has already built (sent or prefetched).
+    pub fn loaded_chunk_field(&self, key: ChunkKey) -> Option<Arc<[u8]>> {
+        self.chunks
+            .lock()
+            .expect("chunk cache poisoned")
+            .get(&key)
+            .cloned()
+    }
+
     pub fn set_worldgen(&self, handle: Arc<WorldGenHandle>) {
         handle.set_decoration(self.decoration.load(Ordering::Relaxed));
         handle.set_vegetation(self.vegetation.load(Ordering::Relaxed));

@@ -1109,6 +1109,20 @@ impl VanillaSave {
     }
 
     pub fn save(&self, state: &ServerState) -> Result<SaveStats> {
+        let relit = state.world.light_store.take_dirty();
+        let result = self.save_with_light(state, &relit);
+        if result.is_err() {
+            // Keep relit light layers for the next save attempt.
+            state.world.light_store.mark_dirty(relit.keys().copied());
+        }
+        result
+    }
+
+    fn save_with_light(
+        &self,
+        state: &ServerState,
+        relit: &HashMap<(i32, i32, i32), crate::relight::SavedChunkLight>,
+    ) -> Result<SaveStats> {
         let official = state
             .world
             .official()
@@ -1214,6 +1228,7 @@ impl VanillaSave {
         }
 
         let mut edited = state.world.edited_chunks();
+        edited.extend(relit.keys().copied());
         let mut block_entities: HashMap<(i32, i32, i32), Vec<((i32, i32, i32), Vec<u8>)>> =
             HashMap::new();
         let tracked_block_entities = crate::session::tracked_block_entities(state);
@@ -1377,6 +1392,7 @@ impl VanillaSave {
                     extra_entities,
                     &managed_entity_classes,
                     &managed_raw_entity_ids,
+                    relit.get(&key),
                 ) else {
                     debug!(
                         "vanilla save: no source chunk {}/{}/{} to update",

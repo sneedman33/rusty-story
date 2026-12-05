@@ -42,6 +42,7 @@ mod positions;
 mod projectiles;
 mod debugmap;
 mod raytrace;
+mod relight;
 mod repair;
 mod roles;
 mod prospecting;
@@ -954,6 +955,34 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         let maps = Arc::new(crate::flatmaps::FlatRegionMaps::new(&config));
         state.world.set_flat_maps(Arc::clone(&maps));
         state.chunks.set_flat_maps(maps);
+    }
+    if !config.replay_world {
+        if let Some(assets) = state.assets.as_deref() {
+            // `ServerSystemRelight`: relight edited blocks on a separate
+            // thread every 10 ms, seeded from the loaded chunks' light.
+            let props = crate::relight::LightProps::from_assets(assets);
+            let source_world = Arc::clone(&state.world);
+            let source_chunks = Arc::clone(&state.chunks);
+            let source: crate::relight::ChunkFieldSource = Arc::new(move |key| {
+                source_world
+                    .official_chunk_field(key)
+                    .or_else(|| source_chunks.loaded_chunk_field(key))
+            });
+            state.world.light_store.configure(
+                props,
+                source,
+                (config.map_size_x, config.map_size_y, config.map_size_z),
+                22,
+            );
+            let relight_world = Arc::clone(&state.world);
+            std::thread::Builder::new()
+                .name("relight".to_string())
+                .spawn(move || loop {
+                    relight_world.light_store.process(&relight_world);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                })
+                .expect("spawn relight thread");
+        }
     }
     if let Some(save) = vanilla_save {
         *state.vanilla_save.write().expect("vanilla save lock") = Some(save);

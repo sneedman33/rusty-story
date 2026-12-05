@@ -426,10 +426,6 @@ startup warning; the comment explains the missing subsystem.
   block classes are unsupported.
 - **Collision in captured replay worlds** — replay chunks are opaque bytes, so
   only flat and official-save modes have server-side collision.
-- **Saved chunk-light queues/relighting** — generated chunks are fully lit and
-  saved official light layers are forwarded unchanged, with a rain-height
-  sunlight fallback for save rows that have no light layer. Dynamic
-  relighting after block edits is not simulated.
 
 ## Blocks and world simulation
 
@@ -489,11 +485,14 @@ startup warning; the comment explains the missing subsystem.
   persists the `wallStack`, sends the vanilla generic block entity, uses the
   cover for full-cube collision and room heat retention, and drops the cover
   when the axle is broken.
-- **Dynamic light** — the official client relights edited blocks itself. The
-  server maintains a cached, propagated 0..31 block-light map for spawn/AI
-  checks using vanilla six-neighbour absorption and `LightHsv` emitters. The
-  map is not written into chunk light layers; client rendering still comes
-  from `SetBlock` relighting.
+- **Dynamic light** — block and fluid edits queue vanilla
+  `UpdateLightingTask`s that a relight thread drains every 10 ms through a
+  port of `ServerSystemRelight.ProcessLightingTask` and the incremental
+  `ChunkIlluminator` passes (`UpdateSunLight`, `PlaceBlockLight`,
+  `RemoveBlockLight`, `UpdateBlockLight`, coloured HSV blending). Relit
+  layers start from each loaded chunk's own light, answer server sunlight
+  queries and are written back to the `.vcdbs` light/light_sat/lightPositions
+  fields. The official client still relights `SetBlock` edits itself.
 - **Calendar climate** — `ModTemperature` and the weather system's
   precipitation noise are ported: latitude from the seeded
   `NoiseClimateRealistic`, yearly/day-night temperature variation, the
@@ -1136,9 +1135,8 @@ startup warning; the comment explains the missing subsystem.
   overrides persist in the `.vcdbs` server state. Snow accumulation columns are reset or
   seeded with the new block's snow level through the vanilla
   `UpdateSnowAccumMap` rule. World-generation terrain height maps remain the
-  source save's, as in vanilla; saved block-light layers are forwarded
-  unchanged with the server-side propagated light map used for simulation
-  because the official client relights `SetBlock` edits itself.
+  source save's, as in vanilla; saved light layers of edited chunks are
+  rewritten from the server relighting port.
 - **Mob AI state** — intent, target, emotion, active task and durable behavior
   state are serialized, along with `lastActivity`. As in vanilla, active
   villager activities and the last attacker are not. Dead corpses and unsupported entity classes are persisted as opaque
