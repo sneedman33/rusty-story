@@ -117,6 +117,24 @@ impl ChunkCache {
         }
     }
 
+    pub async fn test_tree(
+        &self,
+        code: String,
+        size: f32,
+        pos: (i32, i32, i32),
+        lineup: bool,
+    ) -> Result<crate::worldgen::StructurePaste, String> {
+        let handle = self
+            .worldgen
+            .lock()
+            .expect("worldgen handle lock")
+            .clone();
+        match handle {
+            Some(handle) => handle.test_tree(code, size, pos, lineup).await,
+            None => Err("World generation is not available.".to_string()),
+        }
+    }
+
     pub async fn test_village(
         &self,
         chunk_x: i32,

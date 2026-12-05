@@ -4439,7 +4439,7 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
     }
     let Some(sub) = args.first().map(|value| value.to_ascii_lowercase()) else {
         ctx.reply(
-            "Usage: /wgen <decopass|autogen|gt|pos|structures|testvillage|region|regions|stitchclimate|genmap|testmap|pregen|del|delr|delrange|regen|regenk|regenc|regenrange>",
+            "Usage: /wgen <decopass|autogen|gt|pos|structures|testvillage|region|regions|stitchclimate|genmap|testmap|testnoise|treemap|tree|treelineup|resolve-meta|delrock|delrockc|pregen|del|delr|delrange|regen|regenk|regenc|regenrange>",
         );
         return;
     };
@@ -4483,6 +4483,24 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
         "testvillage" => wgen_testvillage(ctx).await,
         "region" | "regions" | "stitchclimate" => wgen_debug_map(ctx, &sub, rest).await,
         "genmap" => wgen_genmap(ctx, rest).await,
+        "tree" | "treelineup" => wgen_tree(ctx, &sub, rest).await,
+        "delrock" | "delrockc" => wgen_delrock(ctx, rest, sub == "delrock").await,
+        "testnoise" => wgen_testnoise(ctx, rest),
+        "treemap" => wgen_treemap(ctx),
+        // Vanilla registers `resolve-meta`/`rm` with `handleToggleImpresWgen`,
+        // which only draws the debug wind map.
+        "resolve-meta" | "rm" => {
+            send_debug_map(
+                ctx,
+                crate::worldgen::DebugMapCommand::Testmap {
+                    kind: "wind".to_string(),
+                    chunk: None,
+                    size: 512,
+                    ore: (1.0, 1.0, 0.0),
+                },
+            )
+            .await
+        }
         "testmap" => wgen_testmap(ctx, rest).await,
         "del" | "delr" | "delrange" | "regen" | "regenk" | "regenc" | "regenrange"
         | "pregen" => wgen_range_command(ctx, &sub, rest).await,
@@ -4650,6 +4668,217 @@ async fn send_debug_map(ctx: &mut Ctx<'_>, command: crate::worldgen::DebugMapCom
         Err(message) if message.starts_with("An Exception was thrown") => ctx.reply(message),
         Err(message) => ctx.error(message),
     }
+}
+
+/// Vanilla `/wgen tree <code> [size=1] [aheadoffset=0]` and
+/// `/wgen treelineup <code>`.
+async fn wgen_tree(ctx: &mut Ctx<'_>, sub: &str, args: &[String]) {
+    let lineup = sub == "treelineup";
+    let Some(player) = ctx.current_player() else {
+        return;
+    };
+    let Some(code) = args.first().map(|value| value.to_ascii_lowercase()) else {
+        ctx.error(if lineup {
+            "Usage: /wgen treelineup <treeWorldPropertyCode>"
+        } else {
+            "Usage: /wgen tree <treeWorldPropertyCode> [size] [aheadoffset]"
+        });
+        return;
+    };
+    let (size, ahead) = if lineup {
+        (1.0, 25.0)
+    } else {
+        let (Ok(size), Ok(ahead)) = (
+            optional_arg::<f32>(ctx, args, 1, "decimal number"),
+            optional_arg::<f32>(ctx, args, 2, "decimal number"),
+        ) else {
+            return;
+        };
+        (size.unwrap_or(1.0), ahead.unwrap_or(0.0))
+    };
+    // `EntityPos.HorizontalAheadCopy(offset).AsBlockPos`.
+    let position = player.position();
+    let pos = (
+        (position.x + position.yaw.sin() as f64 * ahead as f64) as i32,
+        position.y as i32,
+        (position.z + position.yaw.cos() as f64 * ahead as f64) as i32,
+    );
+    match ctx.state.chunks.test_tree(code, size, pos, lineup).await {
+        Ok(paste) => {
+            let message = paste.message.clone();
+            apply_structure_paste(ctx.state, paste);
+            if !message.is_empty() {
+                ctx.reply(message);
+            }
+        }
+        Err(message) if message.starts_with("An Exception was thrown") => ctx.reply(message),
+        Err(message) => ctx.error(message),
+    }
+}
+
+/// Vanilla `WgenCommands.DelRock`: clear every stone, water and soil block
+/// from the solid layer of the loaded chunks around the caller (`delrock`)
+/// or the world centre (`delrockc`). A chunk counts as loaded when a player
+/// has it; clients get the changes as block updates instead of a resend.
+async fn wgen_delrock(ctx: &mut Ctx<'_>, args: &[String], around_player: bool) {
+    const SOIL: i32 = 1;
+    const STONE: i32 = 6;
+    const WATER: i32 = 8;
+    let range = match args.first().map(|value| value.parse::<i32>()) {
+        Some(Ok(range)) if (0..=50).contains(&range) => range,
+        Some(Ok(_)) => {
+            ctx.error("Number must be between 0 and 50");
+            return;
+        }
+        _ => {
+            ctx.error("Usage: /wgen delrock|delrockc <chunk_range 0-50>");
+            return;
+        }
+    };
+    let notification = "Deleting rock, this may take a while...";
+    if ctx.handle.is_some() {
+        ctx.reply(notification);
+    } else {
+        tracing::info!("{notification}");
+    }
+    let config = &ctx.state.config;
+    let (mut mid_x, mut mid_z) = (config.map_size_x / 32 / 2, config.map_size_z / 32 / 2);
+    if around_player {
+        if let Some(player) = ctx.handle.as_ref() {
+            let position = player.position();
+            mid_x = position.x as i32 / 32;
+            mid_z = position.z as i32 / 32;
+        }
+    }
+    let y_count = config.map_size_y / 32;
+    let world = &ctx.state.world;
+    let players = world.players();
+    let mut materials: std::collections::HashMap<i32, bool> = std::collections::HashMap::new();
+    let assets = ctx.state.assets.as_deref();
+    let mut removes = |id: i32| {
+        *materials.entry(id).or_insert_with(|| {
+            assets
+                .and_then(|assets| assets.block(id))
+                .and_then(|block| block.block_material)
+                .is_some_and(|material| [STONE, WATER, SOIL].contains(&material))
+        })
+    };
+    for dx in -range..=range {
+        for dz in -range..=range {
+            for cy in 0..y_count {
+                let key = (mid_x + dx, cy, mid_z + dz);
+                if !players.iter().any(|player| player.is_subscribed_to_chunk(key)) {
+                    continue;
+                }
+                let (solid, _) = world.chunk_layers(key);
+                for (index, id) in solid.into_iter().enumerate() {
+                    if id == 0 || !removes(id) {
+                        continue;
+                    }
+                    let index = index as i32;
+                    let pos = (
+                        key.0 * 32 + index % 32,
+                        key.1 * 32 + index / 1024,
+                        key.2 * 32 + (index / 32) % 32,
+                    );
+                    world.set_block(pos, 0);
+                    world.broadcast_block_edit(pos, 0, None);
+                }
+            }
+        }
+    }
+}
+
+/// C# `float.ToString("0.##")`.
+fn format_two_places(value: f32) -> String {
+    let rounded = (value as f64 * 100.0).round() / 100.0;
+    let text = format!("{rounded:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0".to_string() } else { text.to_string() }
+}
+
+#[cfg(test)]
+mod wgen_format_tests {
+    #[test]
+    fn two_place_format_matches_dotnet() {
+        assert_eq!(super::format_two_places(0.0), "0");
+        assert_eq!(super::format_two_places(1.0), "1");
+        assert_eq!(super::format_two_places(0.5), "0.5");
+        assert_eq!(super::format_two_places(0.123), "0.12");
+        assert_eq!(super::format_two_places(0.996), "1");
+    }
+}
+
+/// Vanilla `WgenCommands.OnCmdTestnoise`: an 800x800 2D noise image.
+fn wgen_testnoise(ctx: &mut Ctx<'_>, args: &[String]) {
+    if ctx.current_player().is_none() {
+        return;
+    }
+    let Ok(octaves) = optional_arg::<i32>(ctx, args, 0, "integer") else {
+        return;
+    };
+    let octaves = octaves.unwrap_or(1);
+    // `new Random().Next()`.
+    let seed = (crate::world::world_random() * i32::MAX as f64) as i64;
+    let noise = vs_worldgen::noise::NormalizedSimplexNoise::from_default_octaves(
+        octaves.max(0) as usize,
+        5.0,
+        0.7,
+        seed,
+    );
+    const SIZE: usize = 800;
+    let mut rgb = vec![0u8; SIZE * SIZE * 3];
+    let (mut underflows, mut overflows) = (0, 0);
+    let (mut min, mut max) = (1.0f32, 0.0f32);
+    for x in 0..SIZE {
+        for y in 0..SIZE {
+            let mut value = noise.noise(x as f64 / SIZE as f64, y as f64 / SIZE as f64);
+            if value < 0.0 {
+                underflows += 1;
+                value = 0.0;
+            }
+            if value > 1.0 {
+                overflows += 1;
+                value = 1.0;
+            }
+            min = min.min(value as f32);
+            max = max.max(value as f32);
+            let light = (value * 255.0) as u8;
+            let offset = (y * SIZE + x) * 3;
+            rgb[offset..offset + 3].fill(light);
+        }
+    }
+    if let Err(error) = crate::debugmap::write_png(std::path::Path::new("noise.png"), SIZE as u32, SIZE as u32, &rgb) {
+        ctx.error(format!("Could not write noise.png: {error}"));
+        return;
+    }
+    ctx.reply(format!(
+        "2D Noise ({octaves} Octaves) saved to noise.png. Overflows: {overflows}, Underflows: {underflows}\nNoise min = {}, max= {}",
+        format_two_places(min),
+        format_two_places(max)
+    ));
+}
+
+/// Vanilla `WgenCommands.OnCmdTreemap`. It fills a 256x256 RGB byte buffer
+/// with white, then hands it to Cairo as a 256x512 `Rgb24` surface (4 bytes
+/// per pixel, 1024-byte stride) and saves it untouched: the first 192 rows
+/// come out white. The rest of the 384 rows it covers stays black, and rows
+/// past the buffer, which Cairo reads from unrelated memory, are written
+/// black here.
+fn wgen_treemap(ctx: &mut Ctx<'_>) {
+    const WIDTH: usize = 256;
+    const HEIGHT: usize = 512;
+    let white_bytes = 256 * 256 * 3;
+    let mut rgb = vec![0u8; WIDTH * HEIGHT * 3];
+    let white_rows = white_bytes / (WIDTH * 4);
+    rgb[..white_rows * WIDTH * 3].fill(0xFF);
+    if let Err(error) =
+        crate::debugmap::write_png(std::path::Path::new("treecoveragemap.png"), WIDTH as u32, HEIGHT as u32, &rgb)
+    {
+        ctx.error(format!("Could not write treecoveragemap.png: {error}"));
+        return;
+    }
+    ctx.reply("treecoveragemap.png created.");
 }
 
 /// Vanilla `/wgen genmap <climate|forest|upheavel|mushroom|ore|gprov|landform|ocean>`.

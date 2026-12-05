@@ -460,6 +460,11 @@ impl<'a> ColumnGenerator<'a> {
             .clone()
     }
 
+    /// The loaded tree generators (`/wgen tree`).
+    pub fn tree_supplier(&self) -> &TreeSupplier {
+        &self.tree_supplier
+    }
+
     /// `strataNoises[i].GenLayer(x, z, size, size)` for every rock stratum.
     pub fn debug_strata_layers(&self, x: i32, z: i32, size: i32) -> Vec<Vec<i32>> {
         self.rock_strata

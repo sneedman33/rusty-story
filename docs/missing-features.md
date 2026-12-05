@@ -405,8 +405,14 @@ startup warning; the comment explains the missing subsystem.
   debug draws and the sticky `NoiseBase.Debug` flag that `testmap geoact` and
   the throwing `genmap forest` leave set. `genmap climate <fac>` draws the
   activity map without also changing the live climate generator's geologic
-  activity as vanilla does. `testnoise`, `treemap`, `tree`, `treelineup`,
-  `resolve-meta`, `delrock` and `delrockc` are still missing. `/wgen testvillage` runs vanilla's 50 random `GenVillage`
+  activity as vanilla does. `testnoise` writes `noise.png`. `treemap`
+  writes vanilla's mostly blank `treecoveragemap.png`; the rows Cairo reads
+  past the 256x256 buffer are black here. `resolve-meta`/`rm` draws the wind
+  map, as vanilla's misbound handler does. `tree` and `treelineup` grow
+  generators through a live-world accessor whose reads are not staged.
+  `delrock` and `delrockc` clear stone and soil from the solid layer of chunks
+  a player has loaded and send each removal as a block update; vanilla instead
+  fully relights the columns and resends the chunks. `/wgen testvillage` runs vanilla's 50 random `GenVillage`
   attempts at the caller's chunk against live-world copies of the surrounding
   columns and applies the changed blocks, decors and block entities; vanilla
   reads the height map and climate of whichever chunk was generated last,

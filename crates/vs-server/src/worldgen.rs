@@ -537,6 +537,9 @@ fn fail_request(request: Request) {
         Request::TestVillage { reply, .. } => {
             let _ = reply.send(Err("World generation is not available.".to_string()));
         }
+        Request::TestTree { reply, .. } => {
+            let _ = reply.send(Err("World generation is not available.".to_string()));
+        }
         Request::Prefetch { .. } | Request::Forget { .. } => {}
     }
 }
@@ -588,6 +591,14 @@ enum Request {
     TestVillage {
         chunk_x: i32,
         chunk_z: i32,
+        reply: oneshot::Sender<Result<StructurePaste, String>>,
+    },
+    /// `/wgen tree` / `/wgen treelineup` at a block position.
+    TestTree {
+        code: String,
+        size: f32,
+        pos: (i32, i32, i32),
+        lineup: bool,
         reply: oneshot::Sender<Result<StructurePaste, String>>,
     },
     /// Generate chunks ahead of the player without a reply. The encoded
@@ -868,6 +879,33 @@ impl WorldGenHandle {
                 schematic,
                 rotation,
                 pos,
+                reply,
+            })
+            .is_err()
+        {
+            return Err("World generation is not available.".to_string());
+        }
+        rx.await
+            .unwrap_or_else(|_| Err("World generation is not available.".to_string()))
+    }
+
+    /// `/wgen tree` / `/wgen treelineup`: grow a tree against the live world.
+    /// The caller applies the returned edits.
+    pub async fn test_tree(
+        &self,
+        code: String,
+        size: f32,
+        pos: (i32, i32, i32),
+        lineup: bool,
+    ) -> Result<StructurePaste, String> {
+        let (reply, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Request::TestTree {
+                code,
+                size,
+                pos,
+                lineup,
                 reply,
             })
             .is_err()
@@ -1481,6 +1519,17 @@ impl GenWorker {
             } => {
                 let result = catch_unwind(AssertUnwindSafe(|| self.test_village(chunk_x, chunk_z)))
                     .unwrap_or_else(|_| Err("Village generation failed.".to_string()));
+                let _ = reply.send(result);
+            }
+            Request::TestTree {
+                code,
+                size,
+                pos,
+                lineup,
+                reply,
+            } => {
+                let result = catch_unwind(AssertUnwindSafe(|| self.test_tree(&code, size, pos, lineup)))
+                    .unwrap_or_else(|_| Err("Tree generation failed.".to_string()));
                 let _ = reply.send(result);
             }
             Request::StructuresAt { pos, reply } => {
@@ -3516,6 +3565,86 @@ impl GenWorker {
         })
     }
 
+    /// Vanilla `WgenCommands.TestTree` / `TreeLineup`: run a tree generator
+    /// through a bulk accessor over the live world. Reads are not staged
+    /// (`ReadFromStagedByDefault` is off), so the lineup's cleared box and a
+    /// tree's own earlier blocks are invisible to the generator.
+    fn test_tree(
+        &mut self,
+        code: &str,
+        size: f32,
+        pos: (i32, i32, i32),
+        lineup: bool,
+    ) -> Result<StructurePaste, String> {
+        use vs_worldgen::treegen::{TreeGen, TreeGenParams};
+        let supplier = self.generator.tree_supplier();
+        let Some(index) = supplier.generator_for_code(code) else {
+            if lineup {
+                // `sapi.World.TreeGenerators[treeName]` throws.
+                return Err(command_exception(&format!(
+                    "The given key 'game:{code}' was not present in the dictionary."
+                )));
+            }
+            return Ok(StructurePaste {
+                message: "Cannot generate this tree, no such generator found".to_string(),
+                ..StructurePaste::default()
+            });
+        };
+        let tree = TreeGen::new(supplier.generators[index].clone(), self.registry);
+        let column_world = &self.column_world;
+        let mut world = LiveTreeWorld {
+            world: &self.world,
+            registry: self.registry,
+            map_size: (
+                column_world.map_size_x,
+                column_world.map_size_y,
+                column_world.map_size_z,
+            ),
+            solids: HashMap::new(),
+            order: Vec::new(),
+        };
+        // `new NormalRandom()`: an unseeded generator.
+        let mut rand = LcgRandom::new((crate::world::world_random() * i64::MAX as f64) as i64);
+        let message = if lineup {
+            let size = 12;
+            for dx in -2 * size..2 * size {
+                for dz in -size..size {
+                    for dy in 0..2 * size {
+                        world.set((pos.0 + dx, pos.1 + dy, pos.2 + dz), 0);
+                    }
+                }
+            }
+            let params = TreeGenParams {
+                size: 1.0,
+                ..TreeGenParams::default()
+            };
+            for dx in [0, -9, 9] {
+                let at = (pos.0 + dx, pos.1 - 1, pos.2);
+                rand.init_position_seed(at.0, at.2);
+                tree.grow_tree(&mut world, at, params, &mut rand);
+            }
+            String::new()
+        } else {
+            let mut at = pos;
+            while self.world.solid_layer(at) == 0 && at.1 > 1 {
+                at.1 -= 1;
+            }
+            let params = TreeGenParams {
+                size,
+                skip_forest_floor: true,
+                ..TreeGenParams::default()
+            };
+            rand.init_position_seed(at.0, at.2);
+            tree.grow_tree(&mut world, at, params, &mut rand);
+            format!("game:{code} size {size} generated.")
+        };
+        Ok(StructurePaste {
+            message,
+            solids: world.order.iter().map(|pos| (*pos, world.solids[pos])).collect(),
+            ..StructurePaste::default()
+        })
+    }
+
     /// Vanilla `WgenCommandsExt.OnStructuresSpawn` against the live world.
     fn spawn_structure(
         &mut self,
@@ -4679,6 +4808,54 @@ pub struct StructurePaste {
     pub block_entities: Vec<((i32, i32, i32), Vec<u8>)>,
 }
 
+/// `TreeWorld` over a vanilla bulk block accessor on the live world: writes
+/// are staged in order, reads see only the live world.
+struct LiveTreeWorld<'a> {
+    world: &'a World,
+    registry: &'a (dyn BlockRegistry + Sync),
+    map_size: (i32, i32, i32),
+    solids: HashMap<(i32, i32, i32), i32>,
+    order: Vec<(i32, i32, i32)>,
+}
+
+impl LiveTreeWorld<'_> {
+    fn set(&mut self, pos: (i32, i32, i32), id: i32) {
+        if !(0..self.map_size.1).contains(&pos.1) {
+            return;
+        }
+        if self.solids.insert(pos, id).is_none() {
+            self.order.push(pos);
+        }
+    }
+}
+
+impl vs_worldgen::treegen::TreeWorld for LiveTreeWorld<'_> {
+    fn tree_get_block(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.world.solid_layer((x, y, z))
+    }
+
+    fn tree_set_block(&mut self, x: i32, y: i32, z: i32, id: i32) {
+        self.set((x, y, z), id);
+    }
+
+    fn tree_map_size(&self) -> (i32, i32, i32) {
+        self.map_size
+    }
+
+    fn tree_rain_height(&self, x: i32, z: i32) -> i32 {
+        self.world.rain_height_at(x, z).unwrap_or(0)
+    }
+
+    fn tree_get_fluid(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.world.fluid_layer((x, y, z))
+    }
+
+    fn tree_is_side_solid(&self, x: i32, y: i32, z: i32, face: i32) -> bool {
+        self.registry
+            .side_solid(self.world.solid_layer((x, y, z)), face as usize)
+    }
+}
+
 /// `SchematicWorld` over the live server world, standing in for vanilla's
 /// `api.World.BlockAccessor` during `/wgen structures spawn`. Writes go to an
 /// overlay so later reads in the same paste see them.
@@ -5226,7 +5403,7 @@ mod tests {
     }
 
     #[test]
-    fn wgen_genmap_and_testmap_write_pngs() {
+    fn wgen_genmap_testmap_and_tree_commands() {
         let Ok(assets) =
             vs_assets::AssetRegistry::load(std::path::Path::new("../../data/serverassets.frame"))
         else {
@@ -5244,6 +5421,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vs-wgen-genmap-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let world = Arc::new(World::load(&dir, false));
+        let live = Arc::clone(&world);
         let mut worker = GenWorker::new(
             config,
             registry,
@@ -5327,6 +5505,30 @@ mod tests {
         for code in codes {
             check(&format!("Rockstrata-{code}"), 512, 512);
         }
+        // `/wgen tree` walks down to the first solid block and grows there.
+        let soil = registry.id("soil-medium-none").expect("soil");
+        let ground = (100_000, 50, 100_000);
+        live.set_block(ground, soil);
+        let paste = worker
+            .test_tree("englishoak", 1.0, (ground.0, 80, ground.2), false)
+            .expect("tree");
+        assert_eq!(paste.message, "game:englishoak size 1 generated.");
+        assert!(paste.solids.iter().any(|((x, y, z), id)| {
+            (*x, *z) == (ground.0, ground.2) && *y > ground.1 && registry.code(*id).is_some_and(|code| code.starts_with("log-"))
+        }));
+        assert_eq!(
+            worker.test_tree("nosuchtree", 1.0, ground, false).unwrap().message,
+            "Cannot generate this tree, no such generator found"
+        );
+        assert!(worker
+            .test_tree("nosuchtree", 1.0, ground, true)
+            .unwrap_err()
+            .contains("The given key 'game:nosuchtree' was not present in the dictionary."));
+        let lineup = worker.test_tree("englishoak", 1.0, (ground.0, 51, ground.2), true).unwrap();
+        assert!(lineup.message.is_empty());
+        // The 48x24x24 cleared box, with three trees grown into it.
+        assert!(lineup.solids.len() >= 48 * 24 * 24);
+        assert!(lineup.solids.iter().any(|(_, id)| *id != 0));
         for name in [
             "Climate 1 - Noise",
             "Climate 2 - Perlin Wobble",
