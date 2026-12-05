@@ -1671,10 +1671,30 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
     // 1/30 s physics tick per frame.
     let mob_state = Arc::clone(&state);
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_micros(33_333));
+        // `ServerMain` sleeps `TickTime - lastServerTick` per frame; the
+        // `PhysicsManager` accumulates frame time into fixed 1/30 s ticks and
+        // drops ticks beyond 400 ms.
+        let frame_seconds = f64::from(mob_state.config.tick_time.max(1.0)) / 1000.0;
+        let mut interval = tokio::time::interval(Duration::from_secs_f64(frame_seconds));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut physics_accum = 0.0f64;
+        let mut last_frame = std::time::Instant::now();
         loop {
             interval.tick().await;
+            let now = std::time::Instant::now();
+            physics_accum += now.duration_since(last_frame).as_secs_f64();
+            last_frame = now;
+            if physics_accum > 0.4 {
+                physics_accum %= 0.4;
+            }
+            let ticks_to_do = (physics_accum * 30.0 + 1e-6).floor() as u32;
+            physics_accum = (physics_accum - f64::from(ticks_to_do) / 30.0).max(0.0);
+            if mob_state.mobs.entity_debug_mode() {
+                for (entity_id, data) in mob_state.mobs.debug_attribute_trees() {
+                    mob_state.position_queue.push_debug_attributes(entity_id, data);
+                }
+            }
+            for _ in 0..ticks_to_do {
             let step = mob_state.mobs.step(1.0 / 30.0);
             for (entity_id, crop) in step.eaten {
                 if mob_state.worldsim.consume_crop_portion(&mob_state, crop) {
@@ -1835,6 +1855,7 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
                 mob_state
                     .world
                     .broadcast_around(position, 96.0, frame, None);
+            }
             }
         }
     });

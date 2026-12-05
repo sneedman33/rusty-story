@@ -1241,6 +1241,18 @@ pub fn entity_bulk_attributes(
     }
 }
 
+/// `Packet_BulkEntityDebugAttributes` (server id 62), sent only while
+/// `EntityDebugMode` is on.
+pub fn entity_bulk_debug_attributes(full: Vec<proto::EntityAttributes>) -> proto::Server {
+    proto::Server {
+        id: Some(proto::server_id::ENTITY_BULK_DEBUG_ATTRIBUTES),
+        bulk_entity_debug_attributes: Some(proto::BulkEntityDebugAttributes {
+            full_updates: full,
+        }),
+        ..Default::default()
+    }
+}
+
 /// Serialize `BulkAnimationPacket` from already-serialized `AnimationPacket`
 /// payloads. `BulkAnimationPacket.Packets` is repeated field 1.
 pub fn bulk_animation_payload(packets: &[Arc<[u8]>]) -> Vec<u8> {
@@ -1463,6 +1475,20 @@ pub fn default_roles() -> proto::Roles {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn bulk_debug_attributes_use_packet_62() {
+        use prost::Message;
+        let packet = entity_bulk_debug_attributes(vec![proto::EntityAttributes {
+            entity_id: Some(7),
+            data: Some(vec![1, 2, 3]),
+        }]);
+        let decoded = proto::Server::decode(encode(&packet).as_slice()).expect("decode");
+        assert_eq!(decoded.id, Some(62));
+        let bulk = decoded.bulk_entity_debug_attributes.expect("bulk debug");
+        assert_eq!(bulk.full_updates[0].entity_id, Some(7));
+        assert_eq!(bulk.full_updates[0].data.as_deref(), Some(&[1u8, 2, 3][..]));
+    }
 
     #[test]
     fn default_roles_cover_internal_and_vanilla_codes() {

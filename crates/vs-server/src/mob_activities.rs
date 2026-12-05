@@ -27,6 +27,8 @@ pub struct Activity {
     /// Vanilla's `EnumConditionLogicOp`: false = OR, true = AND.
     pub conditions_and: bool,
     pub actions: Vec<Action>,
+    /// `IEntityAction.Type` of each action, for `EntityDebugMode`.
+    pub action_types: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -186,10 +188,12 @@ fn parse_activity(value: &Value) -> Option<Activity> {
         .into_iter()
         .map(parse_condition)
         .collect();
-    let actions = array_field(value, &["Actions"])
-        .into_iter()
-        .filter_map(parse_action)
+    let action_values = array_field(value, &["Actions"]);
+    let action_types = action_values
+        .iter()
+        .map(|value| action_type_code(&type_name(value)))
         .collect();
+    let actions = action_values.into_iter().filter_map(parse_action).collect();
     let conditions_and = number_field(value, &["ConditionsOp"]).unwrap_or(1.0) != 0.0;
     Some(Activity {
         slot,
@@ -198,6 +202,7 @@ fn parse_activity(value: &Value) -> Option<Activity> {
         conditions,
         conditions_and,
         actions,
+        action_types,
     })
 }
 
@@ -365,6 +370,36 @@ fn parse_item_stack(value: &str) -> Option<(i32, String)> {
         _ => 1,
     };
     string_field(&parsed, &["code"]).map(|code| (item_class, code))
+}
+
+/// `IEntityAction.Type` for an action class name.
+fn action_type_code(class: &str) -> &'static str {
+    match class {
+        "UnmountAction" => "unmount",
+        "StartActivityAction" => "startactivity",
+        "DressAction" => "dress",
+        "SetVarAction" => "setvariable",
+        "TriggerEmotionStateAction" => "triggeremotionstate",
+        "LookatBlockAction" => "lookatblock",
+        "TurnAction" => "turn",
+        "LookatEntityAction" => "lookatentity",
+        "StandardAIAction" => "standardai",
+        "GotoAction" => "goto",
+        "StopAnimationAction" => "stopanimation",
+        "JumpAction" => "jump",
+        "ActivateBlockAction" => "activateblock",
+        "PlayAnimationAction" => "playanimation",
+        "TeleportAction" => "teleport",
+        "EquipAction" => "equip",
+        "WaitAction" => "wait",
+        "TalkAction" => "talk",
+        "PlaySoundAction" => "playsound",
+        "UndressAction" => "undress",
+        "PlaySongAction" => "playsong",
+        "MountBlockAction" => "mountblock",
+        "UnequipAction" => "unequip",
+        _ => "",
+    }
 }
 
 fn type_name(value: &Value) -> String {

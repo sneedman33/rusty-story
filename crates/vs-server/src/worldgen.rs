@@ -1189,6 +1189,12 @@ impl GenWorker {
             .map(|count| count.get())
             .unwrap_or(4)
             .clamp(2, 32);
+        // `GenTerra.maxThreads`: `HostedMode` caps generation at 4 threads.
+        let available_threads = if config.hosted_mode {
+            available_threads.min(4)
+        } else {
+            available_threads
+        };
         let thread_count = std::env::var("VS_WORLDGEN_THREADS")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())

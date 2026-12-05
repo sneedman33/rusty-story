@@ -77,6 +77,19 @@ pub struct Config {
     #[arg(long, env = "VS_DIE_ABOVE_ERROR_COUNT", default_value_t = 100_000)]
     pub die_above_error_count: i64,
 
+    /// Vanilla `HostedMode`: disables world-generation debug maps, test
+    /// villages and `/debug expclang`, and limits worldgen threads to 4.
+    #[arg(long, env = "VS_HOSTED_MODE", default_value_t = false)]
+    pub hosted_mode: bool,
+
+    /// Vanilla `EntityDebugMode`: send entity debug attributes to clients.
+    #[arg(long, env = "VS_ENTITY_DEBUG_MODE", default_value_t = false)]
+    pub entity_debug_mode: bool,
+
+    /// Vanilla `TickTime`: server frame length in milliseconds.
+    #[arg(long, env = "VS_TICK_TIME", default_value_t = 33.333_332)]
+    pub tick_time: f32,
+
     /// Vanilla `RepairMode`: scan the save and delete corrupt rows at startup.
     #[arg(long, env = "VS_REPAIR_MODE", default_value_t = false)]
     pub repair_mode: bool,
@@ -749,6 +762,12 @@ pub fn apply_file() -> Result<LoadedConfig> {
         &file.die_above_error_count,
     ));
     applied += usize::from(apply_value("VS_REPAIR_MODE", &file.repair_mode));
+    applied += usize::from(apply_value("VS_HOSTED_MODE", &file.hosted_mode));
+    applied += usize::from(apply_value(
+        "VS_ENTITY_DEBUG_MODE",
+        &file.entity_debug_mode,
+    ));
+    applied += usize::from(apply_value("VS_TICK_TIME", &file.tick_time));
     applied += usize::from(apply_value("VS_ANALYZE_MODE", &file.analyze_mode));
     applied += usize::from(apply_value(
         "VS_REGENERATE_CORRUPT_CHUNKS",
@@ -1451,6 +1470,12 @@ struct FileConfig {
     die_above_error_count: Option<i64>,
     #[serde(default, alias = "RepairMode")]
     repair_mode: Option<bool>,
+    #[serde(default, alias = "HostedMode")]
+    hosted_mode: Option<bool>,
+    #[serde(default, alias = "EntityDebugMode")]
+    entity_debug_mode: Option<bool>,
+    #[serde(default, alias = "TickTime")]
+    tick_time: Option<f32>,
     #[serde(default, alias = "AnalyzeMode")]
     analyze_mode: Option<bool>,
     #[serde(default, alias = "RegenerateCorruptChunks")]

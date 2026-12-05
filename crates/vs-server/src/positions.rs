@@ -88,6 +88,8 @@ pub struct PositionQueue {
     entities: Mutex<HashMap<i64, QueuedPosition>>,
     attributes: Mutex<HashMap<i64, QueuedAttribute>>,
     animations: Mutex<HashMap<i64, QueuedAnimation>>,
+    /// `EntityDebugMode` debug-attribute trees (`Packet_EntityAttributes`).
+    debug_attributes: Mutex<HashMap<i64, Vec<u8>>>,
 }
 
 impl PositionQueue {
@@ -159,6 +161,18 @@ impl PositionQueue {
                     queued: Instant::now(),
                 },
             );
+    }
+
+    /// Queue an entity's serialized `DebugAttributes` tree.
+    pub fn push_debug_attributes(&self, entity_id: i64, data: Vec<u8>) {
+        self.debug_attributes
+            .lock()
+            .expect("debug attribute queue lock")
+            .insert(entity_id, data);
+    }
+
+    pub fn take_debug_attributes(&self) -> HashMap<i64, Vec<u8>> {
+        std::mem::take(&mut *self.debug_attributes.lock().expect("debug attribute queue lock"))
     }
 
     pub fn take_attributes(&self) -> HashMap<i64, QueuedAttribute> {

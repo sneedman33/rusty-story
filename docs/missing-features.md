@@ -71,6 +71,9 @@ reported once at startup and listed below.
 | `SpawnCapPlayerScaling` | `spawn_cap_player_scaling`; scales spawn caps per additional player in both the entity spawner and mob manager |
 | `LogBlockBreakPlace` | `log_block_break_place`; writes `[Build]` entries to `Logs/server-build.log` for player block breaks and placements |
 | `LogFileSplitAfterLine` | `log_file_split_after_line`; rotates the build log to `server-build-N.log` at the threshold |
+| `HostedMode` | `hosted_mode`; `/wgen testmap` and `/wgen genmap` fail (`DisallowHosted`), `/wgen testvillage` replies with the hosted-mode message, and worldgen threads are capped at 4 (`GenTerra.maxThreads`) |
+| `EntityDebugMode` | `entity_debug_mode`, toggled at runtime with `/entity debug <on\|off>`; each server frame sends every tracked mob's `DebugAttributes` ("Herd Id", "AI Tasks", "emotionstates") as `BulkEntityDebugAttributes` (server packet 62) |
+| `TickTime` | `tick_time` (ms, default 33.333); sets the server frame length, and mob physics runs as fixed 1/30 s ticks from a frame-time accumulator that drops ticks beyond 400 ms, like `PhysicsManager` |
 | `RepairMode` | `repair_mode`; scans the writable save at startup and deletes rows that fail chunk/mapchunk/mapregion deserialization |
 | `AnalyzeMode` | `analyze_mode`; logs corrupt rows and continues without deleting them |
 | `RegenerateCorruptChunks` | `regenerate_corrupt_chunks`; deletes corrupt rows so worldgen rebuilds them |
@@ -87,10 +90,8 @@ startup warning; the comment explains the missing subsystem.
 
 | Vanilla key | Comment |
 | --- | --- |
-| `EntityDebugMode` | Vanilla only enables `PhysicsManager` collision-debug traces; it has no gameplay effect. |
-| `TickTime` | Vanilla only lengthens the main-thread sleep when no clients are connected; the Rust loops are fixed-rate and already idle cheaply. |
 | `ModPaths`, `ModIdWhiteList`, `ModIdBlackList`, `DisableModSafetyCheck`, `DisableAutoRemap` | No vanilla mod loader, mod asset merge, or save remap support. Vanilla mods are intentionally unsupported; native Rust server modding is planned ([FAQ](../FAQ.md)). |
-| `HostedMode`, `HostedModeAllowMods` | No hosted-mode feature gating. |
+| `HostedModeAllowMods` | Only gates ModDB mod installs, and vanilla mods are unsupported. |
 | `DefaultSpawn` | Obsolete in vanilla; spawns come from the save or `spawn_*` plus bed spawns. |
 | `ConfigVersion`, `FileEditWarning`, `LastLaunchMods`, `LastLaunchPlaystyle`, `ServerIdentifier`, `ServerLanguage`, `ModDbUrl` | Metadata accepted for compatibility; values are preserved only in the file. |
 | `WorldConfig.AllowCreativeMode` | Matches vanilla: the server does not gate creative mode; the value is consumed by the client UI. Roles/game mode remain the server-side control. |

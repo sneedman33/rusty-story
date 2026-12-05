@@ -1036,6 +1036,8 @@ pub struct MobManager {
     pending_alarms: Mutex<Vec<(i64, Intent, Instant)>>,
     /// Vanilla AI shared state.
     pub(crate) vanilla: vanilla::VanillaShared,
+    /// `ServerConfig.EntityDebugMode`, toggled by `/entity debug`.
+    entity_debug_mode: std::sync::atomic::AtomicBool,
 }
 
 mod vanilla;
@@ -1118,6 +1120,7 @@ impl MobManager {
                 assets_for_vanilla.as_deref(),
                 config.spawn_cap_player_scaling,
             ),
+            entity_debug_mode: std::sync::atomic::AtomicBool::new(config.entity_debug_mode),
         }
     }
 
@@ -3282,6 +3285,95 @@ impl MobManager {
         } else {
             self.play_entity_sound(mob, "hurt");
         }
+    }
+
+    pub fn entity_debug_mode(&self) -> bool {
+        self.entity_debug_mode.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_entity_debug_mode(&self, on: bool) {
+        self.entity_debug_mode
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// `Entity.DebugAttributes` of every live mob while `EntityDebugMode`
+    /// is on: `EntityAgent.UpdateDebugAttributes` ("Herd Id"),
+    /// `AiTaskManager.LogRunningTasks` ("AI Tasks") and
+    /// `EntityBehaviorEmotionStates` ("emotionstates").
+    pub fn debug_attribute_trees(&self) -> Vec<(i64, Vec<u8>)> {
+        use vs_treeattr::Attr;
+        let mobs: Vec<Arc<Mob>> = self.mobs.read().expect("mobs lock").values().cloned().collect();
+        let mut out = Vec::with_capacity(mobs.len());
+        for mob in mobs {
+            let runtime = mob.runtime.lock().expect("mob runtime lock");
+            if !runtime.alive {
+                continue;
+            }
+            let mut tree: vs_treeattr::Tree = Vec::new();
+            let herd_id = runtime
+                .ai
+                .as_ref()
+                .map(|ai| ai.body.herd_id)
+                .unwrap_or(runtime.behavior.herd_id);
+            tree.push(("Herd Id".to_string(), Attr::Str(herd_id.to_string())));
+            if let Some(ai) = runtime.ai.as_ref() {
+                let mut tasks = String::new();
+                for index in ai.tasks.active.iter().flatten() {
+                    let Some(task) = ai.tasks.tasks.get(*index) else {
+                        continue;
+                    };
+                    let base = task.base();
+                    if !tasks.is_empty() {
+                        tasks.push_str(", ");
+                    }
+                    tasks.push_str(&format!(
+                        "{}/{}(p{}, pc {})",
+                        base.code,
+                        base.id.as_deref().unwrap_or(""),
+                        base.priority,
+                        base.priority_for_cancel.unwrap_or(base.priority)
+                    ));
+                }
+                if tasks.is_empty() {
+                    tasks.push('-');
+                }
+                tree.push(("AI Tasks".to_string(), Attr::Str(tasks)));
+                if !ai.body.emotions.available.is_empty() {
+                    let states: Vec<&str> = ai
+                        .body
+                        .emotions
+                        .active
+                        .iter()
+                        .map(|(code, _)| code.as_str())
+                        .collect();
+                    tree.push(("emotionstates".to_string(), Attr::Str(states.join(", "))));
+                }
+            }
+            // `EntityActivitySystem.ActivityTick`: "activities".
+            if let Some(collection) = runtime.activities.collection.as_ref() {
+                let mut slots: Vec<(&i32, &ActiveActivity)> =
+                    runtime.activities.active.iter().collect();
+                slots.sort_by_key(|(slot, _)| **slot);
+                let mut text = String::new();
+                for (slot, active) in slots {
+                    let Some(activity) = collection.activities.get(active.index) else {
+                        continue;
+                    };
+                    let action_type = activity
+                        .action_types
+                        .get(active.action)
+                        .copied()
+                        .unwrap_or("");
+                    text.push_str(&format!(
+                        "{slot}: {}/{}. {action_type} / ",
+                        activity.code, active.action
+                    ));
+                }
+                tree.push(("activities".to_string(), Attr::Str(text)));
+            }
+            out.push((mob.entity_id, vs_treeattr::encode(&tree)));
+        }
+        out
     }
 
     pub fn step(&self, dt: f64) -> MobStep {

@@ -4480,7 +4480,15 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
         }
         "pos" => wgen_pos(ctx, rest).await,
         "structures" => wgen_structures(ctx, rest).await,
+        // `OnCmdTestVillage` answers hosted mode with a success message.
+        "testvillage" if ctx.state.config.hosted_mode => {
+            ctx.reply("Can't access this feature, server is in hosted mode")
+        }
         "testvillage" => wgen_testvillage(ctx).await,
+        // `DisallowHosted` precondition on testmap and genmap.
+        "genmap" | "testmap" if ctx.state.config.hosted_mode => {
+            ctx.error("Can't access this feature, server is in hosted mode")
+        }
         "region" | "regions" | "stitchclimate" => wgen_debug_map(ctx, &sub, rest).await,
         "genmap" => wgen_genmap(ctx, rest).await,
         "tree" | "treelineup" => wgen_tree(ctx, &sub, rest).await,
@@ -6921,6 +6929,22 @@ fn cmd_entity(ctx: &mut Ctx<'_>, args: &[String]) {
         .map(|value| value.to_ascii_lowercase())
         .as_deref()
     {
+        Some("debug") => {
+            // `/entity debug <bool>` toggles `EntityDebugMode`.
+            let on = match args.get(1).map(|value| value.to_ascii_lowercase()).as_deref() {
+                Some("1" | "true" | "on" | "yes") => true,
+                Some("0" | "false" | "off" | "no") => false,
+                _ => {
+                    ctx.reply("Usage: /entity debug <on|off>");
+                    return;
+                }
+            };
+            ctx.state.mobs.set_entity_debug_mode(on);
+            ctx.reply(format!(
+                "Ok, entity debug mode is now {}",
+                if on { "on" } else { "off" }
+            ));
+        }
         Some("find") => {
             let Some(id) = args.get(1).and_then(|value| value.parse::<i64>().ok()) else {
                 ctx.reply("Usage: /entity find <entity-id>");

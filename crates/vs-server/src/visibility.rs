@@ -98,6 +98,8 @@ struct TickSnapshot {
     attribute_updates: HashMap<i64, QueuedAttribute>,
     /// Non-player `EntityAnims` animation payloads waiting for batching.
     animation_updates: HashMap<i64, QueuedAnimation>,
+    /// `EntityDebugMode` debug-attribute trees waiting for batching.
+    debug_updates: HashMap<i64, Vec<u8>>,
     /// Changed player tag masks (server id 55 on the EntityAnims channel).
     tag_updates: HashMap<i64, [u64; 4]>,
 }
@@ -259,6 +261,7 @@ async fn run_ticker(
             .into_iter()
             .filter(|(_, update)| update.queued.elapsed() <= POSITION_TTL)
             .collect();
+        let debug_updates = queue.take_debug_attributes();
         let animation_updates: HashMap<i64, QueuedAnimation> = queue
             .take_animations()
             .into_iter()
@@ -325,6 +328,7 @@ async fn run_ticker(
             data_updates,
             attribute_updates,
             animation_updates,
+            debug_updates,
             tag_updates,
         });
         metrics.snapshots.fetch_add(1, Ordering::Relaxed);
@@ -648,6 +652,29 @@ fn run_worker(
                 )
                 .into();
                 observer.outbound.push(Outbound::Frame(frame));
+            }
+
+            // `EntityDebugMode`: debug attributes of tracked entities go out
+            // as one `BulkEntityDebugAttributes` (server id 62).
+            if !snapshot.debug_updates.is_empty() {
+                let debug: Vec<vs_proto::EntityAttributes> = state
+                    .tracked_entities
+                    .iter()
+                    .filter_map(|entity_id| {
+                        snapshot.debug_updates.get(entity_id).map(|data| vs_proto::EntityAttributes {
+                            entity_id: Some(*entity_id),
+                            data: Some(data.clone()),
+                        })
+                    })
+                    .collect();
+                if !debug.is_empty() {
+                    let frame: Arc<[u8]> = packets::frame(
+                        &packets::entity_bulk_debug_attributes(debug),
+                        config.compress,
+                    )
+                    .into();
+                    observer.outbound.push(Outbound::Frame(frame));
+                }
             }
 
             // Vanilla sends each other player's position as a single
