@@ -18,7 +18,22 @@ use crate::session::ServerState;
 use crate::world::PlayerHandle;
 use crate::worldgen::ServerBlockRegistry;
 use vs_worldgen::climate::ClimateConfig;
+use vs_worldgen::blocklayers::{ChunkColumn, Map2D};
 use vs_worldgen::deposits::DepositGenerator;
+use vs_worldgen::geology::Provinces;
+use vs_worldgen::noise::LcgRandom;
+use vs_worldgen::rockstrata::RockStrataGenerator;
+
+/// Vanilla `ProPickWorkSpace` generators: a `GenRockStrataNew`, a
+/// `GenDeposits` and that deposit generator's `chunkRand`, which
+/// `GeneratePartial` advances without ever position-seeding it on this path.
+struct PropickGenerators {
+    deposits: DepositGenerator,
+    rock_strata: RockStrataGenerator,
+    provinces: Provinces,
+    chunk_rand: LcgRandom,
+    map_size_y: i32,
+}
 
 pub const OREMAP_CHANNEL: i32 = 26;
 pub const PROSPECTING_META_MESSAGE: i32 = 1;
@@ -334,7 +349,7 @@ pub fn decode_delete(data: &[u8]) -> Option<usize> {
 }
 
 pub struct ProspectingWorkspace {
-    generator: Mutex<Option<DepositGenerator>>,
+    generator: Mutex<Option<PropickGenerators>>,
     page_codes: RwLock<HashMap<String, String>>,
     readings: RwLock<HashMap<String, Vec<PropickReading>>>,
 }
@@ -376,7 +391,21 @@ impl ProspectingWorkspace {
             climate,
         );
         let pages = generator.propick_page_codes();
-        *slot = Some(generator);
+        let default_rock = registry_id(&registry, "rock-granite");
+        let rock_strata = RockStrataGenerator::new(
+            &vs_worldgen::data::rock_strata(),
+            i64::from(state.config.seed),
+            state.config.map_size_y,
+            default_rock,
+            &registry,
+        );
+        *slot = Some(PropickGenerators {
+            deposits: generator,
+            rock_strata,
+            provinces: Provinces::vanilla(state.config.map_size_y),
+            chunk_rand: LcgRandom::new(i64::from(state.config.seed)),
+            map_size_y: state.config.map_size_y,
+        });
         *self.page_codes.write().expect("prospecting pages lock") = pages;
     }
 
@@ -474,18 +503,6 @@ impl ProspectingWorkspace {
             .terrain_height_at(pos.0, pos.2)
             .unwrap_or(pos.1)
             .max(1);
-        // Read the saved/generated worldgen column, not runtime edits:
-        // vanilla `ProPickWorkSpace.GetRockColumn` regenerates the column and
-        // ignores mined-out or placed blocks.
-        let mut column = Vec::with_capacity(terrain_y.max(0) as usize);
-        for y in 0..terrain_y {
-            column.push(
-                state
-                    .world
-                    .official_solid_block((pos.0, y, pos.2))
-                    .unwrap_or(0),
-            );
-        }
         let mut ore_readings = Vec::new();
         let region = match state.world.official().and_then(|official| {
             official.region_generation(pos.0.div_euclid(REGION_SIZE), pos.2.div_euclid(REGION_SIZE))
@@ -510,6 +527,8 @@ impl ProspectingWorkspace {
         let Some(generator) = generator.as_mut() else {
             return PropickReading::default();
         };
+        let column = rock_column(state, generator, &region, pos);
+        let generator = &mut generator.deposits;
         for code in codes {
             let Some(map) = region.ore_maps.get(code) else {
                 continue;
@@ -542,6 +561,105 @@ impl ProspectingWorkspace {
             guid: String::new(),
         }
     }
+}
+
+fn registry_id(registry: &ServerBlockRegistry, code: &str) -> i32 {
+    use vs_worldgen::blocklayers::BlockRegistry;
+    registry.id(code).unwrap_or(0)
+}
+
+/// `ProPickWorkSpace.GetRockColumn`: regenerate the column from worldgen
+/// data alone. A dummy chunk column is filled with the default rock up to
+/// the worldgen terrain height, `GenRockStrataNew.genBlockColumn` assigns
+/// the strata for this one column, and `GenDeposits.GeneratePartial` adds
+/// the deposits seeded in this chunk only (dx = dz = 0). Caves, soil and
+/// player edits never appear in the reading.
+fn rock_column(
+    state: &ServerState,
+    generators: &mut PropickGenerators,
+    region: &crate::official::SavedRegionGeneration,
+    pos: (i32, i32, i32),
+) -> Vec<i32> {
+    let chunk_x = pos.0.div_euclid(32);
+    let chunk_z = pos.2.div_euclid(32);
+    let lx = pos.0.rem_euclid(32);
+    let lz = pos.2.rem_euclid(32);
+    let region_xz = (pos.0.div_euclid(REGION_SIZE), pos.2.div_euclid(REGION_SIZE));
+    let map_size_y = generators.map_size_y;
+    let mut column = ChunkColumn::new(map_size_y);
+    // The dummy chunks share the real map chunk, so every heightmap entry
+    // is the saved one even though only one column gets blocks.
+    for z in 0..32 {
+        for x in 0..32 {
+            let wx = chunk_x * 32 + x;
+            let wz = chunk_z * 32 + z;
+            let index = (z * 32 + x) as usize;
+            column.terrain_height[index] = state
+                .world
+                .terrain_height_at(wx, wz)
+                .unwrap_or(0)
+                .clamp(0, map_size_y - 1) as u16;
+            column.rain_height[index] = state
+                .world
+                .rain_height_at(wx, wz)
+                .unwrap_or(0)
+                .clamp(0, map_size_y - 1) as u16;
+        }
+    }
+    let surface_y = i32::from(column.terrain_height[(lz * 32 + lx) as usize]);
+    let rock = generators.rock_strata.default_rock_id;
+    for y in 0..surface_y {
+        column.set_block(lx, y, lz, rock);
+    }
+    if let (Some(geo), Some(strata)) = (
+        region.geologic_province.as_ref(),
+        crate::worldgen::GenWorker::saved_strata_maps(region),
+    ) {
+        let inner = (geo.size - geo.top_left_padding - geo.bottom_right_padding).max(1);
+        if geo.data.len() == (geo.size * geo.size) as usize {
+            let geo_map = Map2D::new(
+                &geo.data,
+                geo.size as usize,
+                geo.top_left_padding as usize,
+                inner as usize,
+            );
+            generators.rock_strata.apply_column(
+                chunk_x,
+                chunk_z,
+                &generators.provinces,
+                geo_map,
+                &strata,
+                &mut column,
+                lx,
+                lz,
+            );
+        }
+    }
+    let (ore, top, bottom) = crate::worldgen::GenWorker::saved_ore_maps(region);
+    generators
+        .deposits
+        .set_saved_region_data(region_xz, &ore, top, bottom);
+    if let Some(climate) = region.climate.as_ref() {
+        generators
+            .deposits
+            .set_climate_map(region_xz, climate.data.clone());
+    }
+    if let Some(assets) = state.assets.as_ref() {
+        let registry = ServerBlockRegistry::new(Arc::clone(assets));
+        let rain = HashMap::from([((chunk_x, chunk_z), column.rain_height.clone())]);
+        generators.deposits.generate_partial(
+            chunk_x,
+            chunk_z,
+            0,
+            0,
+            &mut column,
+            &registry,
+            region_xz,
+            &rain,
+            &mut generators.chunk_rand,
+        );
+    }
+    (0..surface_y).map(|y| column.get_block(lx, y, lz)).collect()
 }
 
 fn sample_region_map(map: &crate::official::SavedRegionMap, lx: i32, lz: i32) -> i32 {

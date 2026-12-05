@@ -212,6 +212,36 @@ impl RockStrataGenerator {
         column: &mut ChunkColumn,
         registry: &dyn BlockRegistry,
     ) {
+        let _ = registry;
+        for lx in 0..32 {
+            for lz in 0..32 {
+                self.apply_column(
+                    chunk_x,
+                    chunk_z,
+                    provinces,
+                    geo_map,
+                    strata_maps,
+                    column,
+                    lx,
+                    lz,
+                );
+            }
+        }
+    }
+
+    /// `GenRockStrataNew.preLoad` + `genBlockColumn` for one local column.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_column(
+        &self,
+        chunk_x: i32,
+        chunk_z: i32,
+        provinces: &Provinces,
+        geo_map: Map2D<'_>,
+        strata_maps: &RockStrataMaps,
+        column: &mut ChunkColumn,
+        lx: i32,
+        lz: i32,
+    ) {
         let region_chunk_size = 16i32;
         let rdx = chunk_x.rem_euclid(region_chunk_size);
         let rdz = chunk_z.rem_euclid(region_chunk_size);
@@ -227,8 +257,8 @@ impl RockStrataGenerator {
         let chunk_in_region_z = rdz as f32 * lerp_map_inv * 32.0;
 
         let mut indices = vec![0.0f32; provinces.len()];
-        for lx in 0..32 {
-            for lz in 0..32 {
+        {
+            {
                 let yupper_start = column.terrain_height[(lz * 32 + lx) as usize] as i32;
                 let mut ylower = 1;
                 let mut yupper = yupper_start;
@@ -318,7 +348,6 @@ impl RockStrataGenerator {
                         yupper -= 1;
                     }
                 }
-                let _ = registry;
             }
         }
     }
@@ -356,3 +385,79 @@ fn bi_lerp(a: i32, b: i32, c: i32, d: i32, x: f32, z: f32) -> f32 {
 /// while the 3D simplex port lives elsewhere.
 #[allow(dead_code)]
 fn _octave_marker(_: &SimplexNoiseOctave) {}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+    use crate::geology::Provinces;
+
+    struct Reg(Vec<String>);
+    impl BlockRegistry for Reg {
+        fn id(&self, code: &str) -> Option<i32> {
+            let code = code.trim_start_matches("game:");
+            self.0.iter().position(|c| c == code).map(|i| i as i32 + 1)
+        }
+        fn code(&self, id: i32) -> Option<&str> {
+            self.0.get((id - 1) as usize).map(String::as_str)
+        }
+        fn material(&self, _id: i32) -> i32 {
+            6
+        }
+        fn fertility(&self, _id: i32) -> i32 {
+            0
+        }
+    }
+
+    /// `ProPickWorkSpace.GetRockColumn` runs `genBlockColumn` for a single
+    /// column; it must produce exactly the strata of the full chunk pass.
+    #[test]
+    fn single_column_strata_match_full_chunk_pass() {
+        let file = crate::data::rock_strata();
+        let mut codes: Vec<String> = file.variants.iter().map(|v| v.blockcode.clone()).collect();
+        codes.push("rock-granite".to_string());
+        let registry = Reg(codes);
+        let granite = registry.id("rock-granite").unwrap();
+        let generator = RockStrataGenerator::new(&file, 4242, 256, granite, &registry);
+        let provinces = Provinces::vanilla(256);
+        let strata = generator.generate_maps(3, 5);
+        let geo: Vec<i32> = (0..14 * 14).map(|i| (i * 7 % provinces.len()) as i32).collect();
+        let (chunk_x, chunk_z) = (3 * 16 + 5, 5 * 16 + 9);
+        let mut full = ChunkColumn::new(256);
+        for lz in 0..32 {
+            for lx in 0..32 {
+                let h = 90 + (lx * 3 + lz) % 40;
+                full.terrain_height[(lz * 32 + lx) as usize] = h as u16;
+                for y in 0..h {
+                    full.set_block(lx, y, lz, granite);
+                }
+            }
+        }
+        let mut single = full.clone();
+        generator.apply(
+            chunk_x,
+            chunk_z,
+            &provinces,
+            Map2D::new(&geo, 14, 3, 8),
+            &strata,
+            &mut full,
+            &registry,
+        );
+        for (lx, lz) in [(0, 0), (17, 4), (31, 31), (9, 26)] {
+            generator.apply_column(
+                chunk_x,
+                chunk_z,
+                &provinces,
+                Map2D::new(&geo, 14, 3, 8),
+                &strata,
+                &mut single,
+                lx,
+                lz,
+            );
+            let h = i32::from(full.terrain_height[(lz * 32 + lx) as usize]);
+            let a: Vec<i32> = (0..h).map(|y| full.get_block(lx, y, lz)).collect();
+            let b: Vec<i32> = (0..h).map(|y| single.get_block(lx, y, lz)).collect();
+            assert_eq!(a, b, "column {lx},{lz}");
+            assert!(a.iter().any(|id| *id != granite), "strata applied at {lx},{lz}");
+        }
+    }
+}

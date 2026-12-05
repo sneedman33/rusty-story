@@ -803,7 +803,14 @@ startup warning; the comment explains the missing subsystem.
   nothing, durability costs are 1/2 for density/node mode, and readings are
   sent as the `ores` worldmap layer and persisted in the native
   `oreMapMarkers-<uid>` StoreData key (ProtoBuf.NET `List<PropickReading>`,
-  byte-verified against the shipped assembly).
+  byte-verified against the shipped assembly). The density column is
+  `ProPickWorkSpace.GetRockColumn`: default rock up to the saved
+  `WorldGenTerrainHeightMap`, `GenRockStrataNew.genBlockColumn` with the
+  region's saved geologic-province and rock-strata maps, then
+  `GenDeposits.GeneratePartial(.., 0, 0)` for the own chunk only. The propick
+  generator's `chunkRand` is never position-seeded on this path, so its state
+  carries across readings exactly as in vanilla. Caves, soil and player edits
+  never appear in the reading.
 - **Health regeneration/fall/environmental damage** — regeneration follows
   `EntityBehaviorHealth.ApplyRegenAndHunger`: `0.000333333 * playerHealthRegenSpeed`
   per game-second, scaled by `saturation / (maxSaturation * 0.75)` and consuming
@@ -1194,12 +1201,6 @@ two below. `/land`, `/sleep`, `/group`, `/groupinvite`, `/macro`,
 - **Prospecting chat group** — `ChatLine.Groupid` is encoded as a uint32
   (5-byte varint for negative info/damage-log groups), matching Cito's
   `WriteUInt32`/`ReadUInt32` pair.
-- **Prospecting density readings** — the block column is read from the
-  saved/generated world (pristine blocks, ignoring player edits) and includes
-  caves and surface soil. Vanilla regenerates a synthetic rock-only column
-  without caves. The difference is small and the density categories are
-  coarse, but a reading near the surface can shift by one category in rare
-  cases. Node search and sample bookkeeping are exact.
 - **Heat sources** — `IHeatSource` is resolved like `Block.GetInterface`:
   the `HeatSource` behavior's `heatStrength` (fire 10, lava 12, ember 6,
   boiling water 3), delegating to the block entity when the block has one,

@@ -853,7 +853,7 @@ impl WorldGenHandle {
 // Generation state
 // ---------------------------------------------------------------------------
 
-struct GenWorker {
+pub(crate) struct GenWorker {
     config: GeneratorConfig,
     registry: &'static (dyn BlockRegistry + Sync),
     assets: Arc<vs_assets::AssetRegistry>,
@@ -1465,7 +1465,7 @@ impl GenWorker {
         replace(&mut maps.ocean, &saved.ocean);
     }
 
-    fn saved_strata_maps(saved: &crate::official::SavedRegionGeneration) -> Option<RockStrataMaps> {
+    pub(crate) fn saved_strata_maps(saved: &crate::official::SavedRegionGeneration) -> Option<RockStrataMaps> {
         let first = saved.rock_strata.first()?;
         let size = usize::try_from(first.size).ok()?;
         let pad = usize::try_from(first.top_left_padding).ok()?;
@@ -1486,7 +1486,7 @@ impl GenWorker {
         Some(RockStrataMaps { maps, size, pad })
     }
 
-    fn saved_ore_maps(
+    pub(crate) fn saved_ore_maps(
         saved: &crate::official::SavedRegionGeneration,
     ) -> (
         HashMap<String, Vec<i32>>,

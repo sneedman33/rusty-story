@@ -454,9 +454,43 @@ impl DepositGenerator {
         target_region: (i32, i32),
         rain_heights: &HashMap<(i32, i32), Vec<u16>>,
     ) {
-        let scale_adjust = self.world_height as f32 / 256.0;
         for dx in -DEPOSIT_CHUNK_RANGE..=DEPOSIT_CHUNK_RANGE {
             for dz in -DEPOSIT_CHUNK_RANGE..=DEPOSIT_CHUNK_RANGE {
+                let mut chunk_rand = LcgRandom::new(self.seed);
+                chunk_rand.init_position_seed(chunk_x + dx, chunk_z + dz);
+                self.generate_partial(
+                    chunk_x,
+                    chunk_z,
+                    dx,
+                    dz,
+                    column,
+                    registry,
+                    target_region,
+                    rain_heights,
+                    &mut chunk_rand,
+                );
+            }
+        }
+    }
+
+    /// `GenDeposits.GeneratePartial` for deposits seeded in chunk
+    /// `(chunk_x + dx, chunk_z + dz)`, with a caller-owned `chunkRand`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_partial(
+        &mut self,
+        chunk_x: i32,
+        chunk_z: i32,
+        dx: i32,
+        dz: i32,
+        column: &mut ChunkColumn,
+        registry: &dyn BlockRegistry,
+        target_region: (i32, i32),
+        rain_heights: &HashMap<(i32, i32), Vec<u16>>,
+        chunk_rand: &mut LcgRandom,
+    ) {
+        let scale_adjust = self.world_height as f32 / 256.0;
+        {
+            {
                 let from_chunk_x = chunk_x + dx;
                 let from_chunk_z = chunk_z + dz;
                 let from_base_x = from_chunk_x * 32;
@@ -464,8 +498,6 @@ impl DepositGenerator {
                 let source_rain = rain_heights
                     .get(&(from_chunk_x, from_chunk_z))
                     .map(Vec::as_slice);
-                let mut chunk_rand = LcgRandom::new(self.seed);
-                chunk_rand.init_position_seed(from_chunk_x, from_chunk_z);
                 let mut pending = Vec::new();
                 for index in 0..self.variants.len() {
                     // Snapshot the scalar fields needed for the quantity roll
