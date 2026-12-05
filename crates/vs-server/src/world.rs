@@ -6169,3 +6169,16 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+static WORLD_RAND: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0x2545_f491_4f6c_dd1d);
+
+/// Server-wide uniform `[0, 1)` roll standing in for vanilla `world.Rand`.
+pub fn world_random() -> f64 {
+    let mut value = WORLD_RAND.load(Ordering::Relaxed);
+    value ^= value << 13;
+    value ^= value >> 7;
+    value ^= value << 17;
+    WORLD_RAND.store(value, Ordering::Relaxed);
+    ((value >> 11) as f64) / ((1u64 << 53) as f64)
+}

@@ -5794,6 +5794,12 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                     pos.2,
                                     held.as_ref().and_then(|stack| stack_code(&state, stack))
                                 );
+                                    // ItemFirestarter.OnHeldInteractStop only
+                                    // tries to ignite when
+                                    // `world.Rand.NextDouble() <= 0.25`.
+                                    if firestarter && crate::world::world_random() > 0.25 {
+                                        continue;
+                                    }
                                     let can_ignite_held = firestarter
                                         || held.as_ref().is_some_and(|stack| {
                                             held_can_ignite_block(&state, stack)

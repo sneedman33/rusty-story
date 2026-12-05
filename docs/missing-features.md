@@ -690,7 +690,9 @@ startup warning; the comment explains the missing subsystem.
   Ignition switches the firepit block to the vanilla `lit`/`extinct`/`cold`
   variants, and an empty firepit at temperature uses the vanilla quarter fuel
   rate. Both the firestarter and held lit torches (`CanIgnite` block behavior)
-  ignite a fuelled firepit after the vanilla three-second held use.
+  ignite a fuelled firepit after the vanilla three-second held use; as in
+  `ItemFirestarter.OnHeldInteractStop`, a firestarter release only succeeds
+  on a 25% `world.Rand` roll (torches always succeed).
   Combustible `burnDuration`/`meltingDuration` values are decoded from the
   game's ×64 fixed-point wire values back to seconds, so food and metal
   smelting use the vanilla durations.
