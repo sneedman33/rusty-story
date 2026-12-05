@@ -1284,6 +1284,25 @@ pub fn player_death(client_id: i32, lives_left: i32) -> proto::Server {
     }
 }
 
+/// Channel index of `screenshake` in the vanilla 1.22.7 `NetworkChannels`
+/// packet (`ScreenshakeToClientModSystem`).
+pub const SCREENSHAKE_CHANNEL: i32 = 10;
+
+/// `ScreenshakePacket { [ProtoMember(1)] float Strength }`.
+pub fn screenshake(strength: f32) -> proto::Server {
+    let mut data = Vec::with_capacity(5);
+    data.push(0x0d);
+    data.extend_from_slice(&strength.to_le_bytes());
+    custom_packet(SCREENSHAKE_CHANNEL, 0, data)
+}
+
+/// `ScreenshakeToClientModSystem.ShakeScreen`: the strength a player at
+/// `dist` blocks receives, or `None` when it is at or below the 0.05 cut-off.
+pub fn screenshake_strength(dist: f32, strength: f32, range: f32) -> Option<f32> {
+    let str = ((range - dist) / dist).min(1.0) * strength;
+    (str > 0.05).then_some(str)
+}
+
 pub fn custom_packet(channel_id: i32, message_id: i32, data: Vec<u8>) -> proto::Server {
     proto::Server {
         id: Some(proto::server_id::CUSTOM_PACKET),
@@ -1788,6 +1807,22 @@ mod tests {
         let udp = server.udp_packet.unwrap();
         assert_eq!(udp.id, Some(5));
         assert_eq!(udp.entity_position.unwrap().entity_id, Some(11));
+    }
+
+    #[test]
+    fn screenshake_matches_vanilla_falloff_and_wire_format() {
+        // Within range/2 the factor saturates at 1.
+        assert_eq!(screenshake_strength(4.0, 1.0, 16.0), Some(1.0));
+        // (16 - 10) / 10 = 0.6.
+        assert!((screenshake_strength(10.0, 1.0, 16.0).unwrap() - 0.6).abs() < 1e-6);
+        // (16 - 15.5) / 15.5 ~ 0.032 is below the 0.05 cut-off.
+        assert_eq!(screenshake_strength(15.5, 1.0, 16.0), None);
+        let packet = screenshake(0.5).custom_packet.unwrap();
+        assert_eq!(packet.channel_id, Some(SCREENSHAKE_CHANNEL));
+        assert_eq!(packet.message_id, Some(0));
+        let mut expected = vec![0x0d];
+        expected.extend_from_slice(&0.5f32.to_le_bytes());
+        assert_eq!(packet.data, Some(expected));
     }
 
     #[test]

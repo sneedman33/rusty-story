@@ -172,6 +172,14 @@ impl EidolonSlam {
         for (dx, dz) in players {
             self.spawn_at(cx, Vec3d::new(dx, self.spawn_height as f64, dz));
         }
+        cx.w.emit(
+            me,
+            AiAction::ScreenShake {
+                pos,
+                strength: 1.0,
+                range: 16.0,
+            },
+        );
     }
 }
 

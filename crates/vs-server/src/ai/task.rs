@@ -260,6 +260,12 @@ pub enum AiAction {
     },
     /// Cube particles at an eating position (cosmetic).
     EatParticles { pos: Vec3d, item: i64 },
+    /// `ScreenshakeToClientModSystem.ShakeScreen(pos, strength, range)`.
+    ScreenShake {
+        pos: Vec3d,
+        strength: f32,
+        range: f32,
+    },
 }
 
 /// Food point of interest (`IAnimalFoodSource`).

@@ -2352,6 +2352,11 @@ impl MobManager {
                     });
                 }
                 AiAction::EatParticles { .. } => {}
+                AiAction::ScreenShake {
+                    pos,
+                    strength,
+                    range,
+                } => self.shake_screen(pos, strength, range),
                 AiAction::SpawnEntity { code, pos, yaw } => {
                     if let Some(def) = self.definition(&code) {
                         let behavior = self.initial_behavior(&def);

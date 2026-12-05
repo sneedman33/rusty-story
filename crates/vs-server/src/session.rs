@@ -30067,6 +30067,7 @@ async fn send_world_load(
             &packets::network_channels(proto::NetworkChannels {
                 channel_ids: vec![
                     1,
+                    packets::SCREENSHAKE_CHANNEL,
                     crate::auction::AUCTION_CHANNEL,
                     CHAR_SELECTION_CHANNEL,
                     19,
@@ -30077,6 +30078,7 @@ async fn send_world_load(
                 ],
                 channel_names: vec![
                     "EntityAnims".to_string(),
+                    "screenshake".to_string(),
                     "auctionHouse".to_string(),
                     "charselection".to_string(),
                     "rifts".to_string(),

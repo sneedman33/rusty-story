@@ -2887,6 +2887,26 @@ impl MobManager {
         );
     }
 
+    /// `ScreenshakeToClientModSystem.ShakeScreen`: every playing client gets
+    /// `min(1, (range - dist) / dist) * strength` when that exceeds 0.05.
+    fn shake_screen(&self, pos: crate::ai::geom::Vec3d, strength: f32, range: f32) {
+        for player in self.world.players() {
+            if !player.ready.load(Ordering::Acquire) {
+                continue;
+            }
+            let at = player.position();
+            let (dx, dy, dz) = (at.x - pos.x, at.y - pos.y, at.z - pos.z);
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt() as f32;
+            let Some(str) = packets::screenshake_strength(dist, strength, range) else {
+                continue;
+            };
+            let frame = packets::frame(&packets::screenshake(str), self.compress);
+            player
+                .outbound
+                .push(crate::outbound::Outbound::Frame(frame.into()));
+        }
+    }
+
     fn play_sound_path(&self, path: &str, position: Position, range: f32) {
         let path = if path.starts_with("sounds/") {
             path.to_string()

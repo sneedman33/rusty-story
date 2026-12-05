@@ -995,7 +995,8 @@ startup warning; the comment explains the missing subsystem.
   blocks and stops attacks beyond 600 blocks; the actual devastation tower
   marker is not available in this save format, so the erel's spawn point is
   used as the tower position. Dimension switching between present and past is
-  still missing. Screen shake from the slam has no packet in this port yet.
+  still missing. The eidolon slam sends the vanilla `screenshake` channel
+  packet (`ShakeScreen(pos, 1, 16)` falloff, 0.05 cut-off).
 - **Mob animation trees** — movement/attack animations come from the active
   AI task (Walk/Canter/Run/attack-withwindup), with metadata speed overrides,
   hurt blending, the death animation and join-time state. Hurt/death sounds
