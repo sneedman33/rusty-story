@@ -35,4 +35,7 @@ protoc-bin-vendored = "3"
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
+# codegen-units = 1 makes the final rustc link pass exceed the memory budget
+# on small hosts (OOM-killed at ~3 GiB resident); 16 units link cleanly with
+# thin LTO and only marginally affect runtime performance.
+codegen-units = 16
