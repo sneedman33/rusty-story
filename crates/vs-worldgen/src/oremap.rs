@@ -264,6 +264,42 @@ pub fn generate_ore_map(
     )
 }
 
+/// `GenMaps.GetOreMap(seed, new NoiseOre(seed), ...)` debug output: the
+/// `MapLayerOre` ("Ore 1 - Noise") and wobbled ("Ore 1 - Perlin Wobble")
+/// layers at `GenLayer(0, 0, 512, 512)`.
+pub fn debug_ore_layers(seed: i64, scale_mul: f32, contrast: f32, sub: f32) -> (Vec<i32>, Vec<i32>) {
+    let mut layer = MapLayerOre::new(NoiseOre::new(seed), scale_mul, contrast, sub);
+    let raw = layer.gen_layer(0, 0, 512, 512);
+    let mut wobble = PerlinWobble::new(
+        seed + 2,
+        layer,
+        5,
+        0.85,
+        ORE_MAP_WOBBLE_SCALE,
+        ORE_MAP_WOBBLE_SCALE * 0.15,
+    );
+    (raw, wobble.gen_layer(0, 0, 512, 512))
+}
+
+/// `MapLayerPerlin(seed + 1, 4, 0.8f, 25 * scale, 40, {0.1 x4}).GenLayer`, the
+/// layer `GenMaps.GetDepositVerticalDistort(seed)` builds.
+pub fn vertical_distort_layer(seed: i64, scale: i32, x: i32, z: i32, size_x: i32, size_z: i32) -> Vec<i32> {
+    let noise = NormalizedSimplexNoise::from_default_octaves(
+        4,
+        (1.0 / (25 * scale) as f32) as f64,
+        0.8f32 as f64,
+        seed + 1 + 12_321,
+    );
+    let mut out = vec![0i32; (size_x * size_z) as usize];
+    for zz in 0..size_z {
+        for xx in 0..size_x {
+            let value = noise.noise_thresholded((x + xx) as f64, (z + zz) as f64, &[0.1; 4]);
+            out[(zz * size_x + xx) as usize] = ((value * 40.0) as i32).clamp(0, 255);
+        }
+    }
+    out
+}
+
 /// `GenMaps.GetDepositVerticalDistort`.
 pub fn generate_vertical_distort(seed: i64, region_x: i32, region_z: i32) -> Vec<i32> {
     let noise_size = REGION_SIZE / DEPOSIT_VERTICAL_DISTORT_SCALE;

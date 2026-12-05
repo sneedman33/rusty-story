@@ -4439,7 +4439,7 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
     }
     let Some(sub) = args.first().map(|value| value.to_ascii_lowercase()) else {
         ctx.reply(
-            "Usage: /wgen <decopass|autogen|gt|pos|structures|testvillage|region|regions|stitchclimate|pregen|del|delr|delrange|regen|regenk|regenc|regenrange>",
+            "Usage: /wgen <decopass|autogen|gt|pos|structures|testvillage|region|regions|stitchclimate|genmap|testmap|pregen|del|delr|delrange|regen|regenk|regenc|regenrange>",
         );
         return;
     };
@@ -4482,6 +4482,8 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
         "structures" => wgen_structures(ctx, rest).await,
         "testvillage" => wgen_testvillage(ctx).await,
         "region" | "regions" | "stitchclimate" => wgen_debug_map(ctx, &sub, rest).await,
+        "genmap" => wgen_genmap(ctx, rest).await,
+        "testmap" => wgen_testmap(ctx, rest).await,
         "del" | "delr" | "delrange" | "regen" | "regenk" | "regenc" | "regenrange"
         | "pregen" => wgen_range_command(ctx, &sub, rest).await,
         other => ctx.error(format!("Unknown /wgen subcommand '{other}'.")),
@@ -4623,6 +4625,115 @@ async fn wgen_structures_spawn(ctx: &mut Ctx<'_>, args: &[String]) {
 /// random village types at the caller's chunk.
 /// Vanilla `WgenCommands.OnCmdRegion`, `OnCmdRegions*` and `OnCmdStitch`:
 /// draw region noise maps as `map-*.png` in the server's working directory.
+/// Parse an optional numeric command argument, replying vanilla's parser
+/// error when it is malformed.
+fn optional_arg<T: std::str::FromStr>(ctx: &mut Ctx<'_>, args: &[String], index: usize, what: &str) -> Result<Option<T>, ()> {
+    match args.get(index) {
+        None => Ok(None),
+        Some(value) => match value.parse::<T>() {
+            Ok(parsed) => Ok(Some(parsed)),
+            Err(_) => {
+                ctx.error(format!("'{value}' is not a valid {what}."));
+                Err(())
+            }
+        },
+    }
+}
+
+async fn send_debug_map(ctx: &mut Ctx<'_>, command: crate::worldgen::DebugMapCommand) {
+    match ctx.state.chunks.debug_map(command).await {
+        Ok(messages) => {
+            for message in messages {
+                ctx.reply(message);
+            }
+        }
+        Err(message) if message.starts_with("An Exception was thrown") => ctx.reply(message),
+        Err(message) => ctx.error(message),
+    }
+}
+
+/// Vanilla `/wgen genmap <climate|forest|upheavel|mushroom|ore|gprov|landform|ocean>`.
+async fn wgen_genmap(ctx: &mut Ctx<'_>, args: &[String]) {
+    const SUBS: [&str; 8] = ["climate", "forest", "upheavel", "mushroom", "ore", "gprov", "landform", "ocean"];
+    let Some(kind) = args
+        .first()
+        .map(|value| value.to_ascii_lowercase())
+        .filter(|kind| SUBS.contains(&kind.as_str()))
+    else {
+        ctx.error(format!("Usage: /wgen genmap <{}>", SUBS.join("|")));
+        return;
+    };
+    let Some(player) = ctx.current_player() else {
+        return;
+    };
+    let position = player.position();
+    let (block_x, block_z) = (position.x as i32, position.z as i32);
+    let Ok(fac) = (if kind == "climate" { optional_arg::<f32>(ctx, args, 1, "decimal number") } else { Ok(None) }) else {
+        return;
+    };
+    let Ok(size) = (if kind == "upheavel" { optional_arg::<i32>(ctx, args, 1, "integer") } else { Ok(None) }) else {
+        return;
+    };
+    send_debug_map(
+        ctx,
+        crate::worldgen::DebugMapCommand::Genmap {
+            region_x: block_x / 512,
+            region_z: block_z / 512,
+            kind,
+            fac,
+            size: size.unwrap_or(512),
+        },
+    )
+    .await;
+}
+
+/// Vanilla `/wgen testmap <...>`.
+async fn wgen_testmap(ctx: &mut Ctx<'_>, args: &[String]) {
+    const SUBS: [&str; 12] = [
+        "climate", "geoact", "climater", "forest", "upheavel", "ocean", "ore", "oretopdistort", "wind", "gprov",
+        "landform", "rockstrata",
+    ];
+    let Some(kind) = args
+        .first()
+        .map(|value| value.to_ascii_lowercase())
+        .filter(|kind| SUBS.contains(&kind.as_str()))
+    else {
+        ctx.error(format!("Usage: /wgen testmap <{}>", SUBS.join("|")));
+        return;
+    };
+    let mut size = 512;
+    let mut ore = (1.0f32, 1.0f32, 0.0f32);
+    match kind.as_str() {
+        "geoact" | "upheavel" | "ocean" => {
+            let Ok(value) = optional_arg::<i32>(ctx, args, 1, "integer") else {
+                return;
+            };
+            size = value.unwrap_or(512);
+        }
+        "ore" => {
+            let (Ok(scale), Ok(contrast), Ok(sub)) = (
+                optional_arg::<f32>(ctx, args, 1, "decimal number"),
+                optional_arg::<f32>(ctx, args, 2, "decimal number"),
+                optional_arg::<f32>(ctx, args, 3, "decimal number"),
+            ) else {
+                return;
+            };
+            ore = (scale.unwrap_or(1.0), contrast.unwrap_or(1.0), sub.unwrap_or(0.0));
+        }
+        _ => {}
+    }
+    let chunk = ctx
+        .handle
+        .as_ref()
+        .map(|player| player.position())
+        .map(|position| (position.x as i32 / 32, position.z as i32 / 32));
+    send_debug_map(
+        ctx,
+        crate::worldgen::DebugMapCommand::Testmap { kind, chunk, size, ore },
+    )
+    .await;
+}
+
 async fn wgen_debug_map(ctx: &mut Ctx<'_>, sub: &str, args: &[String]) {
     use crate::worldgen::DebugMapCommand;
     let Some(player) = ctx.current_player() else {

@@ -155,7 +155,7 @@ impl NoiseClimateRealistic {
 pub fn generate_climate_map(config: &ClimateConfig, region_x: i32, region_z: i32) -> Vec<i32> {
     let noise = NoiseClimateRealistic::new(config);
     let parent = ClimateLayer {
-        noise,
+        noise: ClimateNoise::Realistic(noise),
         map_seed: config.seed + 2,
     };
     let mut wobble = PerlinWobble::new(config.seed + 3, parent, 6, 0.7, 192.0, 192.0 * 0.15);
@@ -168,8 +168,149 @@ pub fn generate_climate_map(config: &ClimateConfig, region_x: i32, region_z: i32
     )
 }
 
+/// `NoiseClimatePatchy`: per-cell random climates, used by vanilla's
+/// "patchy" world climate and the `/wgen testmap` debug maps.
+#[derive(Debug, Clone)]
+pub struct NoiseClimatePatchy {
+    base: NoiseBase,
+    pub temp_mul: f32,
+    pub rain_mul: f32,
+}
+
+impl NoiseClimatePatchy {
+    pub fn new(seed: i64) -> Self {
+        Self {
+            base: NoiseBase::new(seed),
+            temp_mul: 1.0,
+            rain_mul: 1.0,
+        }
+    }
+
+    fn gauss_rnd3(&mut self, max: i32) -> i32 {
+        let a = self.base.next_int(max);
+        let b = self.base.next_int(max);
+        let c = self.base.next_int(max);
+        255.min((a + b + c) / 3)
+    }
+
+    fn gauss_rnd2(&mut self, max: i32) -> i32 {
+        let a = self.base.next_int(max);
+        let b = self.base.next_int(max);
+        255.min((a + b) / 2)
+    }
+
+    fn get_random_climate(&mut self) -> i32 {
+        let rnd = self.base.next_int_fast(127);
+        let geologic = 0.max(self.base.next_int(256) - 128) * 2;
+        let (temp_mul, rain_mul) = (self.temp_mul, self.rain_mul);
+        let scaled = |value: i32, mul: f32| 255.min((value as f32 * mul) as i32);
+        let (temperature, rain) = if rnd < 20 {
+            let t = scaled(self.gauss_rnd3(60), temp_mul);
+            (t, scaled(self.gauss_rnd3(130), rain_mul))
+        } else if rnd < 40 {
+            let t = scaled(220 + self.gauss_rnd3(75), temp_mul);
+            (t, scaled(self.gauss_rnd3(20), rain_mul))
+        } else if rnd < 50 {
+            let t = scaled(220 + self.gauss_rnd3(75), temp_mul);
+            (t, scaled(220 + self.base.next_int(35), rain_mul))
+        } else if rnd < 55 {
+            let t = scaled(120 + self.base.next_int(60), temp_mul);
+            (t, scaled(200 + self.base.next_int(50), rain_mul))
+        } else {
+            let t = scaled(100 + self.gauss_rnd2(165), temp_mul);
+            (t, scaled(self.gauss_rnd3(210 - (150 - t)), rain_mul))
+        };
+        (temperature << 16) + (rain << 8) + geologic
+    }
+}
+
+/// The `NoiseClimate` implementations a climate or landform layer reads.
+#[derive(Debug, Clone)]
+pub enum ClimateNoise {
+    Realistic(NoiseClimateRealistic),
+    Patchy(NoiseClimatePatchy),
+}
+
+impl ClimateNoise {
+    pub fn get_climate_at(&mut self, x: i32, z: i32) -> i32 {
+        match self {
+            Self::Realistic(noise) => noise.get_climate_at(x, z),
+            Self::Patchy(noise) => {
+                noise.base.init_position_seed(x, z);
+                noise.get_random_climate()
+            }
+        }
+    }
+
+    pub fn get_lerped_climate_at(&mut self, x: f64, z: f64) -> i32 {
+        match self {
+            Self::Realistic(noise) => noise.get_lerped_climate_at(x, z),
+            Self::Patchy(noise) => {
+                let xi = x as i32;
+                let zi = z as i32;
+                let mut at = |cx: i32, cz: i32| {
+                    noise.base.init_position_seed(cx, cz);
+                    noise.get_random_climate()
+                };
+                let left_top = at(xi, zi);
+                let right_top = at(xi + 1, zi);
+                let left_bottom = at(xi, zi + 1);
+                let right_bottom = at(xi + 1, zi + 1);
+                bi_serp_rgb_color(
+                    (x - xi as f64) as f32,
+                    (z - zi as f64) as f32,
+                    left_top,
+                    right_top,
+                    left_bottom,
+                    right_bottom,
+                )
+            }
+        }
+    }
+
+    pub fn get_lerped_climate_at_cached(&self, x: f64, z: f64, cache: &[i32], size_x: usize) -> i32 {
+        match self {
+            Self::Realistic(noise) => noise.get_lerped_climate_at_cached(x, z, cache, size_x),
+            // NoiseClimatePatchy's cached lerp is identical to the realistic one.
+            Self::Patchy(_) => {
+                let xi = x as i32;
+                let zi = z as i32;
+                let idx = |x: i32, z: i32| cache[z as usize * size_x + x as usize];
+                bi_serp_rgb_color(
+                    (x - xi as f64) as f32,
+                    (z - zi as f64) as f32,
+                    idx(xi, zi),
+                    idx(xi + 1, zi),
+                    idx(xi, zi + 1),
+                    idx(xi + 1, zi + 1),
+                )
+            }
+        }
+    }
+}
+
+/// `GenMaps.GetClimateMapGen(seed, noise)` debug output: the
+/// `MapLayerClimate` ("Climate 1 - Noise") and its perlin wobble ("Climate 2
+/// - Perlin Wobble") layers generated over the same area.
+pub fn debug_climate_layers(
+    noise: ClimateNoise,
+    seed: i64,
+    x: i32,
+    z: i32,
+    size_x: i32,
+    size_z: i32,
+) -> (Vec<i32>, Vec<i32>) {
+    let mut layer = ClimateLayer {
+        noise,
+        map_seed: seed + 1,
+    };
+    let raw = layer.gen_layer(x, z, size_x, size_z);
+    let mut wobble = PerlinWobble::new(seed + 2, layer, 6, 0.7, 192.0, 192.0 * 0.15);
+    (raw, wobble.gen_layer(x, z, size_x, size_z))
+}
+
 struct ClimateLayer {
-    noise: NoiseClimateRealistic,
+    noise: ClimateNoise,
     #[allow(dead_code)]
     map_seed: i64,
 }

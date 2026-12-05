@@ -11,6 +11,7 @@ pub mod caves;
 pub mod chunk_overlay;
 pub mod climate;
 pub mod data;
+pub mod debugmaps;
 pub mod deposits;
 pub mod distortion;
 pub mod distributions;

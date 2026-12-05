@@ -400,9 +400,13 @@ startup warning; the comment explains the missing subsystem.
   `/wgen regions` and `/wgen stitchclimate` write vanilla's `map-*.png` debug
   bitmaps (same pixels, stored-deflate PNG) into the working directory;
   landform colours are random per process as in vanilla, and `region animal`
-  draws nothing because no 1.22.7 creature has a spawn map. `genmap`,
-  `testmap`, `testnoise`, `treemap`, `tree`, `treelineup`, `resolve-meta`,
-  `delrock` and `delrockc` are still missing. `/wgen testvillage` runs vanilla's 50 random `GenVillage`
+  draws nothing because no 1.22.7 creature has a spawn map. `/wgen genmap`
+  and `/wgen testmap` draw the same layers, including `initWorldGen`'s
+  debug draws and the sticky `NoiseBase.Debug` flag that `testmap geoact` and
+  the throwing `genmap forest` leave set. `genmap climate <fac>` draws the
+  activity map without also changing the live climate generator's geologic
+  activity as vanilla does. `testnoise`, `treemap`, `tree`, `treelineup`,
+  `resolve-meta`, `delrock` and `delrockc` are still missing. `/wgen testvillage` runs vanilla's 50 random `GenVillage`
   attempts at the caller's chunk against live-world copies of the surrounding
   columns and applies the changed blocks, decors and block entities; vanilla
   reads the height map and climate of whichever chunk was generated last,

@@ -2,7 +2,9 @@
 
 use serde::Deserialize;
 
-use crate::climate::{get_scaled_adjusted_temperature, ClimateConfig, NoiseClimateRealistic};
+use crate::climate::{
+    get_scaled_adjusted_temperature, ClimateConfig, ClimateNoise, NoiseClimateRealistic,
+};
 use crate::noise::{NoiseBase, NormalizedSimplexNoise};
 
 const LAND_FORM_MAP_SCALE: i32 = 16;
@@ -319,7 +321,7 @@ impl NoiseLandforms {
 
 pub struct LandformMapGenerator {
     noise_landforms: NoiseLandforms,
-    climate: NoiseClimateRealistic,
+    climate: ClimateNoise,
     noise_x: NormalizedSimplexNoise,
     noise_y: NormalizedSimplexNoise,
     wobble_intensity: f32,
@@ -332,13 +334,26 @@ impl LandformMapGenerator {
         landform_scale: f32,
         climate_config: &ClimateConfig,
     ) -> Self {
+        // GenMaps passes seed+4 to GetLandformMapGen, which adds another 12.
+        Self::with_climate(
+            seed + 16,
+            map_size_y,
+            landform_scale,
+            ClimateNoise::Realistic(NoiseClimateRealistic::new(climate_config)),
+        )
+    }
+
+    /// `new MapLayerLandforms(layerSeed, climateNoise, api, landformScale)`.
+    pub fn with_climate(
+        layer_seed: i64,
+        map_size_y: i32,
+        landform_scale: f32,
+        climate: ClimateNoise,
+    ) -> Self {
         let scale =
             LAND_FORM_MAP_SCALE as f32 * landform_scale * (1.0f32).max(map_size_y as f32 / 256.0);
-        // GenMaps passes seed+4 to GetLandformMapGen, which adds another 12.
-        let layer_seed = seed + 16;
         let noise_landforms =
             NoiseLandforms::new(layer_seed, Landforms::vanilla(map_size_y), scale);
-        let climate = NoiseClimateRealistic::new(climate_config);
         let wobble_scale = 2.0 * LAND_FORM_MAP_SCALE as f32;
         let noise_x = NormalizedSimplexNoise::from_default_octaves(
             2,

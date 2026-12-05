@@ -460,6 +460,21 @@ impl<'a> ColumnGenerator<'a> {
             .clone()
     }
 
+    /// `strataNoises[i].GenLayer(x, z, size, size)` for every rock stratum.
+    pub fn debug_strata_layers(&self, x: i32, z: i32, size: i32) -> Vec<Vec<i32>> {
+        self.rock_strata
+            .variants
+            .iter()
+            .map(|variant| {
+                variant
+                    .generator
+                    .as_ref()
+                    .map(|generator| generator.gen_layer(x, z, size, size))
+                    .unwrap_or_else(|| vec![0; (size * size) as usize])
+            })
+            .collect()
+    }
+
     /// See [`DepositGenerator::debug_ore_map`].
     pub fn debug_ore_map(&mut self, code: &str, region: (i32, i32)) -> Option<Vec<i32>> {
         self.deposits.debug_ore_map(code, region)

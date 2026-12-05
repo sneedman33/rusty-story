@@ -1008,6 +1008,9 @@ pub(crate) struct GenWorker {
     reported_claims: HashSet<(i32, i32, i32, i32, i32, i32)>,
     reported_unknown_blocks: HashSet<i32>,
     reported_meta_blocks: HashSet<String>,
+    /// Vanilla's static `NoiseBase.Debug`. `/wgen testmap geoact` never
+    /// clears it, so a later `testmap forest` also draws its climate layers.
+    noise_debug: bool,
 }
 
 impl GenWorker {
@@ -1403,6 +1406,7 @@ impl GenWorker {
             reported_claims: HashSet::new(),
             reported_unknown_blocks: HashSet::new(),
             reported_meta_blocks: HashSet::new(),
+            noise_debug: false,
         })
     }
 
@@ -3065,6 +3069,19 @@ impl GenWorker {
                 debugmap::draw(DrawMode::Rgb, &out, len, len, &name).map_err(io)?;
                 Ok(vec![message])
             }
+            DebugMapCommand::Genmap {
+                region_x,
+                region_z,
+                kind,
+                fac,
+                size,
+            } => self.genmap(region_x, region_z, &kind, fac, size),
+            DebugMapCommand::Testmap {
+                kind,
+                chunk,
+                size,
+                ore,
+            } => self.testmap(&kind, chunk, size, ore),
             DebugMapCommand::Stitch { region_x, region_z } => {
                 let size = 16usize;
                 let pad = 2usize;
@@ -3091,6 +3108,331 @@ impl GenWorker {
                 Ok(Vec::new())
             }
         }
+    }
+
+    /// The debug draws `GenMaps.initWorldGen` makes while `NoiseBase.Debug` is
+    /// set: every `/wgen genmap` except `ore` re-runs it.
+    fn init_world_gen_draws(&self) -> Result<(), String> {
+        use crate::debugmap::{draw, DrawMode};
+        use vs_worldgen::climate::{debug_climate_layers, ClimateNoise, NoiseClimateRealistic};
+        let io = |error: std::io::Error| format!("Could not write map: {error}");
+        let config = &self.config;
+        let (raw, wobbled) = debug_climate_layers(
+            ClimateNoise::Realistic(NoiseClimateRealistic::new(&config.climate)),
+            config.seed + 1,
+            0,
+            0,
+            512,
+            512,
+        );
+        draw(DrawMode::Rgb, &raw, 512, 512, "Climate 1 - Noise").map_err(io)?;
+        draw(DrawMode::Rgb, &wobbled, 512, 512, "Climate 2 - Perlin Wobble").map_err(io)?;
+        let provinces = vs_worldgen::geology::GeoProvinceMapGenerator::new(config.seed).gen_layer(0, 0, 512, 512);
+        draw(DrawMode::ProvinceRgb, &provinces, 512, 512, "Geologic Province 1 - WobbleProvinces").map_err(io)?;
+        let landforms = vs_worldgen::landforms::LandformMapGenerator::new(
+            config.seed,
+            config.map_size_y,
+            config.landform_scale,
+            &config.climate,
+        )
+        .gen_layer(0, 0, 512, 512);
+        draw(DrawMode::LandformRgb, &landforms, 512, 512, "Landforms 1 - Wobble Landforms").map_err(io)?;
+        Ok(())
+    }
+
+    /// Vanilla `WgenCommands.OnCmdGenmap*`: draw a 512x512 layer centred
+    /// on the caller's region.
+    fn genmap(
+        &mut self,
+        region_x: i32,
+        region_z: i32,
+        kind: &str,
+        fac: Option<f32>,
+        size: i32,
+    ) -> Result<Vec<String>, String> {
+        use crate::debugmap::{draw, DrawMode};
+        use vs_worldgen::climate::{debug_climate_layers, ClimateNoise, NoiseClimateRealistic};
+        let io = |error: std::io::Error| format!("Could not write map: {error}");
+        if kind == "ore" {
+            // `OnCmdGenmapOre` only toggles `NoiseBase.Debug`.
+            self.noise_debug = false;
+            return Ok(Vec::new());
+        }
+        self.init_world_gen_draws()?;
+        let config = self.config.clone();
+        let start = |noise_size: i32| (region_x * noise_size - 256, region_z * noise_size - 256);
+        let message = match kind {
+            "climate" => {
+                let (x, z) = start(512 / 32);
+                let mut climate = config.climate.clone();
+                if let Some(fac) = fac {
+                    climate.geologic_activity = fac;
+                }
+                let (_, map) = debug_climate_layers(
+                    ClimateNoise::Realistic(NoiseClimateRealistic::new(&climate)),
+                    config.seed + 1,
+                    x,
+                    z,
+                    512,
+                    512,
+                );
+                match fac {
+                    Some(fac) => {
+                        draw(DrawMode::FirstByteGrayscale, &map, 512, 512, &format!("climatemap-{fac}"))
+                            .map_err(io)?;
+                        "Geo activity map generated"
+                    }
+                    None => {
+                        draw(DrawMode::Rgb, &map, 512, 512, "climatemap").map_err(io)?;
+                        "Climate map generated"
+                    }
+                }
+            }
+            // The freshly built `MapLayerWobbledForest` has no input map, so
+            // vanilla's `GenLayer` throws a NullReferenceException here.
+            "forest" => {
+                // The throw skips `NoiseBase.Debug = false`.
+                self.noise_debug = true;
+                return Err(command_exception(
+                    "Object reference not set to an instance of an object.",
+                ))
+            }
+            "upheavel" => {
+                let (x, z) = start(512 / 64);
+                let map = vs_worldgen::upheaval::UpheavalMapGenerator::new(
+                    config.seed,
+                    config.upheavel_commonness,
+                    64,
+                )
+                .gen_layer(x, z, size, size);
+                draw(DrawMode::FirstByteGrayscale, &map, size as usize, size as usize, "upheavelmap")
+                    .map_err(io)?;
+                "Upheavel map generated"
+            }
+            "mushroom" => {
+                let (x, z) = start(512 / 32);
+                let map = vs_worldgen::patches::MapLayerWobbled::new(config.seed + 112_897, 2, 0.9, 32.0, 4000.0, -3000)
+                    .gen_layer(x, z, 512, 512);
+                draw(DrawMode::FirstByteGrayscale, &map, 512, 512, "mushroom").map_err(io)?;
+                "Mushroom maps generated"
+            }
+            "gprov" => {
+                let (x, z) = start(512 / 64);
+                let map = vs_worldgen::geology::GeoProvinceMapGenerator::new(config.seed).gen_layer(x, z, 512, 512);
+                draw(DrawMode::ProvinceRgb, &map, 512, 512, "gprovmap").map_err(io)?;
+                "Province map generated"
+            }
+            "landform" => {
+                let (x, z) = start(512 / 16);
+                let map = vs_worldgen::landforms::LandformMapGenerator::new(
+                    config.seed,
+                    config.map_size_y,
+                    config.landform_scale,
+                    &config.climate,
+                )
+                .gen_layer(x, z, 512, 512);
+                draw(DrawMode::LandformRgb, &map, 512, 512, "landformmap").map_err(io)?;
+                "Landforms map generated"
+            }
+            "ocean" => {
+                let (x, z) = start(512 / 32);
+                let map = vs_worldgen::ocean::OceanMapGenerator::new(
+                    config.seed,
+                    config.map_size_x,
+                    config.map_size_z,
+                    config.landcover,
+                    config.oceanscale,
+                )
+                .gen_layer(x, z, 512, 512);
+                draw(DrawMode::FirstByteGrayscale, &map, 512, 512, "oceanmap").map_err(io)?;
+                "Ocean map generated"
+            }
+            other => return Err(format!("Unknown genmap '{other}'.")),
+        };
+        self.noise_debug = false;
+        Ok(vec![message.to_string()])
+    }
+
+    /// Vanilla `WgenCommands.OnCmdClimate` .. `OnCmdRockstrata`: debug maps
+    /// at the origin from the fixed `_seed`.
+    fn testmap(
+        &mut self,
+        kind: &str,
+        chunk: Option<(i32, i32)>,
+        size: i32,
+        ore: (f32, f32, f32),
+    ) -> Result<Vec<String>, String> {
+        use crate::debugmap::{draw, DrawMode};
+        use vs_worldgen::climate::{
+            debug_climate_layers, ClimateConfig, ClimateNoise, NoiseClimatePatchy, NoiseClimateRealistic,
+        };
+        let io = |error: std::io::Error| format!("Could not write map: {error}");
+        let seed = TESTMAP_SEED;
+        let config = self.config.clone();
+        let draw_climate = |raw: &[i32], wobbled: &[i32]| -> Result<(), String> {
+            draw(DrawMode::Rgb, raw, 512, 512, "Climate 1 - Noise").map_err(io)?;
+            draw(DrawMode::Rgb, wobbled, 512, 512, "Climate 2 - Perlin Wobble").map_err(io)?;
+            Ok(())
+        };
+        // `new NoiseClimateRealistic(_seed, ..., 6, 14)`: default multipliers
+        // and `geologicActivityInv = 10`.
+        let realistic = || {
+            ClimateNoise::Realistic(NoiseClimateRealistic::new(&ClimateConfig {
+                seed,
+                map_size_z: config.map_size_z,
+                polar_equator_distance: config.climate.polar_equator_distance,
+                starting_min_temp: 6,
+                starting_max_temp: 14,
+                global_temperature: 1.0,
+                global_precipitation: 1.0,
+                geologic_activity: 0.1,
+            }))
+        };
+        let message = match kind {
+            "climate" => {
+                let (raw, wobbled) = debug_climate_layers(
+                    ClimateNoise::Patchy(NoiseClimatePatchy::new(seed)),
+                    seed,
+                    0,
+                    0,
+                    512,
+                    512,
+                );
+                draw_climate(&raw, &wobbled)?;
+                self.noise_debug = false;
+                "Patchy climate map generated"
+            }
+            "geoact" | "climater" => {
+                let (raw, wobbled) = debug_climate_layers(realistic(), seed, 0, 0, 512, 512);
+                draw_climate(&raw, &wobbled)?;
+                let (_, map) = debug_climate_layers(realistic(), seed, 0, 0, 128, 2048);
+                if kind == "geoact" {
+                    // `OnCmdGeoact` leaves `NoiseBase.Debug` set.
+                    self.noise_debug = true;
+                    if !(1..=2048).contains(&size) {
+                        return Err(command_exception(if size > 2048 {
+                            "Index was outside the bounds of the array."
+                        } else {
+                            "Value does not fall within the expected range."
+                        }));
+                    }
+                    draw(DrawMode::FirstByteGrayscale, &map, 128, size as usize, "geoactivity").map_err(io)?;
+                    "Geologic activity map generated"
+                } else {
+                    draw(DrawMode::Rgb, &map, 128, 2048, "realisticlimate").map_err(io)?;
+                    self.noise_debug = false;
+                    "Realistic climate map generated"
+                }
+            }
+            "forest" => {
+                let (raw, climate) = debug_climate_layers(
+                    ClimateNoise::Patchy(NoiseClimatePatchy::new(seed)),
+                    seed,
+                    0,
+                    0,
+                    512,
+                    512,
+                );
+                if self.noise_debug {
+                    draw_climate(&raw, &climate)?;
+                }
+                // GetForestMapGen(_seed + 1) adds one more.
+                let map = vs_worldgen::forest::ForestMapGenerator::new(seed + 2, 32)
+                    .gen_layer(0, 0, 512, 512, &climate, 512, 0, 512, 512);
+                draw(DrawMode::FirstByteGrayscale, &map, 512, 512, "Forest 1 - Forest").map_err(io)?;
+                self.noise_debug = false;
+                "Forest map generated"
+            }
+            "upheavel" => {
+                let map = vs_worldgen::upheaval::UpheavalMapGenerator::new(seed, config.upheavel_commonness, 64)
+                    .gen_layer(0, 0, size, size);
+                draw(DrawMode::FirstByteGrayscale, &map, size as usize, size as usize, "Geoupheavel 1")
+                    .map_err(io)?;
+                self.noise_debug = false;
+                "Geo upheavel map generated"
+            }
+            "ocean" => {
+                let (x, z) = chunk.unwrap_or((0, 0));
+                let map = vs_worldgen::ocean::OceanMapGenerator::new(
+                    seed,
+                    config.map_size_x,
+                    config.map_size_z,
+                    config.landcover,
+                    config.oceanscale,
+                )
+                .gen_layer(x, z, size, size);
+                draw(
+                    DrawMode::FirstByteGrayscale,
+                    &map,
+                    size as usize,
+                    size as usize,
+                    &format!("Ocean 1-{x}-{z}"),
+                )
+                .map_err(io)?;
+                self.noise_debug = false;
+                "Ocean map generated"
+            }
+            "ore" => {
+                let (raw, wobbled) = vs_worldgen::oremap::debug_ore_layers(seed, ore.0, ore.1, ore.2);
+                draw(DrawMode::Rgb, &raw, 512, 512, "Ore 1 - Noise").map_err(io)?;
+                draw(DrawMode::Rgb, &wobbled, 512, 512, "Ore 1 - Perlin Wobble").map_err(io)?;
+                self.noise_debug = false;
+                "ore map generated"
+            }
+            "oretopdistort" => {
+                // `GenDeposits.OnMapRegionGen` has already lowered
+                // `depositVerticalDistortScale` to 2 on a running server.
+                let map = vs_worldgen::oremap::vertical_distort_layer(seed, 2, 0, 0, 512, 512);
+                draw(DrawMode::Rgb, &map, 512, 512, "Vertical Distort").map_err(io)?;
+                self.noise_debug = false;
+                "Ore top distort map generated"
+            }
+            "wind" => {
+                let map = vs_worldgen::debugmaps::debug_wind_layer(seed + 1, 0, 0, 512, 512);
+                draw(DrawMode::Rgb, &map, 512, 512, "Wind 1 - Wind").map_err(io)?;
+                self.noise_debug = false;
+                "Wind map generated"
+            }
+            "gprov" => {
+                // `GeoProvinceMapGenerator::new` adds the 3 GenMaps passes.
+                let map = vs_worldgen::geology::GeoProvinceMapGenerator::new(seed - 3).gen_layer(0, 0, 512, 512);
+                draw(DrawMode::ProvinceRgb, &map, 512, 512, "Geologic Province 1 - WobbleProvinces")
+                    .map_err(io)?;
+                self.noise_debug = false;
+                "Province map generated"
+            }
+            "landform" => {
+                // GetLandformMapGen(_seed + 1) adds 12.
+                let map = vs_worldgen::landforms::LandformMapGenerator::with_climate(
+                    seed + 13,
+                    config.map_size_y,
+                    config.landform_scale,
+                    ClimateNoise::Patchy(NoiseClimatePatchy::new(seed)),
+                )
+                .gen_layer(0, 0, 512, 512);
+                draw(DrawMode::LandformRgb, &map, 512, 512, "Landforms 1 - Wobble Landforms").map_err(io)?;
+                self.noise_debug = false;
+                "Landforms map generated"
+            }
+            "rockstrata" => {
+                let layers = self.generator.debug_strata_layers(0, 0, 512);
+                let strata = vs_worldgen::data::rock_strata();
+                for (layer, variant) in layers.iter().zip(&strata.variants) {
+                    draw(
+                        DrawMode::FirstByteGrayscale,
+                        layer,
+                        512,
+                        512,
+                        &format!("Rockstrata-{}", short_code(&variant.blockcode)),
+                    )
+                    .map_err(io)?;
+                }
+                self.noise_debug = false;
+                "Rockstrata maps generated"
+            }
+            other => return Err(format!("Unknown testmap '{other}'.")),
+        };
+        Ok(vec![message.to_string()])
     }
 
     /// Vanilla `WgenCommands.OnCmdTestVillage`: pick a random village type up
@@ -4517,6 +4859,36 @@ pub enum DebugMapCommand {
     },
     /// `/wgen stitchclimate`.
     Stitch { region_x: i32, region_z: i32 },
+    /// `/wgen genmap <kind> [arg]`; `fac` is the climate geologic activity
+    /// override, `size` the upheavel size.
+    Genmap {
+        region_x: i32,
+        region_z: i32,
+        kind: String,
+        fac: Option<f32>,
+        size: i32,
+    },
+    /// `/wgen testmap <kind> [args]`.
+    Testmap {
+        kind: String,
+        /// The caller's chunk (`ocean` only), `None` from the console.
+        chunk: Option<(i32, i32)>,
+        size: i32,
+        ore: (f32, f32, f32),
+    },
+}
+
+/// `WgenCommands._seed`: vanilla's testmaps use this constant, not the world seed.
+const TESTMAP_SEED: i64 = 1_239_123_912;
+
+/// The message vanilla's command dispatcher sends when a handler throws.
+fn command_exception(message: &str) -> String {
+    format!("An Exception was thrown while executing Command: {message}. Check error log for more detail.")
+}
+
+/// `BlockCode.ToShortString()` with `:` replaced by `-`.
+fn short_code(code: &str) -> String {
+    code.strip_prefix("game:").unwrap_or(code).replace(':', "-")
 }
 
 /// A `ChunkColumn` copy of a live-world column (blocks, fluids, height
@@ -4851,6 +5223,119 @@ mod tests {
             assert!((pos.0 - 512_000).abs() < 64 && (pos.2 - 512_000).abs() < 64);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wgen_genmap_and_testmap_write_pngs() {
+        let Ok(assets) =
+            vs_assets::AssetRegistry::load(std::path::Path::new("../../data/serverassets.frame"))
+        else {
+            return;
+        };
+        let mut config = <Config as clap::Parser>::parse_from(["vs-server"]);
+        config.worldgen_assets =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/assets");
+        if !config.worldgen_assets.is_dir() {
+            return;
+        }
+        let assets = Arc::new(assets);
+        let registry: &'static (dyn BlockRegistry + Sync) =
+            Box::leak(Box::new(ServerBlockRegistry::new(Arc::clone(&assets))));
+        let dir = std::env::temp_dir().join(format!("vs-wgen-genmap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let world = Arc::new(World::load(&dir, false));
+        let mut worker = GenWorker::new(
+            config,
+            registry,
+            assets,
+            None,
+            None,
+            world,
+            Arc::new(GenerationFlags::default()),
+        )
+        .expect("worker");
+        let check = |name: &str, width: u32, height: u32| {
+            let path = std::path::PathBuf::from(format!("map-{name}.png"));
+            let bytes = std::fs::read(&path).unwrap_or_else(|_| panic!("{name} written"));
+            std::fs::remove_file(&path).ok();
+            assert_eq!(&bytes[16..20], &width.to_be_bytes(), "{name} width");
+            assert_eq!(&bytes[20..24], &height.to_be_bytes(), "{name} height");
+        };
+        let genmap = |kind: &str, fac: Option<f32>, size: i32| DebugMapCommand::Genmap {
+            region_x: 0,
+            region_z: 0,
+            kind: kind.to_string(),
+            fac,
+            size,
+        };
+        let testmap = |kind: &str, size: i32| DebugMapCommand::Testmap {
+            kind: kind.to_string(),
+            chunk: None,
+            size,
+            ore: (1.0, 1.0, 0.0),
+        };
+        assert_eq!(worker.debug_map(genmap("ore", None, 512)).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            worker.debug_map(genmap("climate", None, 512)).unwrap(),
+            vec!["Climate map generated".to_string()]
+        );
+        check("climatemap", 512, 512);
+        check("Geologic Province 1 - WobbleProvinces", 512, 512);
+        check("Landforms 1 - Wobble Landforms", 512, 512);
+        assert_eq!(
+            worker.debug_map(genmap("upheavel", None, 64)).unwrap(),
+            vec!["Upheavel map generated".to_string()]
+        );
+        check("upheavelmap", 64, 64);
+        assert!(worker
+            .debug_map(genmap("forest", None, 512))
+            .unwrap_err()
+            .starts_with("An Exception was thrown while executing Command: Object reference"));
+        // The thrown forest genmap left `NoiseBase.Debug` set.
+        assert!(worker.noise_debug);
+        assert_eq!(
+            worker.debug_map(testmap("forest", 512)).unwrap(),
+            vec!["Forest map generated".to_string()]
+        );
+        check("Forest 1 - Forest", 512, 512);
+        check("Climate 1 - Noise", 512, 512);
+        check("Climate 2 - Perlin Wobble", 512, 512);
+        assert!(!worker.noise_debug);
+        assert_eq!(
+            worker.debug_map(testmap("geoact", 300)).unwrap(),
+            vec!["Geologic activity map generated".to_string()]
+        );
+        check("geoactivity", 128, 300);
+        assert!(worker.noise_debug);
+        worker.debug_map(testmap("wind", 512)).unwrap();
+        check("Wind 1 - Wind", 512, 512);
+        worker.debug_map(testmap("ore", 512)).unwrap();
+        check("Ore 1 - Noise", 512, 512);
+        check("Ore 1 - Perlin Wobble", 512, 512);
+        worker.debug_map(testmap("landform", 512)).unwrap();
+        check("Landforms 1 - Wobble Landforms", 512, 512);
+        assert_eq!(
+            worker.debug_map(testmap("rockstrata", 512)).unwrap(),
+            vec!["Rockstrata maps generated".to_string()]
+        );
+        // Strata sharing a rock overwrite each other's map, as in vanilla.
+        let codes: std::collections::BTreeSet<String> = vs_worldgen::data::rock_strata()
+            .variants
+            .iter()
+            .map(|variant| short_code(&variant.blockcode))
+            .collect();
+        for code in codes {
+            check(&format!("Rockstrata-{code}"), 512, 512);
+        }
+        for name in [
+            "Climate 1 - Noise",
+            "Climate 2 - Perlin Wobble",
+            "Geologic Province 1 - WobbleProvinces",
+            "Landforms 1 - Wobble Landforms",
+        ] {
+            std::fs::remove_file(format!("map-{name}.png")).ok();
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
