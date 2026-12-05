@@ -184,6 +184,12 @@ pub struct SavedMobBehavior {
     /// `Entity.Attributes.lastActivity`: code of the last finished activity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity: Option<String>,
+    /// `WatchedAttributes.variables` (`VariablesModSystem` entity scope).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub variables: std::collections::BTreeMap<String, String>,
+    /// `MountBlockAction`: the block position the entity is lying/sitting on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mounted_block: Option<(i32, i32, i32)>,
     /// `deathReason` (`EnumDamageSource`) recorded on death.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub death_reason: Option<i32>,
@@ -1062,6 +1068,34 @@ pub(crate) fn saved_behavior_from_official(entity: &ImportedEntity) -> SavedMobB
             && string_array_path(&tree, "outfitslots").is_some(),
         // Vanilla removes `tradingPlayerUID` in `OnEntityLoaded`.
         trading_player_uid: None,
+        variables: match tree.iter().find(|(key, _)| key == "variables").map(|(_, v)| v) {
+            Some(treeattr::Attr::Tree(vars)) => vars
+                .iter()
+                .filter_map(|(name, value)| match value {
+                    treeattr::Attr::Str(value) => Some((name.clone(), value.clone())),
+                    _ => None,
+                })
+                .collect(),
+            _ => Default::default(),
+        },
+        mounted_block: match tree.iter().find(|(key, _)| key == "mountedOn").map(|(_, v)| v) {
+            Some(treeattr::Attr::Tree(mount)) => {
+                let int = |name: &str| {
+                    mount.iter().find(|(key, _)| key == name).and_then(|(_, value)| match value {
+                        treeattr::Attr::Int(value) => Some(*value),
+                        _ => None,
+                    })
+                };
+                let class = mount.iter().find(|(key, _)| key == "className");
+                match class {
+                    Some((_, treeattr::Attr::Str(class))) if class == "bed" => {
+                        int("posx").zip(int("posy")).zip(int("posz")).map(|((x, y), z)| (x, y, z))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
         ..SavedMobBehavior::default()
     }
 }

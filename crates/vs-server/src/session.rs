@@ -2922,6 +2922,8 @@ pub struct ServerState {
     pub weather: Arc<crate::weather::WeatherSystem>,
     /// Vanilla temporal storm schedule and glitch strength.
     pub storms: Arc<crate::storms::StormSystem>,
+    /// Vanilla `VariablesModSystem` (`dialogueData`).
+    pub variables: Arc<crate::variables::VariablesSystem>,
     /// Vanilla temporal rift activity, rifts and client packets.
     pub rifts: Arc<crate::rifts::RiftSystem>,
     /// Vanilla auction house listings, debt and per-player staging slots.
@@ -3087,6 +3089,13 @@ impl ServerState {
                 .and_then(|official| official.mod_data("temporalStormData")),
             i64::from(config.seed),
         ));
+        let variables = Arc::new(crate::variables::VariablesSystem::new(
+            world
+                .official()
+                .as_deref()
+                .and_then(|official| official.mod_data("dialogueData")),
+        ));
+        mobs.set_variables(Arc::clone(&variables));
         let groups = Arc::new(crate::groups::GroupManager::new_with(
             config.group_chat_history_size,
             config.max_owned_group_channels,
@@ -3187,6 +3196,7 @@ impl ServerState {
             mechanical,
             weather,
             storms,
+            variables,
             rifts,
             auctions,
             upnp,
@@ -7022,6 +7032,9 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 // available.
                 state.storms.send_to(&state, &handle);
                 state.rifts.send_join_packets(&state, &handle);
+                state
+                    .variables
+                    .send_join_packet(state.config.compress_packets(), &handle);
                 crate::groups::send_groups(&state, &handle);
                 crate::waypoints::send_to_player(&state, &handle);
                 state.prospecting.send_metadata(&state, &handle);
@@ -30120,6 +30133,7 @@ async fn send_world_load(
                     packets::SCREENSHAKE_CHANNEL,
                     crate::auction::AUCTION_CHANNEL,
                     CHAR_SELECTION_CHANNEL,
+                    crate::variables::VARIABLE_CHANNEL,
                     19,
                     20,
                     23,
@@ -30131,6 +30145,7 @@ async fn send_world_load(
                     "screenshake".to_string(),
                     "auctionHouse".to_string(),
                     "charselection".to_string(),
+                    "variable".to_string(),
                     "rifts".to_string(),
                     "riftWeather".to_string(),
                     "vsmechnetwork".to_string(),

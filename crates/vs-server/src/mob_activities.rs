@@ -92,6 +92,19 @@ pub enum Condition {
         invert: bool,
     },
     Mounted {
+        code: String,
+        invert: bool,
+    },
+    /// `TemporalStormCondition`: storm strength above zero.
+    TemporalStorm {
+        invert: bool,
+    },
+    /// `VariableCondition` (`VariablesModSystem`).
+    Variable {
+        scope: i32,
+        name: String,
+        comparison: String,
+        value: String,
         invert: bool,
     },
     Dressed {
@@ -142,6 +155,30 @@ pub enum Action {
         codes: Vec<String>,
         slot: Option<i32>,
         priority: Option<f64>,
+    },
+    /// `ActivateBlockAction`: exact target (plus activity offset) when
+    /// non-zero, otherwise the nearest `code` match within `range`.
+    ActivateBlock {
+        code: Option<String>,
+        range: f64,
+        exact: (f64, f64, f64),
+        opened: Option<bool>,
+        close_ms: Option<i64>,
+    },
+    /// `MountBlockAction` (beds): finishes once mounted.
+    MountBlock {
+        code: Option<String>,
+        range: f64,
+        exact: Option<(i32, i32, i32)>,
+    },
+    /// `UnmountAction`.
+    Unmount,
+    /// `SetVarAction`: `op` is `set`, `incrementby` or `decrementby`.
+    SetVar {
+        scope: i32,
+        op: String,
+        name: String,
+        value: String,
     },
     /// An action with no server-side consequence (sounds, block activation,
     /// animations, variables, ...). It completes immediately.
@@ -288,7 +325,18 @@ fn parse_condition(value: &Value) -> Condition {
             range: number_field(value, &["range"]).unwrap_or(0.0),
             invert,
         },
-        "MountedCondition" => Condition::Mounted { invert },
+        "MountedCondition" => Condition::Mounted {
+            code: string_field(value, &["mountCode"]).unwrap_or_else(|| "*".to_string()),
+            invert,
+        },
+        "TemporalStormCondition" => Condition::TemporalStorm { invert },
+        "VariableCondition" => Condition::Variable {
+            scope: number_field(value, &["scope"]).unwrap_or(0.0) as i32,
+            name: string_field(value, &["Name"]).unwrap_or_default(),
+            comparison: string_field(value, &["Comparison"]).unwrap_or_default(),
+            value: string_field(value, &["Value"]).unwrap_or_default(),
+            invert,
+        },
         "DressedCondition" => Condition::Dressed {
             code: string_field(value, &["Code"]).unwrap_or_default(),
             invert,
@@ -358,6 +406,39 @@ fn parse_action(value: &Value) -> Option<Action> {
                 .filter(|slot| *slot >= 0),
             priority: number_field(value, &["priority"]).filter(|priority| *priority >= 0.0),
         },
+        "ActivateBlockAction" => {
+            let args = string_field(value, &["activateArgs"])
+                .and_then(|text| json5::from_str::<Value>(&text).ok());
+            Action::ActivateBlock {
+                code: string_field(value, &["targetBlockCode"]).map(|code| strip_game_domain(&code)),
+                range: number_field(value, &["searchRange"]).unwrap_or(0.0),
+                exact: (
+                    number_field(value, &["targetX"]).unwrap_or(0.0),
+                    number_field(value, &["targetY"]).unwrap_or(0.0),
+                    number_field(value, &["targetZ"]).unwrap_or(0.0),
+                ),
+                opened: args.as_ref().and_then(|args| args.get("opened")).and_then(Value::as_bool),
+                close_ms: args.as_ref().and_then(|args| args.get("close")).and_then(Value::as_f64).map(|v| v as i64),
+            }
+        }
+        "MountBlockAction" => Action::MountBlock {
+            code: string_field(value, &["targetBlockCode"]).map(|code| strip_game_domain(&code)),
+            range: number_field(value, &["searchRange"]).unwrap_or(0.0),
+            exact: field(value, &["targetPosition"]).and_then(|pos| {
+                Some((
+                    number_field(pos, &["X", "x"])? as i32,
+                    number_field(pos, &["Y", "y"])? as i32,
+                    number_field(pos, &["Z", "z"])? as i32,
+                ))
+            }),
+        },
+        "UnmountAction" => Action::Unmount,
+        "SetVarAction" => Action::SetVar {
+            scope: number_field(value, &["scope"]).unwrap_or(0.0) as i32,
+            op: string_field(value, &["op"]).unwrap_or_default(),
+            name: string_field(value, &["name"]).unwrap_or_default(),
+            value: string_field(value, &["value"]).unwrap_or_default(),
+        },
         _ => Action::Instant,
     };
     Some(action)
@@ -400,6 +481,11 @@ fn action_type_code(class: &str) -> &'static str {
         "UnequipAction" => "unequip",
         _ => "",
     }
+}
+
+/// `AssetLocation` paths default to the `game` domain.
+fn strip_game_domain(code: &str) -> String {
+    code.strip_prefix("game:").unwrap_or(code).to_string()
 }
 
 fn type_name(value: &Value) -> String {

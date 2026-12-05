@@ -924,8 +924,16 @@ startup warning; the comment explains the missing subsystem.
   generated them and appended to that region's saved row as each tile is
   generated.
 - **NPC activities/dialogue** — villager/trader activity schedules, dialogue
-  triggers and the trade/auction UI are implemented; uncommon activity actions such as
-  block activation, mount blocks and variable scopes remain simplified.
+  triggers and the trade/auction UI are implemented. `ActivateBlockAction`
+  (center-order search, door/trapdoor `opened` args, container lid open/close),
+  `MountBlockAction`/`UnmountAction` on beds (seat position, `mountedOn`
+  watched tree, `sleep` animation, vanilla unmount placement, unmount on
+  cancel), `SetVarAction` and the `Variable`, `Mounted` and `TemporalStorm`
+  conditions are ported. `VariablesModSystem` global/group/player variables
+  are saved as `dialogueData` and sent on the `variable` channel on join;
+  `/debug clearvariables` clears them. Vanilla assets only use entity scope;
+  group scope needs a `groupCode` watched attribute that no vanilla entity
+  sets (vanilla throws there), so here it reads as unset and writes nothing.
 - **Live auth-server validation** — the code path exists but has not been
   validated with a real account.
 - **Class change policy** — implemented from `CharacterSystem`: a player who
@@ -1052,8 +1060,7 @@ startup warning; the comment explains the missing subsystem.
   herd alarm, guard/jealous target selection, line-of-sight checks,
   `useinventory`, `mouthinventory`/`collectitems` pickup and villager/trader
   activity schedules and dialogue triggers are implemented. Some
-  boss-specific scripted task phases and uncommon activity actions (block
-  activation, mount blocks, variable scopes) are simplified.
+  boss-specific scripted task phases are simplified.
 - **Line of sight/entity repulsion** — `hasDirectContact` performs the
   vanilla three-height ray test (against collision boxes), and
   `EntityBehaviorRepulseAgents` is ported (touch distances, size ratio,

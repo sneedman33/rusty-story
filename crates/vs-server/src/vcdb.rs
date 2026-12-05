@@ -1851,6 +1851,7 @@ fn patch_gamedata(data: &[u8], state: &ServerState, official: &OfficialWorld) ->
         fields.push(field_bytes(27, &claim_bytes(&claim)));
     }
     replace_mod_data(&mut fields, "temporalStormData", &state.storms.encode());
+    replace_mod_data(&mut fields, "dialogueData", &state.variables.encode());
     replace_mod_data(
         &mut fields,
         "rifts",

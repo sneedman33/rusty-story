@@ -870,6 +870,130 @@ pub fn toggle_block(state: &ServerState, pos: (i32, i32, i32)) -> Option<Vec<Blo
     Some(changes)
 }
 
+/// `Block.Activate` from an entity (`ActivateBlockAction`): doors,
+/// trapdoors, fence gates and `ExchangeOnInteract` blocks open or close to
+/// match `opened` (toggle when `None`); `Container` blocks broadcast the lid
+/// open packet and close it again after `close_ms` (default 2000 ms).
+pub fn activate_block(
+    state: &std::sync::Arc<ServerState>,
+    pos: (i32, i32, i32),
+    opened: Option<bool>,
+    close_ms: Option<i64>,
+    entity_id: i64,
+) {
+    let Some(assets) = state.assets.as_deref() else {
+        return;
+    };
+    let id = effective_block_id(state, pos);
+    let Some(block) = assets.block(id) else {
+        return;
+    };
+    let is_container = block
+        .behaviors
+        .iter()
+        .any(|behavior| behavior.code.as_deref() == Some("Container"));
+    if is_container {
+        container_lid(state, pos, entity_id, true);
+        let state = std::sync::Arc::clone(state);
+        let delay = close_ms.unwrap_or(2000).max(0) as u64;
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            container_lid(&state, pos, entity_id, false);
+        });
+        return;
+    }
+    let door_base = door_base(state, pos).map(|(base, _)| base);
+    let current = if let Some(base) = door_base {
+        state.world.door_state(base).map(|door| door.opened).unwrap_or(false)
+    } else if let Some(trapdoor) = state.world.trapdoor_state(pos) {
+        trapdoor.opened
+    } else {
+        block
+            .code
+            .as_deref()
+            .unwrap_or("")
+            .split('-')
+            .any(|part| part == "opened")
+    };
+    if opened.is_some_and(|wanted| wanted == current) {
+        return;
+    }
+    let Some(changes) = toggle_block(state, pos) else {
+        return;
+    };
+    for change in changes {
+        state.world.set_block(change.pos, change.id);
+        state.world.broadcast_block_edit(change.pos, change.id, None);
+    }
+    if let Some(base) = door_base {
+        if let Some(door) = state.world.door_state(base) {
+            if let Some(entity) = door_block_entity(state, door) {
+                state
+                    .world
+                    .broadcast(&crate::packets::block_entities(vec![entity]), None);
+            }
+        }
+    }
+    if let Some(trapdoor) = state.world.trapdoor_state(pos) {
+        if let Some(entity) = trapdoor_block_entity(state, trapdoor) {
+            state
+                .world
+                .broadcast(&crate::packets::block_entities(vec![entity]), None);
+        }
+    }
+}
+
+/// `BlockBehaviorContainer.Activate`: `OpenContainerLidPacket` (block entity
+/// packet 5001) plus the container's open/close sound.
+fn container_lid(state: &ServerState, pos: (i32, i32, i32), entity_id: i64, opened: bool) {
+    // protobuf-net: EntityId (field 1, varint), Opened (field 2, varint).
+    let mut data = Vec::with_capacity(12);
+    data.push(0x08);
+    let mut value = entity_id as u64;
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            data.push(byte);
+            break;
+        }
+        data.push(byte | 0x80);
+    }
+    if opened {
+        data.extend_from_slice(&[0x10, 0x01]);
+    }
+    state.world.broadcast(
+        &crate::packets::block_entity_message(pos.0, pos.1, pos.2, 5001, data),
+        None,
+    );
+    let sound_key = if opened { "openSound" } else { "closeSound" };
+    let sound = state
+        .assets
+        .as_deref()
+        .and_then(|assets| assets.block(effective_block_id(state, pos)))
+        .and_then(|block| block.attributes.as_deref())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|value| value.get(sound_key).and_then(|v| v.as_str()).map(str::to_string))
+        .unwrap_or_else(|| {
+            if opened {
+                "sounds/block/chestopen".to_string()
+            } else {
+                "sounds/block/chestclose".to_string()
+            }
+        });
+    let packet = crate::packets::sound(
+        &sound,
+        pos.0 as f64 + 0.5,
+        pos.1 as f64 + 0.5,
+        pos.2 as f64 + 0.5,
+        1.0,
+        32.0,
+        1.0,
+        0,
+    );
+    state.world.broadcast(&packet, None);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

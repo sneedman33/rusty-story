@@ -61,6 +61,7 @@ mod treeattr {
     pub use vs_treeattr::*;
 }
 mod udp;
+mod variables;
 mod upnp;
 mod vcdb;
 mod visibility;
@@ -1689,6 +1690,10 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
             }
             let ticks_to_do = (physics_accum * 30.0 + 1e-6).floor() as u32;
             physics_accum = (physics_accum - f64::from(ticks_to_do) / 30.0).max(0.0);
+            mob_state.mobs.set_storm_strength(mob_state.storms.strength());
+            for (pos, opened, close_ms, entity_id) in mob_state.mobs.take_block_activations() {
+                crate::blocks::activate_block(&mob_state, pos, opened, close_ms, entity_id);
+            }
             if mob_state.mobs.entity_debug_mode() {
                 for (entity_id, data) in mob_state.mobs.debug_attribute_trees() {
                     mob_state.position_queue.push_debug_attributes(entity_id, data);

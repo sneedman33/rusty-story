@@ -679,6 +679,8 @@ struct ActiveActivity {
     index: usize,
     action: usize,
     action_started: Instant,
+    /// The current action's `Start` already ran.
+    started: bool,
 }
 
 struct ActivityState {
@@ -993,6 +995,9 @@ impl PartialOrd for OpenNode {
     }
 }
 
+/// `(pos, opened, closeAfterMs, entityId)` queued by `ActivateBlockAction`.
+pub type BlockActivation = ((i32, i32, i32), Option<bool>, Option<i64>, i64);
+
 pub struct MobManager {
     world: Arc<World>,
     assets: Option<Arc<AssetRegistry>>,
@@ -1038,6 +1043,13 @@ pub struct MobManager {
     pub(crate) vanilla: vanilla::VanillaShared,
     /// `ServerConfig.EntityDebugMode`, toggled by `/entity debug`.
     entity_debug_mode: std::sync::atomic::AtomicBool,
+    /// `SystemTemporalStability.StormStrength` (f32 bits).
+    storm_strength: std::sync::atomic::AtomicU32,
+    /// Vanilla `VariablesModSystem`.
+    variables: OnceLock<Arc<crate::variables::VariablesSystem>>,
+    block_activations: Mutex<Vec<BlockActivation>>,
+    /// `BlockEntityBed.MountedBy`, keyed by bed head position.
+    bed_mounts: Mutex<HashMap<(i32, i32, i32), i64>>,
 }
 
 mod vanilla;
@@ -1121,6 +1133,10 @@ impl MobManager {
                 config.spawn_cap_player_scaling,
             ),
             entity_debug_mode: std::sync::atomic::AtomicBool::new(config.entity_debug_mode),
+            storm_strength: std::sync::atomic::AtomicU32::new(0),
+            variables: OnceLock::new(),
+            block_activations: Mutex::new(Vec::new()),
+            bed_mounts: Mutex::new(HashMap::new()),
         }
     }
 
@@ -3716,6 +3732,36 @@ impl MobManager {
                     .moved
                     .push((mob.entity_id, old, next, (0.0, 0.0, 0.0)));
             }
+            if let Some(pos) = runtime.behavior.mounted_block {
+                // Mounted entities sit on the seat and do not move on their own.
+                if let Some(seat) = self.bed_seat_at(pos, &collision) {
+                    self.bed_mounts
+                        .lock()
+                        .expect("bed mounts lock")
+                        .entry(pos)
+                        .or_insert(mob.entity_id);
+                    runtime.intent = Intent::Idle;
+                    runtime.path = None;
+                    let old = mob.position();
+                    if (old.x - seat.x).abs() > 1e-6
+                        || (old.y - seat.y).abs() > 1e-6
+                        || (old.z - seat.z).abs() > 1e-6
+                    {
+                        mob.set_position(seat);
+                        result
+                            .moved
+                            .push((mob.entity_id, old, seat, (0.0, 0.0, 0.0)));
+                    }
+                } else {
+                    // The bed was broken: unmount without teleporting.
+                    runtime.behavior.mounted_block = None;
+                    runtime.behavior_dirty = true;
+                    let mut mounts = self.bed_mounts.lock().expect("bed mounts lock");
+                    if mounts.get(&pos) == Some(&mob.entity_id) {
+                        mounts.remove(&pos);
+                    }
+                }
+            }
 
             let previous = mob.position();
             let intent = runtime.intent.clone();
@@ -4295,6 +4341,10 @@ impl MobManager {
                     desired.push(entry);
                 }
             };
+            if runtime.behavior.mounted_block.is_some() {
+                // `BlockEntityBed.SuggestedAnimation` (code "sleep").
+                push_entry(&mut desired_animation, animation_entry(&mob.def, "sleep"));
+            }
             if moving {
                 let task = runtime
                     .active_task
@@ -7300,6 +7350,7 @@ impl MobManager {
             return Vec::new();
         };
         let position = mob.position();
+        let mut cancel_moves: Vec<(Position, Position)> = Vec::new();
         if now >= runtime.activities.next_select {
             runtime.activities.next_select = now + Duration::from_millis(250);
             let mut best: HashMap<i32, (usize, f64)> = HashMap::new();
@@ -7325,29 +7376,49 @@ impl MobManager {
                     .map(|activity| activity.priority)
                     .unwrap_or(f64::NEG_INFINITY);
                 if priority > current {
+                    if let Some(moved) =
+                        self.cancel_activity_slot(mob, runtime, &collection, slot, collision)
+                    {
+                        cancel_moves.push(moved);
+                    }
                     runtime.activities.active.insert(
                         slot,
                         ActiveActivity {
                             index,
                             action: 0,
                             action_started: now,
+                            started: false,
                         },
                     );
                 }
             }
         }
 
-        let mut teleports = Vec::new();
-        let entries: Vec<(i32, usize, usize, Instant)> = runtime
+        let mut teleports = cancel_moves;
+        let entries: Vec<(i32, usize, usize, Instant, bool)> = runtime
             .activities
             .active
             .iter()
-            .map(|(slot, active)| (*slot, active.index, active.action, active.action_started))
+            .map(|(slot, active)| {
+                (
+                    *slot,
+                    active.index,
+                    active.action,
+                    active.action_started,
+                    active.started,
+                )
+            })
             .collect();
+        let mut starts: Vec<i32> = Vec::new();
+        let offset = (
+            f64::from(runtime.behavior.import_offset_x),
+            f64::from(runtime.behavior.import_offset_y),
+            f64::from(runtime.behavior.import_offset_z),
+        );
         let mut advances: Vec<(i32, usize, usize)> = Vec::new();
         let mut replaces: Vec<(i32, usize, f64)> = Vec::new();
         let mut movement: Option<(i32, Intent, Instant)> = None;
-        for (slot, index, action_index, action_started) in entries {
+        for (slot, index, action_index, action_started, started) in entries {
             let Some(activity) = collection.activities.get(index) else {
                 advances.push((slot, index, action_index));
                 continue;
@@ -7465,7 +7536,93 @@ impl MobManager {
                     }
                     advances.push((slot, index, action_index));
                 }
+                ActivityAction::ActivateBlock {
+                    code,
+                    range,
+                    exact,
+                    opened,
+                    close_ms,
+                } => {
+                    if let Some(target) =
+                        self.activate_block_target(position, code.as_deref(), range, exact, offset)
+                    {
+                        let old = mob.position();
+                        let dx = f64::from(target.0) + 0.5 - old.x;
+                        let dz = f64::from(target.2) + 0.5 - old.z;
+                        let next = Position {
+                            yaw: (dx as f32).atan2(dz as f32),
+                            ..old
+                        };
+                        mob.set_position(next);
+                        teleports.push((old, next));
+                        self.block_activations
+                            .lock()
+                            .expect("block activations lock")
+                            .push((target, opened, close_ms, mob.entity_id));
+                    }
+                    advances.push((slot, index, action_index));
+                }
+                ActivityAction::MountBlock { code, range, exact } => {
+                    if !started {
+                        starts.push(slot);
+                        if runtime.behavior.mounted_block.is_none() {
+                            let seat = match exact {
+                                Some((x, y, z)) => {
+                                    let pos = (
+                                        x + runtime.behavior.import_offset_x,
+                                        y + runtime.behavior.import_offset_y,
+                                        z + runtime.behavior.import_offset_z,
+                                    );
+                                    self.bed_seat_at(pos, collision).map(|_| pos).into_iter().collect()
+                                }
+                                None => {
+                                    self.mountable_beds(position, code.as_deref(), range, collision)
+                                }
+                            };
+                            for pos in seat {
+                                if let Some(moved) = self.mount_bed(mob, runtime, pos, collision) {
+                                    teleports.push(moved);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if runtime.behavior.mounted_block.is_some() {
+                        advances.push((slot, index, action_index));
+                    }
+                }
+                ActivityAction::Unmount => {
+                    if let Some(moved) = self.unmount_bed(mob, runtime, collision) {
+                        teleports.push(moved);
+                    }
+                    advances.push((slot, index, action_index));
+                }
+                ActivityAction::SetVar {
+                    scope,
+                    op,
+                    name,
+                    value,
+                } => {
+                    match op.as_str() {
+                        "set" => self.set_activity_variable(runtime, scope, &name, value),
+                        "incrementby" | "decrementby" => {
+                            let current = self
+                                .activity_variable(runtime, scope, &name)
+                                .unwrap_or_default();
+                            let sign = if op == "decrementby" { -1.0 } else { 1.0 };
+                            let next = cs_to_double(&current) + sign * cs_to_double(&value);
+                            self.set_activity_variable(runtime, scope, &name, cs_double_string(next));
+                        }
+                        _ => {}
+                    }
+                    advances.push((slot, index, action_index));
+                }
                 ActivityAction::Instant => advances.push((slot, index, action_index)),
+            }
+        }
+        for slot in starts {
+            if let Some(active) = runtime.activities.active.get_mut(&slot) {
+                active.started = true;
             }
         }
         for (slot, index, action_index) in advances {
@@ -7489,6 +7646,7 @@ impl MobManager {
             } else if let Some(active) = runtime.activities.active.get_mut(&slot) {
                 active.action += 1;
                 active.action_started = now;
+                active.started = false;
             }
         }
         for (slot, index, priority) in replaces {
@@ -7501,12 +7659,18 @@ impl MobManager {
                     .map(|activity| activity.priority)
                     .unwrap_or(f64::NEG_INFINITY);
                 if priority > current || priority < 0.0 {
+                    if let Some(moved) =
+                        self.cancel_activity_slot(mob, runtime, &collection, slot, collision)
+                    {
+                        teleports.push(moved);
+                    }
                     runtime.activities.active.insert(
                         slot,
                         ActiveActivity {
                             index,
                             action: 0,
                             action_started: now,
+                            started: false,
                         },
                     );
                 }
@@ -7517,6 +7681,286 @@ impl MobManager {
             runtime.intent_until = until;
         }
         teleports
+    }
+
+    fn activity_block_code(&self, pos: (i32, i32, i32)) -> Option<(i32, String)> {
+        let id = crate::blocks::effective_block_for(
+            &self.world,
+            self.assets.as_deref(),
+            self.flat,
+            self.ground_y,
+            pos,
+        );
+        let code = self.assets.as_deref()?.block(id)?.code.clone()?;
+        Some((id, code))
+    }
+
+    /// `ActivateBlockAction.getTarget`.
+    fn activate_block_target(
+        &self,
+        from: Position,
+        code: Option<&str>,
+        range: f64,
+        exact: (f64, f64, f64),
+        offset: (f64, f64, f64),
+    ) -> Option<(i32, i32, i32)> {
+        if (exact.0 * exact.0 + exact.1 * exact.1 + exact.2 * exact.2).sqrt() > 0.0 {
+            let target = (exact.0 + offset.0, exact.1 + offset.1, exact.2 + offset.2);
+            let dx = target.0 - from.x;
+            let dy = target.1 - from.y;
+            let dz = target.2 - from.z;
+            return ((dx * dx + dy * dy + dz * dz).sqrt() < range).then(|| {
+                (
+                    target.0.floor() as i32,
+                    target.1.floor() as i32,
+                    target.2.floor() as i32,
+                )
+            });
+        }
+        let code = code?;
+        let range = (range as f32).clamp(-10.0, 10.0) as f64;
+        let a = (
+            (from.x - range).floor() as i32,
+            (from.y - 1.0).floor() as i32,
+            (from.z - range).floor() as i32,
+        );
+        let b = (
+            (from.x + range).floor() as i32,
+            (from.y + 1.0).floor() as i32,
+            (from.z + range).floor() as i32,
+        );
+        let bounds = |a: i32, b: i32| (a.min(b).max(0), a.max(b).max(0));
+        let (min_x, max_x) = bounds(a.0, b.0);
+        let (min_y, max_y) = bounds(a.1, b.1);
+        let (min_z, max_z) = bounds(a.2, b.2);
+        // `WalkBlocks(centerOrder: true)` keeps overwriting the result, so
+        // the last match in center order wins.
+        let mut target = None;
+        for x in center_order(min_x, max_x) {
+            for y in center_order(min_y, max_y) {
+                for z in center_order(min_z, max_z) {
+                    if self
+                        .activity_block_code((x, y, z))
+                        .is_some_and(|(_, block)| wildcard_match(code, &block))
+                    {
+                        target = Some((x, y, z));
+                    }
+                }
+            }
+        }
+        target
+    }
+
+    /// `BlockEntityBed.Position` for the bed head at `pos` (only head blocks
+    /// carry the bed entity that is the `IMountableSeat`).
+    fn bed_seat_at(&self, pos: (i32, i32, i32), collision: &Collision<'_>) -> Option<Position> {
+        let (id, code) = self.activity_block_code(pos)?;
+        let parts: Vec<&str> = code.split('-').collect();
+        if parts.first() != Some(&"bed") || parts.len() < 3 || parts[parts.len() - 2] != "head" {
+            return None;
+        }
+        let facing = parts[parts.len() - 1];
+        let y2 = collision
+            .block_boxes(pos.0, pos.1, pos.2, id)
+            .first()
+            .map(|cube| cube.y2)
+            .unwrap_or(0.5);
+        let (angle_index, dx, dz) = match facing {
+            "north" => (1.0, 0.5, 0.0),
+            "east" => (0.0, 1.0, 0.5),
+            "south" => (3.0, 0.5, 1.0),
+            "west" => (2.0, 0.0, 0.5),
+            _ => return None,
+        };
+        Some(Position {
+            x: f64::from(pos.0) + dx,
+            y: f64::from(pos.1) + y2,
+            z: f64::from(pos.2) + dz,
+            yaw: (angle_index * std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_2) as f32,
+            pitch: 0.0,
+        })
+    }
+
+    /// `MountBlockAction.searchMountable` (`SearchBlocks`, ascending x/y/z).
+    fn mountable_beds(
+        &self,
+        from: Position,
+        code: Option<&str>,
+        range: f64,
+        collision: &Collision<'_>,
+    ) -> Vec<(i32, i32, i32)> {
+        let Some(code) = code else {
+            return Vec::new();
+        };
+        let range = range.clamp(-64.0, 64.0);
+        let a = (
+            (from.x - range).floor() as i32,
+            (from.y - 1.0).floor() as i32,
+            (from.z - range).floor() as i32,
+        );
+        let b = (
+            (from.x + range).floor() as i32,
+            (from.y + 1.0).floor() as i32,
+            (from.z + range).floor() as i32,
+        );
+        let mut found = Vec::new();
+        for x in a.0.min(b.0).max(0)..=a.0.max(b.0).max(0) {
+            for y in a.1.min(b.1).max(0)..=a.1.max(b.1).max(0) {
+                for z in a.2.min(b.2).max(0)..=a.2.max(b.2).max(0) {
+                    let pos = (x, y, z);
+                    if self
+                        .activity_block_code(pos)
+                        .is_some_and(|(_, block)| wildcard_match(code, &block))
+                        && self.bed_seat_at(pos, collision).is_some()
+                    {
+                        found.push(pos);
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// `EntityAgent.TryMount` on a bed (`BlockEntityBed.CanMount`/`DidMount`),
+    /// then `TaskManager.StopTasks` and `StopAllMovement`.
+    fn mount_bed(
+        &self,
+        mob: &Arc<Mob>,
+        runtime: &mut MobRuntime,
+        pos: (i32, i32, i32),
+        collision: &Collision<'_>,
+    ) -> Option<(Position, Position)> {
+        let seat = self.bed_seat_at(pos, collision)?;
+        {
+            let mut mounts = self.bed_mounts.lock().expect("bed mounts lock");
+            if mounts.get(&pos).is_some_and(|id| *id != mob.entity_id) {
+                return None;
+            }
+            mounts.insert(pos, mob.entity_id);
+        }
+        runtime.behavior.mounted_block = Some(pos);
+        runtime.behavior_dirty = true;
+        runtime.active_task = None;
+        runtime.path = None;
+        runtime.intent = Intent::Idle;
+        let old = mob.position();
+        mob.set_position(seat);
+        Some((old, seat))
+    }
+
+    /// `EntityAgent.TryUnmount` from a bed (`BlockEntityBed.DidUnmount`).
+    fn unmount_bed(
+        &self,
+        mob: &Arc<Mob>,
+        runtime: &mut MobRuntime,
+        collision: &Collision<'_>,
+    ) -> Option<(Position, Position)> {
+        let pos = runtime.behavior.mounted_block.take()?;
+        runtime.behavior_dirty = true;
+        {
+            let mut mounts = self.bed_mounts.lock().expect("bed mounts lock");
+            if mounts.get(&pos) == Some(&mob.entity_id) {
+                mounts.remove(&pos);
+            }
+        }
+        let (_, code) = self.activity_block_code(pos)?;
+        if self.bed_seat_at(pos, collision).is_none() {
+            // `blockBroken`: no teleport.
+            return None;
+        }
+        let facing = code.rsplit('-').next().unwrap_or("");
+        let (fx, fz) = horizontal_facing_vector(facing)?;
+        let feet = (pos.0 + fx, pos.1, pos.2 + fz);
+        let half_width = mob.def.hitbox_x / 2.0;
+        let height = mob.def.hitbox_y;
+        let old = mob.position();
+        for (dx, dz) in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
+            for base in [pos, feet] {
+                let x = f64::from(base.0 + dx) + 0.5;
+                let y = f64::from(base.1) + 0.001;
+                let z = f64::from(base.2 + dz) + 0.5;
+                if !collision.collides_box(x, y, z, half_width, 0.0, height) {
+                    let next = Position {
+                        x,
+                        y: y % 32768.0,
+                        z,
+                        ..old
+                    };
+                    mob.set_position(next);
+                    return Some((old, next));
+                }
+            }
+        }
+        None
+    }
+
+    /// `EntityActivity.Cancel`: the current action's `Cancel`
+    /// (`MountBlockAction.Cancel` unmounts).
+    fn cancel_activity_slot(
+        &self,
+        mob: &Arc<Mob>,
+        runtime: &mut MobRuntime,
+        collection: &ActivityCollection,
+        slot: i32,
+        collision: &Collision<'_>,
+    ) -> Option<(Position, Position)> {
+        let active = runtime.activities.active.get(&slot)?;
+        let action = collection
+            .activities
+            .get(active.index)?
+            .actions
+            .get(active.action)?;
+        if matches!(action, ActivityAction::MountBlock { .. }) {
+            return self.unmount_bed(mob, runtime, collision);
+        }
+        None
+    }
+
+    /// `VariablesModSystem.GetVariable` for a non-player entity.
+    fn activity_variable(&self, runtime: &MobRuntime, scope: i32, name: &str) -> Option<String> {
+        match scope {
+            crate::variables::SCOPE_ENTITY => runtime.behavior.variables.get(name).cloned(),
+            crate::variables::SCOPE_GLOBAL => self.variables.get()?.global(name),
+            // Group scope reads the entity's `groupCode` watched attribute,
+            // which no vanilla entity sets; player scopes need a player.
+            _ => None,
+        }
+    }
+
+    /// `VariablesModSystem.SetVariable` for a non-player entity.
+    fn set_activity_variable(&self, runtime: &mut MobRuntime, scope: i32, name: &str, value: String) {
+        match scope {
+            crate::variables::SCOPE_ENTITY => {
+                runtime.behavior.variables.insert(name.to_string(), value);
+                runtime.behavior_dirty = true;
+            }
+            crate::variables::SCOPE_GLOBAL => {
+                if let Some(variables) = self.variables.get() {
+                    variables.set_global(name, value);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn set_variables(&self, variables: Arc<crate::variables::VariablesSystem>) {
+        let _ = self.variables.set(variables);
+    }
+
+    /// Current temporal storm strength (`SystemTemporalStability.StormStrength`).
+    pub fn set_storm_strength(&self, strength: f32) {
+        self.storm_strength
+            .store(strength.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn storm_strength(&self) -> f32 {
+        f32::from_bits(self.storm_strength.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Block activations queued by `ActivateBlockAction`, applied by the
+    /// server loop: `(pos, opened, closeAfterMs, entityId)`.
+    pub fn take_block_activations(&self) -> Vec<BlockActivation> {
+        std::mem::take(&mut *self.block_activations.lock().expect("block activations lock"))
     }
 
     fn activity_matches(
@@ -7571,7 +8015,9 @@ impl MobManager {
             | ActivityCondition::Random { invert, .. }
             | ActivityCondition::BlockVicinity { invert, .. }
             | ActivityCondition::EntityVicinity { invert, .. }
-            | ActivityCondition::Mounted { invert }
+            | ActivityCondition::Mounted { invert, .. }
+            | ActivityCondition::TemporalStorm { invert }
+            | ActivityCondition::Variable { invert, .. }
             | ActivityCondition::Dressed { invert, .. }
             | ActivityCondition::Animation { invert, .. }
             | ActivityCondition::Unknown { invert } => *invert,
@@ -7676,7 +8122,35 @@ impl MobManager {
                         && wildcard_match(&strip_game_prefix(code), &other.def.code)
                 })
             }
-            ActivityCondition::Mounted { .. } => false,
+            ActivityCondition::Mounted { code, .. } => {
+                let code = strip_game_prefix(code);
+                runtime
+                    .behavior
+                    .mounted_block
+                    .and_then(|pos| self.activity_block_code(pos))
+                    .is_some_and(|(_, block)| wildcard_match(&code, &block))
+            }
+            ActivityCondition::TemporalStorm { .. } => self.storm_strength() > 0.0,
+            ActivityCondition::Variable {
+                scope,
+                name,
+                comparison,
+                value,
+                ..
+            } => {
+                let mut now_value = self
+                    .activity_variable(runtime, *scope, name)
+                    .unwrap_or_default();
+                if now_value.is_empty() {
+                    now_value = "0".to_string();
+                }
+                match comparison.as_str() {
+                    ">" => cs_to_double(&now_value) > cs_to_double(value),
+                    "<" => cs_to_double(&now_value) < cs_to_double(value),
+                    "==" => now_value == *value,
+                    _ => false,
+                }
+            }
             ActivityCondition::Dressed { code, .. } => {
                 let code = strip_game_prefix(code);
                 runtime.behavior.wearables.iter().flatten().any(|stack| {
@@ -9115,6 +9589,31 @@ fn build_mob_data(
         "entityDead".to_string(),
         Attr::Int(if alive { 0 } else { 1 }),
     ));
+    if !behavior.variables.is_empty() {
+        // `VariablesModSystem` entity-scope variables.
+        tree.push((
+            "variables".to_string(),
+            Attr::Tree(
+                behavior
+                    .variables
+                    .iter()
+                    .map(|(name, value)| (name.clone(), Attr::Str(value.clone())))
+                    .collect(),
+            ),
+        ));
+    }
+    if let Some((x, y, z)) = behavior.mounted_block {
+        // `BlockEntityBed.MountableToTreeAttributes`.
+        tree.push((
+            "mountedOn".to_string(),
+            Attr::Tree(vec![
+                ("className".to_string(), Attr::Str("bed".to_string())),
+                ("posx".to_string(), Attr::Int(x)),
+                ("posy".to_string(), Attr::Int(y)),
+                ("posz".to_string(), Attr::Int(z)),
+            ]),
+        ));
+    }
     if def.class == "EntityEidolon" {
         tree.push(("showHealthbar".to_string(), Attr::Bool(false)));
     } else if def.class == "EntityErel" {
@@ -9822,6 +10321,45 @@ fn matches_code(patterns: &[String], code: &str) -> bool {
     patterns.iter().any(|pattern| wildcard_match(pattern, code))
 }
 
+/// `WalkBlocks(centerOrder: true)` coordinate order along one axis.
+fn center_order(min: i32, max: i32) -> impl Iterator<Item = i32> {
+    let width = max - min;
+    let mid = width / 2;
+    (0..=width).map(move |i| {
+        let p = i & 1;
+        mid - (1 - p * 2) * (i + p) / 2 + min
+    })
+}
+
+fn horizontal_facing_vector(code: &str) -> Option<(i32, i32)> {
+    match code {
+        "north" => Some((0, -1)),
+        "east" => Some((1, 0)),
+        "south" => Some((0, 1)),
+        "west" => Some((-1, 0)),
+        _ => None,
+    }
+}
+
+/// `StringUtil.ToDouble` (invariant culture, 0 on failure).
+fn cs_to_double(text: &str) -> f64 {
+    text.trim().parse::<f64>().unwrap_or(0.0)
+}
+
+/// .NET `double.ToString()` (shortest round-trip form).
+fn cs_double_string(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "∞" } else { "-∞" }.to_string();
+    }
+    if value == value.trunc() && value.abs() < 1e15 {
+        return format!("{}", value as i64);
+    }
+    format!("{value}")
+}
+
 fn wildcard_match(pattern: &str, value: &str) -> bool {
     wildcard_match_impl(pattern, value)
 }
@@ -10088,6 +10626,21 @@ fn diet_matches_crop(diet: &MobDiet, crop: &proto::BlockType) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn walk_blocks_center_order_matches_vanilla() {
+        assert_eq!(center_order(10, 14).collect::<Vec<_>>(), vec![12, 13, 11, 14, 10]);
+        assert_eq!(center_order(5, 8).collect::<Vec<_>>(), vec![6, 7, 5, 8]);
+        assert_eq!(center_order(3, 3).collect::<Vec<_>>(), vec![3]);
+    }
+
+    #[test]
+    fn set_var_numbers_format_like_dotnet() {
+        assert_eq!(cs_double_string(cs_to_double("") + 1.0), "1");
+        assert_eq!(cs_double_string(cs_to_double("2.5") - 1.0), "1.5");
+        assert_eq!(cs_double_string(-3.0), "-3");
+        assert_eq!(cs_to_double("abc"), 0.0);
+    }
     use crate::outbound::OutboundQueue;
     use crate::world::{PlayerHandle, PlayerInventory};
     use clap::Parser;

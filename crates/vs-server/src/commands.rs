@@ -5527,6 +5527,11 @@ fn cmd_debug(ctx: &mut Ctx<'_>, args: &[String]) {
     if !ctx.require("debug") {
         return;
     }
+    if args.first().is_some_and(|arg| arg.eq_ignore_ascii_case("clearvariables")) {
+        ctx.state.variables.clear();
+        ctx.reply("Variables cleared");
+        return;
+    }
     let Some(player) = ctx.current_player() else {
         return;
     };
