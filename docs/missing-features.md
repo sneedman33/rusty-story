@@ -666,6 +666,20 @@ startup warning; the comment explains the missing subsystem.
   with the vanilla four-firewood fuel stack. Construction, pile edits and
   official-save piles are sent as `GroundStorage`/`Firepit` block entities so
   the client never sees a block without its block-entity inventory.
+  Piles of `burnHoursPerItem` items (firewood, aged firewood, planks, bamboo
+  stakes, peat) are ignitable when the first slot burns above 200 C:
+  `BlockGroundStorage.OnTryIgniteBlock` returns `IgniteNow` at 1.5 s and
+  `TryIgnite` sets `burning`/`lastTickTotalHours`. A burning pile runs the
+  vanilla 10 s `OnBurningTickServer`: shuffled faces, ignition of a
+  neighbouring pile (stopping with 75% chance), `TrySpreadTo` fire spread
+  with a 50% roll when `AllowFireSpread` is on, one item per
+  `burnHoursPerItem` and `SetBlock(0)` when the pile is gone. Burning piles
+  radiate heat strength 10. Not ported: coal piles (`BlockEntityCoalPile`) are
+  not block entities here, so they neither ignite from piles nor burn; the
+  pile's own `BEBehaviorBurning`, which vanilla only starts when fire spreads
+  onto an already-burning pile, stays idle; and a burning pile does not
+  `TryIgnite` an adjacent pit kiln (vanilla's `BlockEntityPitKiln` is a
+  ground-storage subclass).
 - **Cooking/firepits/ovens/barrels** — firepit fuel, temperature, item heating,
   direct open-fire smelting (meat and similar), cooking-pot cooking (four
   cooking slots, lowest-slot temperature, `GetMeltingDuration`, `CooksInto`,
@@ -953,8 +967,7 @@ startup warning; the comment explains the missing subsystem.
   `SystemTemporalStability.CanSpawnNearby` light and distance rules, the
   hostile grace period and one herd id per group, at the vanilla 250 ms
   cadence on its own thread. `mob_cap` stays as a hard safety bound.
-  `CanSpawnNearby` now reads the player's real temporal stability. There are
-  no temporal rifts.
+  `CanSpawnNearby` now reads the player's real temporal stability.
 - **Advanced tasks** — follow-lead-holder, stay-close-to-entity, owner follow,
   seek-block-and-lay, ranged/turret tasks, day-time-frame idles, stop-on-hurt,
   herd alarm, guard/jealous target selection, line-of-sight checks,
@@ -1145,9 +1158,12 @@ two below. `/land`, `/sleep`, `/group`, `/groupinvite`, `/macro`,
   without caves. The difference is small and the density categories are
   coarse, but a reading near the surface can shift by one category in rare
   cases. Node search and sample bookkeeping are exact.
-- **Shelter/rooms** — a vertical cover scan approximates an enclosed room.
-- **Heat sources** — recognised by block class/code, not the full `IHeatSource`
-  interface.
+- **Heat sources** — `IHeatSource` is resolved like `Block.GetInterface`:
+  the `HeatSource` behavior's `heatStrength` (fire 10, lava 12, ember 6,
+  boiling water 3), delegating to the block entity when the block has one,
+  then firepit (10 burning / 0.25 smoldering), oven, forge, bloomery and pit
+  kiln strengths, and 10 for burning ground-storage piles. Coal piles are not
+  simulated as block entities, so they never radiate heat.
 - **Temporal storms** — local stability uses the exact vanilla stability
   noise, the vanilla `velocity / 200` / `velocity / 800` drain/regain rates
   and the vanilla storm subtraction when a storm is active. The storm

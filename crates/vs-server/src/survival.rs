@@ -491,8 +491,13 @@ pub struct SurvivalState {
     pub last_position: Option<Position>,
     #[serde(skip)]
     pub last_environment_check: Option<Instant>,
+    /// `inEnclosedRoom` from `EntityBehaviorBodyTemperature`:
+    /// `Room.ExitCount == 0 || SkylightCount < NonSkylightCount`.
     #[serde(skip)]
     pub sheltered: bool,
+    /// `Room.ExitCount == 0`, used by the harsh-winters hunger penalty.
+    #[serde(skip)]
+    pub room_closed: bool,
     #[serde(skip)]
     pub in_water: bool,
     #[serde(skip)]
@@ -556,6 +561,7 @@ impl Default for SurvivalState {
             last_position: None,
             last_environment_check: None,
             sheltered: false,
+            room_closed: false,
             in_water: false,
             near_heat: 0.0,
             water_seconds: 0.0,
@@ -842,83 +848,104 @@ fn block_is_lava(state: &ServerState, id: i32) -> bool {
         .unwrap_or(false)
 }
 
-fn block_is_cover(state: &ServerState, id: i32) -> bool {
-    if id == 0 {
-        return false;
-    }
-    let Some(code) = block_code(state, id) else {
-        return true;
-    };
-    !(code.starts_with("tallgrass")
-        || code.starts_with("fern")
-        || code.starts_with("flower")
-        || code.starts_with("mushroom")
-        || code.starts_with("loosestick")
-        || code.starts_with("loosestones"))
-}
-
-fn block_heat_strength(state: &ServerState, id: i32, pos: (i32, i32, i32)) -> f32 {
-    let Some(assets) = state.assets.as_ref() else {
-        return 0.0;
-    };
-    let Some(block) = assets.block(id) else {
-        return 0.0;
-    };
-    let class = block
-        .blockclass
-        .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let code = block.code.as_deref().unwrap_or("").to_ascii_lowercase();
-    if class.contains("bloomery") {
-        return state
+/// `IHeatSource.GetHeatStrength` resolved the way `Block.GetInterface` does:
+/// the `HeatSource` block behavior first (which delegates to its block entity
+/// when the block has an entity class), then a block entity that implements
+/// `IHeatSource` itself. Returns `None` when the block is not a heat source.
+pub(crate) fn block_heat_strength(state: &ServerState, id: i32, pos: (i32, i32, i32)) -> Option<f32> {
+    let assets = state.assets.as_deref()?;
+    let block = assets.block(id)?;
+    let behavior = block.behaviors.iter().find(|behavior| {
+        behavior
+            .code
+            .as_deref()
+            .is_some_and(|code| code.eq_ignore_ascii_case("HeatSource"))
+    });
+    let entity_strength = || {
+        state
             .stations
             .station(pos)
-            .map(|station| station.data().bloomery_burning)
-            .unwrap_or(false)
-            .then_some(1.0)
-            .unwrap_or(0.0);
-    }
-    if class.contains("forge") {
-        return state
-            .stations
-            .station(pos)
-            .map(|station| station.data().forge_burning)
-            .unwrap_or(false)
-            .then_some(1.0)
-            .unwrap_or(0.0);
-    }
-    if class.contains("oven") || class.contains("firepit") || code.starts_with("firepit") {
-        return state
-            .stations
-            .station(pos)
-            .map(|station| {
-                let data = station.data();
-                data.fuel_burn_time > 0.0
-                    || data.furnace_temperature > 40.0
-                    || code.contains("-lit")
-            })
-            .unwrap_or_else(|| code.contains("-lit"))
-            .then_some(1.0)
-            .unwrap_or(0.0);
-    }
-    if class.contains("fire")
-        || code == "fire"
-        || code.contains("-lit")
-        || code.starts_with("torch")
-        || code.starts_with("lantern")
-    {
-        if code.contains("torch") || code.starts_with("lantern") {
-            0.35
-        } else {
-            1.0
+            .and_then(|station| block_entity_heat_strength(&station.data()))
+    };
+    if let Some(behavior) = behavior {
+        let has_entity_class = block
+            .entity_class
+            .as_deref()
+            .is_some_and(|class| !class.is_empty());
+        if has_entity_class {
+            if let Some(strength) = entity_strength() {
+                return Some(strength);
+            }
         }
-    } else {
-        0.0
+        let static_strength = behavior
+            .attributes
+            .as_deref()
+            .and_then(|attrs| serde_json::from_str::<serde_json::Value>(attrs).ok())
+            .and_then(|attrs| {
+                attrs
+                    .get("heatStrength")
+                    .or_else(|| attrs.get("heatstrength"))
+                    .and_then(|value| value.as_f64())
+            })
+            .unwrap_or(0.0) as f32;
+        return Some(static_strength);
+    }
+    entity_strength()
+}
+
+/// `GetHeatStrength` of the vanilla block entities that implement
+/// `IHeatSource`.
+fn block_entity_heat_strength(data: &crate::stations::StationData) -> Option<f32> {
+    use crate::stations::StationKind;
+    match data.kind {
+        // BlockEntityFirepit: burning 10, smoldering 0.25.
+        StationKind::Firepit => Some(if data.fuel_burn_time > 0.0 {
+            10.0
+        } else if data.can_ignite_fuel {
+            0.25
+        } else {
+            0.0
+        }),
+        // BlockEntityOven: (ovenTemperature - 20) / (maxTemperature - 20) * 8.
+        StationKind::Oven => {
+            Some(((data.furnace_temperature - 20.0) / (OVEN_MAX_TEMPERATURE - 20.0) * 8.0).max(0.0))
+        }
+        StationKind::Forge => Some(if data.forge_burning { 7.0 } else { 0.0 }),
+        StationKind::Bloomery => Some(if data.bloomery_burning { 7.0 } else { 0.0 }),
+        StationKind::PitKiln => Some(if data.pitkiln_lit { 10.0 } else { 0.0 }),
+        // BlockEntityGroundStorage: `IsBurning ? 10 : 0`.
+        StationKind::GroundStorage => Some(if data.gs_burning { 10.0 } else { 0.0 }),
+        _ => None,
     }
 }
 
-fn environment(state: &ServerState, position: Position) -> (bool, bool, bool, f32) {
+/// `BlockEntityOven.maxTemperature`.
+const OVEN_MAX_TEMPERATURE: f32 = 300.0;
+
+/// `BlockPos.DistanceSqToNearerEdge`.
+fn distance_sq_to_nearer_edge(pos: (i32, i32, i32), x: f64, y: f64, z: f64) -> f64 {
+    let mut dx = x - f64::from(pos.0);
+    let dy = y - f64::from(pos.1) - 0.75;
+    let mut dz = z - f64::from(pos.2);
+    if dx > 0.0 {
+        dx = if dx <= 1.0 { 0.0 } else { dx - 1.0 };
+    }
+    if dz > 0.0 {
+        dz = if dz <= 1.0 { 0.0 } else { dz - 1.0 };
+    }
+    dx * dx + dy * dy + dz * dz
+}
+
+/// Result of the 3-second environment scan.
+struct Environment {
+    in_enclosed_room: bool,
+    room_closed: bool,
+    in_water: bool,
+    in_lava: bool,
+    near_heat: f32,
+}
+
+fn environment(state: &ServerState, position: Position) -> Environment {
     let px = position.x.floor() as i32;
     let py = position.y.floor() as i32;
     let pz = position.z.floor() as i32;
@@ -938,46 +965,45 @@ fn environment(state: &ServerState, position: Position) -> (bool, bool, bool, f3
     );
     let in_water = block_is_water(state, feet) || block_is_water(state, head);
     let in_lava = block_is_lava(state, feet);
-    let map_y = state
-        .world
-        .official()
-        .map(|official| official.map_size().1)
-        .unwrap_or(state.config.ground_y.max(py + 32));
-    let mut sheltered = false;
-    for y in (py + 2)..=(py + 32).min(map_y) {
-        let id = crate::blocks::effective_block_for(
-            &state.world,
-            state.assets.as_deref(),
-            state.config.flat_world,
-            state.config.ground_y,
-            (px, y, pz),
-        );
-        if block_is_cover(state, id) {
-            sheltered = true;
-            break;
-        }
-    }
-    let mut heat = 0.0;
-    for dx in -3..=3 {
-        for dy in -2..=3 {
-            for dz in -3..=3 {
+    // EntityBehaviorBodyTemperature.getNearHeatSourceStrength.
+    let room = state.worldsim.room_for_position(state, (px, py, pz));
+    let in_enclosed_room = room.exit_count == 0 || room.skylight_count < room.non_skylight_count;
+    let proximity_power = if in_enclosed_room { 0.875 } else { 1.25 };
+    let size = room.location_size();
+    let (min, max) = if in_enclosed_room && size.0 >= 1 && size.1 >= 1 && size.2 >= 1 {
+        (room.min, room.max)
+    } else {
+        ((px - 3, py - 3, pz - 3), (px + 3, py + 3, pz + 3))
+    };
+    let (hx, hy, hz) = (position.x, position.y + 0.9, position.z);
+    let mut heat = 0.0f32;
+    for x in min.0..=max.0 {
+        for y in min.1.max(0)..=max.1 {
+            for z in min.2..=max.2 {
+                let pos = (x, y, z);
                 let id = crate::blocks::effective_block_for(
                     &state.world,
                     state.assets.as_deref(),
                     state.config.flat_world,
                     state.config.ground_y,
-                    (px + dx, py + dy, pz + dz),
+                    pos,
                 );
-                let strength = block_heat_strength(state, id, (px + dx, py + dy, pz + dz));
-                if strength > 0.0 {
-                    let distance = (dx * dx + dy * dy + dz * dz) as f32;
-                    heat += strength * (9.0 / (8.0 + distance)).min(1.0);
-                }
+                let Some(strength) = block_heat_strength(state, id, pos) else {
+                    continue;
+                };
+                let distance = distance_sq_to_nearer_edge(pos, hx, hy, hz).powf(proximity_power);
+                let falloff = (9.0 / (8.0 + distance as f32)).min(1.0);
+                heat += strength * falloff;
             }
         }
     }
-    let proximity = if sheltered { 0.875 } else { 1.25 };
-    (sheltered, in_water, in_lava, (heat * proximity).min(3.0))
+    Environment {
+        in_enclosed_room,
+        room_closed: room.exit_count == 0,
+        in_water,
+        in_lava,
+        near_heat: heat,
+    }
 }
 
 fn clothing_stats(state: &ServerState, stack: &proto::ItemStack) -> (f32, f32) {
@@ -1235,7 +1261,7 @@ fn tick_player(state: &ServerState, player: &PlayerHandle, now: Instant, total_s
         return;
     }
     let position = player.position();
-    let (sheltered, in_water, near_heat) = {
+    let (sheltered, room_closed, in_water, near_heat) = {
         let mut survival = player.survival_state();
         let due = survival
             .last_environment_check
@@ -1243,13 +1269,19 @@ fn tick_player(state: &ServerState, player: &PlayerHandle, now: Instant, total_s
         if due {
             let environment = environment(state, position);
             survival.last_environment_check = Some(now);
-            survival.sheltered = environment.0;
-            survival.in_water = environment.1;
-            survival.in_lava = environment.2;
-            survival.near_heat = environment.3;
+            survival.sheltered = environment.in_enclosed_room;
+            survival.room_closed = environment.room_closed;
+            survival.in_water = environment.in_water;
+            survival.in_lava = environment.in_lava;
+            survival.near_heat = environment.near_heat;
             player.set_survival_state(survival.clone());
         }
-        (survival.sheltered, survival.in_water, survival.near_heat)
+        (
+            survival.sheltered,
+            survival.room_closed,
+            survival.in_water,
+            survival.near_heat,
+        )
     };
     let rain_exposed = state
         .world
@@ -1277,7 +1309,9 @@ fn tick_player(state: &ServerState, player: &PlayerHandle, now: Instant, total_s
     } else {
         1.0
     };
-    let cold_hunger = if state.config.harsh_winters && ambient < 2.0 && !sheltered {
+    // EntityBehaviorHunger: the resistcold penalty is waived in a room
+    // without exits.
+    let cold_hunger = if state.config.harsh_winters && ambient < 2.0 && !room_closed {
         (2.0 - ambient).clamp(0.0, 10.0) / 40.0
     } else {
         0.0
@@ -1429,11 +1463,20 @@ fn tick_player(state: &ServerState, player: &PlayerHandle, now: Instant, total_s
             .wind_speed_at(state, position)
             .map(|wind| ((wind - 0.15) * 2.0).max(0.0))
             .unwrap_or(0.0);
-        let mut temp_change = if sheltered {
-            room_temperature_change(survival.near_heat)
-        } else {
-            survival.near_heat + ambient_change - wind_chill
-        };
+        let mut temp_change = survival.near_heat
+            + if sheltered {
+                1.0
+            } else {
+                -wind_chill + ambient_change
+            };
+        if player.is_sleeping() {
+            if sheltered {
+                temp_change = (NORMAL_BODY_TEMP - survival.body_temp).clamp(-0.15, 0.15);
+            } else if !rain_exposed {
+                // GameMath.Clamp(Normal - Cur, 1, 1).
+                temp_change += 1.0;
+            }
+        }
         if survival.on_fire {
             temp_change = temp_change.max(25.0);
         }
@@ -1835,12 +1878,6 @@ fn damage_wearable_slot(
         return true;
     }
     false
-}
-
-/// Vanilla enclosed-room temperature tends toward mild warmth instead of the
-/// outside ambient value.
-fn room_temperature_change(near_heat: f32) -> f32 {
-    (1.0 + near_heat).clamp(0.0, 4.0)
 }
 
 /// Tick all online players once. Called at 1 Hz from the server loop.
@@ -2542,5 +2579,94 @@ mod tests {
         let mut velocity = 0.0;
         let rising = advance_stability(0.5, &mut velocity, 1.45, 1.0);
         assert!((rising - 0.5021).abs() < 0.002, "rising speed {rising}");
+    }
+
+    #[test]
+    fn nearer_edge_distance_matches_block_pos() {
+        // Inside the block's horizontal footprint only the vertical offset
+        // from y + 0.75 counts.
+        assert_eq!(distance_sq_to_nearer_edge((0, 100, 0), 0.5, 100.75, 0.5), 0.0);
+        // 2.5 blocks east of the near edge: dx = 3.5 - 1.
+        let d = distance_sq_to_nearer_edge((0, 100, 0), 3.5, 100.75, 0.5);
+        assert!((d - 6.25).abs() < 1e-9, "{d}");
+        // West of the block the raw offset is used.
+        let d = distance_sq_to_nearer_edge((0, 100, 0), -2.0, 100.75, 0.5);
+        assert!((d - 4.0).abs() < 1e-9, "{d}");
+    }
+
+    #[test]
+    fn heat_sources_use_vanilla_strengths() {
+        let (state, dir) = test_state("heat-strengths");
+        let assets = state.assets.as_deref().unwrap();
+        let id = |code: &str| {
+            assets
+                .block_by_code(code)
+                .and_then(|block| block.block_id)
+                .unwrap_or_else(|| panic!("{code}"))
+        };
+        assert_eq!(block_heat_strength(&state, id("fire"), (0, 101, 0)), Some(10.0));
+        assert_eq!(block_heat_strength(&state, id("ember"), (0, 101, 0)), Some(6.0));
+        let torch = assets
+            .block_by_code("torch-basic-lit-up")
+            .and_then(|block| block.block_id);
+        if let Some(torch) = torch {
+            // Torches are light sources, not IHeatSource.
+            assert_eq!(block_heat_strength(&state, torch, (0, 101, 0)), None);
+        }
+        assert_eq!(block_heat_strength(&state, id("rock-granite"), (0, 101, 0)), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn enclosed_room_widens_heat_search_and_uses_room_power() {
+        let (state, dir) = test_state("heat-room");
+        let assets = state.assets.as_deref().unwrap();
+        let stone = assets
+            .block_by_code("rock-granite")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        let fire = assets
+            .block_by_code("fire")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        // 9x3x9 interior (x/z -4..=4, y 101..=103) closed by stone.
+        for x in -5..=5 {
+            for z in -5..=5 {
+                state.world.set_block((x, 100, z), stone);
+                state.world.set_block((x, 104, z), stone);
+                if x.abs() == 5 || z.abs() == 5 {
+                    for y in 101..=103 {
+                        state.world.set_block((x, y, z), stone);
+                    }
+                }
+            }
+        }
+        // Four blocks away: outside the open-air +-3 cube, inside the room.
+        state.world.set_block((4, 101, 0), fire);
+        let position = Position {
+            x: 0.5,
+            y: 101.0,
+            z: 0.5,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        let env = environment(&state, position);
+        assert!(env.in_enclosed_room);
+        assert!(env.room_closed);
+        let d = distance_sq_to_nearer_edge((4, 101, 0), 0.5, 101.9, 0.5).powf(0.875);
+        let expected = 10.0 * (9.0 / (8.0 + d as f32)).min(1.0);
+        assert!((env.near_heat - expected).abs() < 1e-4, "{} vs {expected}", env.near_heat);
+
+        // Opening the roof makes every column skylit and adds exits: the
+        // search falls back to the +-3 cube, which no longer reaches the fire.
+        for x in -4..=4 {
+            for z in -4..=4 {
+                state.world.set_block((x, 104, z), 0);
+            }
+        }
+        let env = environment(&state, position);
+        assert!(!env.in_enclosed_room);
+        assert_eq!(env.near_heat, 0.0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

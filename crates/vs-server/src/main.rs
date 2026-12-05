@@ -1901,6 +1901,9 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
                     .stations
                     .step_charcoal_pits(&station_state, 0.1),
             );
+            station_state
+                .stations
+                .step_burning_ground_storage(&station_state, 0.1);
             for pos in changed {
                 station_state
                     .stations

@@ -5862,6 +5862,26 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                             continue;
                                         }
                                     }
+                                    // BlockGroundStorage returns IgniteNow at
+                                    // 1.5 s (the firestarter stops there) and
+                                    // ignites from OnTryIgniteBlockOver at
+                                    // 1.45 s; a lit torch's CanIgnite stop
+                                    // needs 3 s. Leave latency headroom.
+                                    let pile_threshold = if firestarter { 1.2 } else { 2.4 };
+                                    if seconds >= pile_threshold
+                                        && can_ignite_held
+                                        && is_ignitable_ground_storage(&state, pos)
+                                    {
+                                        if ignite_ground_storage(&state, pos)
+                                            && firestarter
+                                            && damage_active_tool_by(&state, &handle, 1)
+                                        {
+                                            persist_inventory(&state, &handle);
+                                            sync_inventory_kinds(&tx, &state, &handle, &["hotbar"])
+                                                .await?;
+                                        }
+                                        continue;
+                                    }
                                     // BlockForge implements IIgnitable and calls
                                     // TryIgnite at 1.5 seconds of held ignition.
                                     // A torch's client interaction stops at about
@@ -15046,6 +15066,28 @@ fn is_held_ignitable_block(state: &ServerState, pos: (i32, i32, i32)) -> bool {
         || is_extinct_torch_block(state, pos)
         || is_pit_kiln_block(state, pos)
         || is_charcoal_pit_block(state, pos)
+        || is_ignitable_ground_storage(state, pos)
+}
+
+/// `BlockGroundStorage.OnTryIgniteBlock`: only piles whose
+/// `BlockEntityGroundStorage.CanIgnite` holds are ignitable.
+fn is_ignitable_ground_storage(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    let Some(assets) = state.assets.as_deref() else {
+        return false;
+    };
+    state.stations.station(pos).is_some_and(|station| {
+        let data = station.data();
+        !data.gs_burning && crate::stations::ground_storage_can_ignite(assets, &data)
+    })
+}
+
+/// `BlockGroundStorage.OnTryIgniteBlockOver` -> `TryIgnite`.
+pub(crate) fn ignite_ground_storage(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    let Some(assets) = state.assets.as_deref() else {
+        return false;
+    };
+    let hours = state.world.total_seconds() as f64 / 3600.0;
+    state.stations.try_ignite_ground_storage(assets, pos, hours)
 }
 
 fn is_burnedout_torch_block(state: &ServerState, pos: (i32, i32, i32)) -> bool {
@@ -22499,7 +22541,7 @@ fn snap_beam_offset(value: f64, grid: f32) -> f32 {
     (round_half_even(value * grid) / grid) as f32
 }
 
-fn block_has_entity_behavior(block: &proto::BlockType, name: &str) -> bool {
+pub(crate) fn block_has_entity_behavior(block: &proto::BlockType, name: &str) -> bool {
     block
         .entity_behaviors
         .as_deref()
@@ -37938,6 +37980,116 @@ mod tests {
             Some(3)
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ground_storage_firewood_burns_spreads_and_burns_out() {
+        let (state, dir) = real_asset_state("gs-burning");
+        let assets = state.assets.as_ref().unwrap();
+        let block = |code: &str| {
+            assets
+                .block_by_code(code)
+                .and_then(|block| block.block_id)
+                .unwrap()
+        };
+        let soil = block("soil-medium-normal");
+        let groundstorage = block("groundstorage");
+        let claypot = block("claypot-red-raw");
+        let firewood = assets
+            .item_by_code("firewood")
+            .and_then(|item| item.item_id)
+            .unwrap();
+        let a = (0, 101, 0);
+        let b = (1, 101, 0);
+        let pot = (0, 101, 1);
+        for x in -2..=3 {
+            for z in -2..=3 {
+                state.world.set_block((x, 100, z), soil);
+            }
+        }
+        for (pos, stack) in [
+            (a, (1, firewood)),
+            (b, (1, firewood)),
+            (pot, (0, claypot)),
+        ] {
+            state.world.set_block(pos, groundstorage);
+            assert!(ensure_station_for_block(&state, pos).is_some());
+            state.stations.with_station_data(pos, |data| {
+                data.inventory[0] = Some(proto::ItemStack {
+                    item_class: Some(stack.0),
+                    item_id: Some(stack.1),
+                    stack_size: Some(4),
+                    attributes: None,
+                });
+            });
+        }
+        // `CanIgnite`: firewood has burnHoursPerItem 0.5 and burns at 700 C;
+        // a pile of raw pots does not.
+        assert!(is_held_ignitable_block(&state, a));
+        assert!(!is_held_ignitable_block(&state, pot));
+        assert!(!ignite_ground_storage(&state, pot));
+        let start = 3600 * 1000;
+        state.world.set_total_seconds(start);
+        let idle = crate::survival::block_heat_strength(&state, groundstorage, a);
+        assert_eq!(idle, Some(0.0));
+        assert!(ignite_ground_storage(&state, a));
+        assert!(!ignite_ground_storage(&state, a), "already burning");
+        assert!(!is_held_ignitable_block(&state, a));
+        assert_eq!(
+            crate::survival::block_heat_strength(&state, groundstorage, a),
+            Some(10.0)
+        );
+
+        // `OnBurningTickServer` runs every 10 s and lights a neighbouring pile.
+        let burning = |pos| state.stations.station(pos).unwrap().data().gs_burning;
+        let mut seconds = start;
+        for _ in 0..60 {
+            if burning(b) {
+                break;
+            }
+            seconds += 10;
+            state.world.set_total_seconds(seconds);
+            state.stations.step_burning_ground_storage(&state, 10.0);
+        }
+        assert!(burning(b), "fire spreads to the adjacent firewood pile");
+        assert!(!burning(pot), "pottery piles never ignite");
+
+        // One item per 0.5 in-game hours: 1.6 h burns three of four logs.
+        let a_start = state.stations.station(a).unwrap().data().gs_burn_start_hours;
+        state
+            .world
+            .set_total_seconds(((a_start + 1.6) * 3600.0).ceil() as i64);
+        state.stations.step_burning_ground_storage(&state, 10.0);
+        let left = state.stations.station(a).unwrap().data().inventory[0]
+            .as_ref()
+            .and_then(|stack| stack.stack_size);
+        assert_eq!(left, Some(1));
+        assert!((state.stations.station(a).unwrap().data().gs_burn_start_hours - (a_start + 1.5)).abs() < 1e-9);
+
+        // The burning state round-trips through the block-entity tree.
+        let entity = state
+            .stations
+            .block_entity(b, assets, "groundstorage")
+            .unwrap();
+        let (tree, _) = treeattr::decode(entity.data.as_deref().unwrap()).unwrap();
+        let attr = |key: &str| {
+            tree.iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(attr("burning"), Some(treeattr::Attr::Bool(true)));
+        assert!(matches!(attr("lastTickTotalHours"), Some(treeattr::Attr::Double(h)) if h > 1000.0));
+        assert_eq!(attr("isBurning"), Some(treeattr::Attr::Bool(false)));
+        assert_eq!(attr("fuelposX"), Some(treeattr::Attr::Int(b.0)));
+        // The last log burns away and `SetBlock(0, Pos)` removes the pile.
+        state
+            .world
+            .set_total_seconds(((a_start + 2.1) * 3600.0).ceil() as i64);
+        state.stations.step_burning_ground_storage(&state, 10.0);
+        assert!(state.stations.station(a).is_none());
+        assert_eq!(crate::blocks::effective_block_id(&state, a), 0);
+
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[tokio::test]

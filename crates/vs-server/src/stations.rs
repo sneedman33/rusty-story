@@ -522,6 +522,13 @@ pub struct StationData {
     /// Set when `ForceStorageProps` was used; the client then reads
     /// `storageProps` from the block-entity tree instead of the item.
     pub force_storage_props: bool,
+    /// `BlockEntityGroundStorage.burning`: an ignited firewood/peat pile.
+    pub gs_burning: bool,
+    /// `BlockEntityGroundStorage.burnStartTotalHours`, persisted as
+    /// `lastTickTotalHours`.
+    pub gs_burn_start_hours: f64,
+    /// Transient accumulator for the 10 s `OnBurningTickServer` listener.
+    pub gs_burn_accum: f32,
     /// Set when the station changed and needs a block-entity broadcast.
     pub dirty: bool,
 }
@@ -642,6 +649,9 @@ impl StationData {
             charcoal_pit_accum: 0.0,
             storage_props: None,
             force_storage_props: false,
+            gs_burning: false,
+            gs_burn_start_hours: 0.0,
+            gs_burn_accum: 0.0,
             dirty: false,
         }
     }
@@ -1234,7 +1244,10 @@ impl StationManager {
             StationKind::Brake => {
                 data.brake_engaged = tree_bool(&tree, "engaged").unwrap_or(false);
             }
-            StationKind::GroundStorage => {}
+            StationKind::GroundStorage => {
+                data.gs_burning = tree_bool(&tree, "burning").unwrap_or(false);
+                data.gs_burn_start_hours = tree_double(&tree, "lastTickTotalHours").unwrap_or(0.0);
+            }
             StationKind::PitKiln => {
                 data.pitkiln_stage = tree_int(&tree, "currentBuildStage").unwrap_or(0);
                 data.pitkiln_lit = tree_bool(&tree, "lit").unwrap_or(false);
@@ -2309,6 +2322,217 @@ impl StationManager {
     /// Advance charcoal pits. Vanilla runs `BlockEntityCharcoalPit.OnServerTick`
     /// every 3 seconds; this keeps a small accumulator and returns positions
     /// whose block-entity tree changed. Conversion edits blocks directly.
+    /// `BlockEntityGroundStorage.TryIgnite`: light a pile whose first slot
+    /// holds a `burnHoursPerItem` item burning hotter than 200 C.
+    pub fn try_ignite_ground_storage(
+        &self,
+        assets: &AssetRegistry,
+        pos: (i32, i32, i32),
+        total_hours: f64,
+    ) -> bool {
+        let Some(station) = self.station(pos) else {
+            return false;
+        };
+        let mut data = station.data();
+        if data.kind != StationKind::GroundStorage
+            || data.gs_burning
+            || !ground_storage_can_ignite(assets, &data)
+        {
+            return false;
+        }
+        data.gs_burning = true;
+        data.gs_burn_start_hours = total_hours;
+        data.gs_burn_accum = 0.0;
+        data.dirty = true;
+        true
+    }
+
+    /// `BlockEntityGroundStorage.OnBurningTickServer`, registered every
+    /// 10 s while a pile burns: ignite one neighbouring pile or spread fire,
+    /// then consume one item per `burnHoursPerItem` and remove the block when
+    /// the pile is gone. Changed piles are marked dirty for the station
+    /// broadcast in `step`.
+    pub fn step_burning_ground_storage(&self, state: &crate::session::ServerState, dt: f32) {
+        let Some(assets) = state.assets.as_deref() else {
+            return;
+        };
+        let stations: Vec<Arc<Station>> = self
+            .stations
+            .read()
+            .expect("stations lock")
+            .values()
+            .cloned()
+            .collect();
+        for station in stations {
+            let pos = station.pos;
+            {
+                let mut data = station.data();
+                if data.kind != StationKind::GroundStorage || !data.gs_burning {
+                    continue;
+                }
+                data.gs_burn_accum += dt;
+                if data.gs_burn_accum < 10.0 {
+                    continue;
+                }
+                data.gs_burn_accum -= 10.0;
+            }
+            let hours = state.world.total_seconds() as f64 / 3600.0;
+            let mut rng = BurnRng::new(hours, pos);
+            let mut facings = BURN_FACINGS;
+            rng.shuffle(&mut facings);
+            for offset in facings {
+                let npos = (pos.0 + offset.0, pos.1 + offset.1, pos.2 + offset.2);
+                let neighbour_pile = self
+                    .station(npos)
+                    .is_some_and(|neighbour| neighbour.data().kind == StationKind::GroundStorage);
+                if neighbour_pile {
+                    self.try_ignite_ground_storage(assets, npos, hours);
+                    if rng.next_f64() < 0.75 {
+                        break;
+                    }
+                } else if state.config.allow_fire_spread
+                    && 0.5 > rng.next_f64()
+                    && self.try_spread_fire_to(state, assets, npos, hours)
+                    && rng.next_f64() < 0.75
+                {
+                    break;
+                }
+            }
+            let burned_out = {
+                let mut data = station.data();
+                if data.kind != StationKind::GroundStorage || !data.gs_burning {
+                    continue;
+                }
+                let per_item = ground_storage_burn_hours(assets, &data) as f64;
+                let mut burned_out = false;
+                let mut consumed = false;
+                while hours - data.gs_burn_start_hours > per_item {
+                    data.gs_burn_start_hours += per_item;
+                    let empty = match data.inventory.first_mut() {
+                        Some(Some(stack)) => {
+                            let size = stack.stack_size.unwrap_or(1) - 1;
+                            stack.stack_size = Some(size);
+                            size <= 0
+                        }
+                        _ => true,
+                    };
+                    if empty {
+                        if let Some(slot) = data.inventory.first_mut() {
+                            *slot = None;
+                        }
+                        burned_out = true;
+                        break;
+                    }
+                    consumed = true;
+                }
+                if consumed && !burned_out {
+                    data.dirty = true;
+                }
+                burned_out
+            };
+            if burned_out {
+                // `SetBlock(0, Pos)`: the pile and any other slots vanish.
+                self.remove(pos);
+                state.worldsim.set_block(state, pos, 0);
+            }
+        }
+    }
+
+    /// `BEBehaviorBurning.TrySpreadTo` as called by a burning pile (no
+    /// `startedByPlayerUid`, so no claim check): place fire in a replaceable
+    /// cell next to fuel, or ignite a neighbouring pile.
+    fn try_spread_fire_to(
+        &self,
+        state: &crate::session::ServerState,
+        assets: &AssetRegistry,
+        pos: (i32, i32, i32),
+        hours: f64,
+    ) -> bool {
+        let pile = self
+            .station(pos)
+            .is_some_and(|station| station.data().kind == StationKind::GroundStorage);
+        let id = crate::blocks::effective_block_id(state, pos);
+        let block = assets.block(id);
+        let replaceable = if id == 0 {
+            9999
+        } else {
+            block.and_then(|block| block.replacable).unwrap_or(0)
+        };
+        if replaceable < 6000 && !pile {
+            return false;
+        }
+        // A fire block's own `BEBehaviorBurning` is already burning.
+        if block.and_then(|block| block.code.as_deref()) == Some("fire") {
+            return false;
+        }
+        let mut has_fuel = BURN_FACINGS.iter().any(|offset| {
+            let npos = (pos.0 + offset.0, pos.1 + offset.1, pos.2 + offset.2);
+            self.fire_can_burn(state, assets, npos) && !has_burning_behavior(state, assets, npos)
+        });
+        let can_ignite_pile = pile
+            && self.station(pos).is_some_and(|station| {
+                let data = station.data();
+                !data.gs_burning && ground_storage_can_ignite(assets, &data)
+            });
+        if !has_fuel && can_ignite_pile {
+            has_fuel = true;
+        }
+        if !has_fuel {
+            return false;
+        }
+        // `SpreadTo`: an idle pile is ignited, anything else becomes fire.
+        if pile {
+            self.try_ignite_ground_storage(assets, pos, hours);
+            return true;
+        }
+        let Some(fire_id) = assets
+            .block_by_code("fire")
+            .and_then(|block| block.block_id)
+        else {
+            return false;
+        };
+        state.worldsim.set_block(state, pos, fire_id);
+        state
+            .worldsim
+            .schedule(pos, crate::worldsim::TickKind::Fire, 1);
+        true
+    }
+
+    /// `BEBehaviorBurning.canBurn`: combustible `BurnDuration` (or the
+    /// ground-storage `ICombustible` duration) and not reinforced.
+    fn fire_can_burn(
+        &self,
+        state: &crate::session::ServerState,
+        assets: &AssetRegistry,
+        pos: (i32, i32, i32),
+    ) -> bool {
+        let id = crate::blocks::effective_block_id(state, pos);
+        let block_duration = assets
+            .block(id)
+            .and_then(|block| block.combustible_props.as_ref())
+            .and_then(|props| props.burn_duration)
+            .unwrap_or(0);
+        let burns = block_duration > 0
+            || self.station(pos).is_some_and(|station| {
+                let data = station.data();
+                data.kind == StationKind::GroundStorage
+                    && data
+                        .inventory
+                        .iter()
+                        .flatten()
+                        .next()
+                        .and_then(|stack| heating::combustible(assets, stack))
+                        .and_then(|props| props.burn_duration)
+                        .unwrap_or(0)
+                        > 0
+            });
+        burns
+            && !state
+                .world
+                .reinforcement_at(pos)
+                .is_some_and(|reinforcement| reinforcement.strength > 0)
+    }
+
     pub fn step_charcoal_pits(
         &self,
         state: &crate::session::ServerState,
@@ -3056,6 +3280,14 @@ impl StationManager {
                 ));
                 tree.push(("meshAngle".to_string(), Attr::Float(0.0)));
                 tree.push(("attachFace".to_string(), Attr::Int(0)));
+                tree.push(("burning".to_string(), Attr::Bool(data.gs_burning)));
+                tree.push((
+                    "lastTickTotalHours".to_string(),
+                    Attr::Double(data.gs_burn_start_hours),
+                ));
+                // `BEBehaviorBurning` on the pile (`groundstorage.json`) stays
+                // idle; `Initialize` points its fire/fuel at the pile itself.
+                push_idle_burning_behavior(&mut tree, pos);
                 // Vanilla `KillFire(true)` calls `ForceStorageProps` when a pit
                 // kiln becomes a ground pile. Fired pottery is often no longer
                 // itself ground-storable (fired tool molds), so the client
@@ -5051,6 +5283,111 @@ fn tree_double(tree: &Tree, key: &str) -> Option<f64> {
             (name, Attr::Double(value)) if name == key => Some(*value),
             _ => None,
         })
+}
+
+/// `BlockFacing.ALLFACES` order: north, east, south, west, up, down.
+const BURN_FACINGS: [(i32, i32, i32); 6] = [
+    (0, 0, -1),
+    (1, 0, 0),
+    (0, 0, 1),
+    (-1, 0, 0),
+    (0, 1, 0),
+    (0, -1, 0),
+];
+
+/// Small xorshift stream for the pile burn tick (shuffle and spread rolls).
+struct BurnRng(u64);
+
+impl BurnRng {
+    fn new(hours: f64, pos: (i32, i32, i32)) -> Self {
+        let seed = hours.to_bits()
+            ^ ((pos.0 as u32 as u64) << 40)
+            ^ ((pos.1 as u32 as u64) << 20)
+            ^ (pos.2 as u32 as u64)
+            ^ 0x9e37_79b9_7f4a_7c15;
+        Self(seed.max(1))
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn next_f64(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)
+    }
+
+    /// `ArrayExtensions.Shuffle` (Fisher-Yates from the end).
+    fn shuffle<T>(&mut self, items: &mut [T]) {
+        for i in (1..items.len()).rev() {
+            let j = (self.next_u64() % (i as u64 + 1)) as usize;
+            items.swap(i, j);
+        }
+    }
+}
+
+/// Blocks carrying a `Burning` entity behavior (fire, ground storage, pit
+/// kilns) are skipped as fuel by `BEBehaviorBurning.TrySpreadTo`.
+fn has_burning_behavior(
+    state: &crate::session::ServerState,
+    assets: &AssetRegistry,
+    pos: (i32, i32, i32),
+) -> bool {
+    let id = crate::blocks::effective_block_id(state, pos);
+    assets
+        .block(id)
+        .is_some_and(|block| crate::session::block_has_entity_behavior(block, "Burning"))
+}
+
+/// `CollectibleBehaviorGroundStorable` `burnHoursPerItem` of the first slot.
+pub fn ground_storage_burn_hours(assets: &AssetRegistry, data: &StationData) -> f32 {
+    let Some(stack) = data.inventory.first().and_then(|slot| slot.as_ref()) else {
+        return 0.0;
+    };
+    let id = stack.item_id.unwrap_or(0);
+    let behaviors = match stack.item_class.unwrap_or(1) {
+        0 => assets.block(id).map(|block| block.behaviors.as_slice()),
+        _ => assets.item(id).map(|item| item.behaviors.as_slice()),
+    };
+    behaviors
+        .and_then(|behaviors| {
+            behaviors
+                .iter()
+                .find(|behavior| behavior.code.as_deref() == Some("GroundStorable"))
+        })
+        .and_then(|behavior| behavior.attributes.as_deref())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|value| value.get("burnHoursPerItem").and_then(|value| value.as_f64()))
+        .unwrap_or(0.0) as f32
+}
+
+/// `BlockEntityGroundStorage.CanIgnite`.
+pub fn ground_storage_can_ignite(assets: &AssetRegistry, data: &StationData) -> bool {
+    data.kind == StationKind::GroundStorage
+        && ground_storage_burn_hours(assets, data) > 0.0
+        && data
+            .inventory
+            .first()
+            .and_then(|slot| slot.as_ref())
+            .and_then(|stack| heating::combustible(assets, stack))
+            .and_then(|props| props.burn_temperature)
+            .unwrap_or(0)
+            > 200
+}
+
+/// Idle `BEBehaviorBurning` attributes for a pile: not burning, fire and fuel
+/// at the pile's own position.
+fn push_idle_burning_behavior(tree: &mut Vec<(String, Attr)>, pos: (i32, i32, i32)) {
+    tree.push(("remainingBurnDuration".to_string(), Attr::Float(0.0)));
+    tree.push(("startDuration".to_string(), Attr::Float(0.0)));
+    tree.push(("isBurning".to_string(), Attr::Bool(false)));
+    for prefix in ["firepos", "fuelpos"] {
+        tree.push((format!("{prefix}X"), Attr::Int(pos.0)));
+        tree.push((format!("{prefix}Y"), Attr::Int(pos.1)));
+        tree.push((format!("{prefix}Z"), Attr::Int(pos.2)));
+    }
 }
 
 fn tree_bool(tree: &Tree, key: &str) -> Option<bool> {

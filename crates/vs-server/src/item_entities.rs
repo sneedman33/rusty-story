@@ -6,9 +6,8 @@
 //! emits `EntitySpawn` / `EntityPosition` / `EntityDespawn` packets. Pickup is
 //! server-authoritative: a nearby player receives the stack into the first
 //! fitting inventory slot, then the entity is removed for everyone.
-//!
-//! missing feature: ground items are in-memory only and vanish on restart.
-//! See `docs/missing-features.md`.
+//! Ground items are saved with the world (`persistence::SavedItem`) and
+//! restored on startup.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};

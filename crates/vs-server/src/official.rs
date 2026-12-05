@@ -11,9 +11,10 @@
 //! `playerdata` rows are imported for players the Rust world has not seen yet
 //! (spawn point, game mode, move speed and player inventories).
 //!
-//! missing feature: saved non-player entities, simulated block entities,
-//! non-overworld dimensions, older chunk formats and modded block/item classes
-//! are not imported. See `docs/missing-features.md`.
+//! Saved non-player entities and block entities are imported as well.
+//!
+//! missing feature: non-overworld dimensions, older chunk formats and modded
+//! block/item classes are not imported. See `docs/missing-features.md`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;

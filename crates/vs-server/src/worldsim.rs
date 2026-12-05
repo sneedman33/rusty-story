@@ -40,6 +40,20 @@ pub(crate) struct RoomInfo {
     pub non_cooling_wall_count: i32,
     pub is_small_room: bool,
     pub fully_loaded: bool,
+    /// `Room.Location` (inclusive absolute block bounds).
+    pub min: (i32, i32, i32),
+    pub max: (i32, i32, i32),
+}
+
+impl RoomInfo {
+    /// `Cuboidi.SizeX/Y/Z` (`Max - Min`, not inclusive).
+    pub fn location_size(&self) -> (i32, i32, i32) {
+        (
+            self.max.0 - self.min.0,
+            self.max.1 - self.min.1,
+            self.max.2 - self.min.2,
+        )
+    }
 }
 
 fn add_room_wall_retention(
@@ -2076,7 +2090,14 @@ impl WorldSim {
             non_cooling_wall_count,
             is_small_room: is_cellar && exit_count == 0,
             fully_loaded,
+            min: (base.0 + min.0, base.1 + min.1, base.2 + min.2),
+            max: (base.0 + max.0, base.1 + max.1, base.2 + max.2),
         }
+    }
+
+    /// `RoomRegistry.GetRoomForPosition` for an arbitrary block position.
+    pub(crate) fn room_for_position(&self, state: &ServerState, pos: (i32, i32, i32)) -> RoomInfo {
+        self.room_info_at(state, pos, false)
     }
 
     fn roomness_at(
@@ -3189,6 +3210,15 @@ impl WorldSim {
         if !state.config.allow_fire_spread {
             self.schedule(pos, TickKind::Fire, 2);
             return;
+        }
+        // `BEBehaviorBurning.SpreadTo` ignites an idle neighbouring pile
+        // (`BlockEntityGroundStorage.TryIgnite`) instead of placing fire.
+        let hours = state.world.total_seconds() as f64 / 3600.0;
+        for (dx, dy, dz) in [(0, 0, -1), (1, 0, 0), (0, 0, 1), (-1, 0, 0), (0, 1, 0), (0, -1, 0)] {
+            let target = (pos.0 + dx, pos.1 + dy, pos.2 + dz);
+            if self.rand_f64() < 0.05 {
+                state.stations.try_ignite_ground_storage(assets, target, hours);
+            }
         }
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             let target = (pos.0 + dx, pos.1, pos.2 + dz);
