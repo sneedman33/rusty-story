@@ -429,11 +429,16 @@ startup warning; the comment explains the missing subsystem.
   in-world slot/hit/rotation rules. Chiseled/microblock cuboids, collision,
   placement, drops and voxel packet 1010 edits are simulated. Chisel flip
   (tool mode 5, mirrored across the axis orthogonal to the player's facing)
-  and rename (packet 1002) are implemented. `snowcuboids` geometry from
-  `BEBehaviorMicroblockSnowCover` is preserved and transformed with the
-  chisel shape, but the accumulation behavior that grows/removes that snow is
-  not simulated; decor faces and other specialized block entities are still
-  partial. Support beams are simulated: the client `beamplacer` channel (21)
+  and rename (packet 1002) are implemented. Microblock snow cover follows
+  `BlockMicroBlock`/`BEBehaviorMicroblockSnowCover`: accumulation exchanges
+  `chiseledblock`/`microblock` to their `-snow` variant (keeping the shape)
+  when the top face is almost solid, the snow level reads 0.5, voxel edits
+  rebuild `snowcuboids`/`groundSnowCuboids` with the vanilla greedy scan,
+  rotation transforms both lists, a flip clears them and uncovers the block,
+  a non-rain-permeable block above uncovers it, ground snow is dropped when
+  the block below loses its solid top, and covered blocks melt one level per
+  game tick above 4 °C. Decor faces and other specialized block entities are
+  still partial. Support beams are simulated: the client `beamplacer` channel (21)
   drives begin/complete placement with 4x4 or Ctrl 16x16 grid snapping,
   Shift 15-degree rotation snapping and the 20-block length cap; segments
   append to `BlockSupportBeam` and chiseled block entities, consume

@@ -22022,6 +22022,13 @@ async fn handle_microblock_packet(
                 .clamp(0, 6);
             let mut removed = false;
             let mut changed = false;
+            let mut flipped = false;
+            // `BEBehaviorMicroblockSnowCover.buildSnowCuboids` looks at the
+            // microblock directly above.
+            let above_cuboids = state
+                .world
+                .microblock_at((pos.0, pos.1 + 1, pos.2))
+                .map(|above| above.cuboids);
             let result = state.world.with_microblock_mut(pos, |micro| {
                 if !is_break && tool_mode == 4 {
                     micro.rotate_model(90);
@@ -22035,6 +22042,7 @@ async fn handle_microblock_packet(
                         _ => 0,
                     };
                     micro.flip(mirror);
+                    flipped = true;
                     return Some(());
                 }
                 if !is_break && tool_mode == 6 {
@@ -22073,6 +22081,8 @@ async fn handle_microblock_packet(
                 }
                 if ok {
                     changed = true;
+                    // `RebuildCuboidList` -> `IMicroblockBehavior.RebuildCuboidList`.
+                    micro.build_snow_cuboids(above_cuboids.as_deref());
                 }
                 Some(())
             });
@@ -22089,7 +22099,15 @@ async fn handle_microblock_packet(
                 }
                 return Ok(true);
             }
-            if changed || is_break || tool_mode == 4 {
+            if flipped {
+                // A flip drops the snow cover and exchanges to `notSnowCovered`.
+                if let Some(plain) = crate::snow::microblock_variant(assets, id, 0) {
+                    if plain != id {
+                        crate::worldsim::exchange_microblock(state, pos, plain);
+                    }
+                }
+            }
+            if changed || is_break || tool_mode == 4 || flipped {
                 if let Some(micro) = state.world.microblock_at(pos) {
                     let entity = crate::microblock::block_entity(pos, &classname, &micro);
                     let frame: Arc<[u8]> = packets::frame(
@@ -38756,6 +38774,71 @@ mod tests {
             Some(10.0)
         );
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn chiseled_block_snow_cover_exchanges_and_clears() {
+        let (state, dir) = real_asset_state("microblock-snow");
+        let assets = state.assets.as_ref().unwrap();
+        let block = |code: &str| {
+            assets
+                .block_by_code(code)
+                .and_then(|block| block.block_id)
+                .unwrap()
+        };
+        let chisel = block("chiseledblock");
+        let chisel_snow = block("chiseledblock-snow");
+        let granite = block("rock-granite");
+        assert_eq!(crate::snow::snow_level(assets, chisel), 0.0);
+        assert_eq!(crate::snow::snow_level(assets, chisel_snow), 0.5);
+        let layers = [block("snowlayer-1"), block("snowlayer-2"), block("snowlayer-3")];
+        // No `-snow2`/`-snow3` chiseled variants exist, so every level maps
+        // to `chiseledblock-snow`; zero maps back to the plain block.
+        assert_eq!(
+            crate::snow::snow_covered_variant(assets, chisel, 2.5, &layers),
+            Some(chisel_snow)
+        );
+        assert_eq!(
+            crate::snow::snow_covered_variant(assets, chisel_snow, 0.0, &layers),
+            Some(chisel)
+        );
+
+        let pos = (0, 101, 0);
+        state.world.set_block((0, 100, 0), granite);
+        state.world.set_block(pos, chisel);
+        let mut micro = crate::microblock::MicroblockState {
+            cuboids: vec![crate::microblock::pack_cuboid(0, 0, 0, 8, 8, 16, 0)],
+            materials: vec![granite],
+            ..Default::default()
+        };
+        micro.build_snow_cuboids(None);
+        state.world.set_microblock(pos, micro);
+
+        // Snow accumulation exchanges the block and keeps the shape.
+        crate::worldsim::exchange_microblock(&state, pos, chisel_snow);
+        assert_eq!(crate::blocks::effective_block_id(&state, pos), chisel_snow);
+        let kept = state.world.microblock_at(pos).expect("shape kept");
+        assert_eq!(kept.cuboids.len(), 1);
+        assert!(!kept.snow_cuboids.as_ref().unwrap().is_empty());
+        assert!(!kept.ground_snow_cuboids.as_ref().unwrap().is_empty());
+
+        // A non-rain-permeable block above uncovers the block.
+        state.world.set_block((0, 102, 0), granite);
+        state.worldsim.on_block_change(&state, (0, 102, 0));
+        assert_eq!(crate::blocks::effective_block_id(&state, pos), chisel);
+        let cleared = state.world.microblock_at(pos).unwrap();
+        assert!(cleared.snow_cuboids.as_ref().unwrap().is_empty());
+        assert!(cleared.ground_snow_cuboids.as_ref().unwrap().is_empty());
+        assert_eq!(cleared.cuboids.len(), 1);
+
+        // Ground snow is dropped once the block below stops being solid on top.
+        state.world.with_microblock_mut(pos, |micro| micro.build_snow_cuboids(None));
+        state.world.set_block((0, 100, 0), 0);
+        state.worldsim.on_block_change(&state, (0, 100, 0));
+        let micro = state.world.microblock_at(pos).unwrap();
+        assert!(micro.ground_snow_cuboids.as_ref().unwrap().is_empty());
+        assert!(!micro.snow_cuboids.as_ref().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

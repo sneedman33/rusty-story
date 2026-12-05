@@ -23,6 +23,12 @@ pub struct MicroblockState {
     /// `BEBehaviorMicroblockSnowCover` geometry. The visible snow block
     /// variant uses this to tesselate the snow layer over the chisel shape.
     pub snow_cuboids: Option<Vec<u32>>,
+    /// `BEBehaviorMicroblockSnowCover.GroundSnowCuboids`: snow resting on
+    /// the block below, inside the empty bottom voxel layer.
+    pub ground_snow_cuboids: Option<Vec<u32>>,
+    /// `BEBehaviorMicroblockSnowCover.aboveCuboids`: runtime-only cache of
+    /// the microblock above, captured by the previous snow rebuild.
+    pub above_cuboids_cache: Option<Vec<u32>>,
     /// Model rotation in degrees, vanilla stores `(rotation + 360) << 10`.
     pub rotation: i32,
     pub block_name: String,
@@ -152,6 +158,9 @@ impl MicroblockState {
                     long_array(tree, "snowcuboids")
                         .map(|values| values.into_iter().map(|value| value as u32).collect())
                 }),
+            ground_snow_cuboids: int_array(tree, "groundSnowCuboids")
+                .map(|values| values.into_iter().map(|value| value as u32).collect()),
+            above_cuboids_cache: None,
             rotation,
             block_name: tree
                 .iter()
@@ -184,9 +193,21 @@ impl MicroblockState {
         if self.decor_rot != 0 {
             tree.push(("decorRot".to_string(), Attr::Int(self.decor_rot)));
         }
-        if let Some(snow) = &self.snow_cuboids {
+        // `BEBehaviorMicroblockSnowCover.ToTreeAttributes` writes each list
+        // only when it is non-empty.
+        if let Some(snow) = self.snow_cuboids.as_ref().filter(|list| !list.is_empty()) {
             tree.push((
                 "snowcuboids".to_string(),
+                Attr::IntArray(snow.iter().map(|value| *value as i32).collect()),
+            ));
+        }
+        if let Some(snow) = self
+            .ground_snow_cuboids
+            .as_ref()
+            .filter(|list| !list.is_empty())
+        {
+            tree.push((
+                "groundSnowCuboids".to_string(),
                 Attr::IntArray(snow.iter().map(|value| *value as i32).collect()),
             ));
         }
@@ -245,7 +266,10 @@ impl MicroblockState {
 
     pub fn drop_item_stack(&self, block_id: i32) -> proto::ItemStack {
         let mut tree = self.to_tree();
-        tree.retain(|(key, _)| !matches!(key.as_str(), "posx" | "posy" | "posz" | "snowcuboids"));
+        tree.retain(|(key, _)| !matches!(
+                key.as_str(),
+                "posx" | "posy" | "posz" | "snowcuboids" | "groundSnowCuboids"
+            ));
         proto::ItemStack {
             item_class: Some(0),
             item_id: Some(block_id),
@@ -486,11 +510,144 @@ impl MicroblockState {
         for cuboid in &mut self.cuboids {
             *cuboid = flip_one(*cuboid);
         }
-        if let Some(snow) = &mut self.snow_cuboids {
-            for cuboid in snow {
-                *cuboid = flip_one(*cuboid);
+        // `BEBehaviorMicroblockSnowCover.RotateModel` with a flip axis drops
+        // both snow lists; the caller exchanges to the uncovered block.
+        self.clear_snow();
+    }
+
+    /// `BlockEntityMicroBlock.sideAlmostSolid[face]` as computed by
+    /// `RebuildCuboidList`: at most 32 of the 256 edge voxels on that face
+    /// are missing. Face order is N, E, S, W, U, D.
+    pub fn side_almost_solid(&self, face: usize) -> bool {
+        let grid = self.voxel_grid();
+        let mut missing = 0;
+        for a in 0..16usize {
+            for b in 0..16usize {
+                let (x, y, z) = match face {
+                    0 => (a, b, 0),
+                    1 => (15, b, a),
+                    2 => (a, b, 15),
+                    3 => (0, b, a),
+                    4 => (a, 15, b),
+                    _ => (a, 0, b),
+                };
+                if grid[x + z * 16 + y * 256] == 0 {
+                    missing += 1;
+                }
             }
         }
+        missing <= 32
+    }
+
+    /// Drop all snow geometry (`SnowCuboids`/`GroundSnowCuboids.Clear()`).
+    pub fn clear_snow(&mut self) {
+        self.snow_cuboids = Some(Vec::new());
+        self.ground_snow_cuboids = Some(Vec::new());
+    }
+
+    /// `BEBehaviorMicroblockSnowCover.buildSnowCuboids`, run from
+    /// `RebuildCuboidList` after every voxel edit. `above` holds the voxel
+    /// cuboids of a microblock directly above, if any. Like vanilla, the
+    /// growth test reads the above-cuboids captured by the previous rebuild,
+    /// and the fresh capture only happens when a top-layer cell starts a run.
+    pub fn build_snow_cuboids(&mut self, above: Option<&[u32]>) {
+        let grid = self.voxel_grid();
+        let filled = |x: usize, y: usize, z: usize| grid[x + z * 16 + y * 256] != 0;
+        let above_cache = self.above_cuboids_cache.clone().map(|list| {
+            list.into_iter()
+                .map(unpack_cuboid)
+                .collect::<Vec<_>>()
+        });
+        let above_blocks = |x: usize, z: usize| {
+            above_cache.as_ref().is_some_and(|list| {
+                list.iter().any(|&(x1, y1, z1, x2, y2, z2, _)| {
+                    let (x, z) = (x as u8, z as u8);
+                    x >= x1 && x < x2 && 0 >= y1 && 0 < y2 && z >= z1 && z < z2
+                })
+            })
+        };
+        let mut visited = [[false; 16]; 16];
+        let mut snow = Vec::new();
+        let mut ground_snow = Vec::new();
+        let mut new_above: Option<Vec<u32>> = None;
+        for dy in (0..16usize).rev() {
+            for dx in 0..16usize {
+                for dz in 0..16usize {
+                    if visited[dx][dz] {
+                        continue;
+                    }
+                    let ground = dy == 0 && !filled(dx, dy, dz);
+                    if !ground && !filled(dx, dy, dz) {
+                        continue;
+                    }
+                    if dy == 15 && new_above.is_none() {
+                        if let Some(above) = above {
+                            new_above = Some(above.to_vec());
+                        }
+                    }
+                    let (x1, z1) = (dx, dz);
+                    let (mut x2, mut z2) = (dx, dz);
+                    loop {
+                        let mut grew = false;
+                        // TrySnowableSurfaceGrowX
+                        if x2 <= 15
+                            && (z1..z2).all(|z| {
+                                let z = z.min(15);
+                                !above_blocks(x2, z)
+                                    && filled(x2, dy, z) != ground
+                                    && !visited[x2][z]
+                                    && !(dy < 15 && filled(x2, dy + 1, z))
+                            })
+                        {
+                            x2 += 1;
+                            grew = true;
+                        }
+                        // TrySnowableSurfaceGrowZ
+                        if z2 <= 15
+                            && (x1..x2).all(|x| {
+                                let x = x.min(15);
+                                !above_blocks(x, z2)
+                                    && filled(x, dy, z2) != ground
+                                    && !visited[x][z2]
+                                    && !(dy < 15 && filled(x, dy + 1, z2))
+                            })
+                        {
+                            z2 += 1;
+                            grew = true;
+                        }
+                        if !grew {
+                            break;
+                        }
+                    }
+                    if x2 == x1 || z2 == z1 {
+                        continue;
+                    }
+                    for row in visited.iter_mut().take(x2).skip(x1) {
+                        for cell in row.iter_mut().take(z2).skip(z1) {
+                            *cell = true;
+                        }
+                    }
+                    let packed = pack_cuboid(
+                        x1 as u8,
+                        dy as u8,
+                        z1 as u8,
+                        x2 as u8,
+                        (dy + 1) as u8,
+                        z2 as u8,
+                        0,
+                    );
+                    if ground {
+                        ground_snow.push(packed);
+                    } else {
+                        snow.push(packed);
+                    }
+                    break;
+                }
+            }
+        }
+        self.above_cuboids_cache = new_above;
+        self.snow_cuboids = Some(snow);
+        self.ground_snow_cuboids = Some(ground_snow);
     }
 
     pub fn rotate_model(&mut self, degrees: i32) {
@@ -512,8 +669,11 @@ impl MicroblockState {
             grid = next;
         }
         self.cuboids = cuboids_from_grid(&grid);
-        if let Some(snow) = &mut self.snow_cuboids {
-            for cuboid in snow {
+        for list in [&mut self.snow_cuboids, &mut self.ground_snow_cuboids]
+            .into_iter()
+            .flatten()
+        {
+            for cuboid in list {
                 *cuboid = rotate_cuboid_y(*cuboid, degrees);
             }
         }
@@ -718,26 +878,100 @@ mod tests {
     }
 
     #[test]
-    fn snow_cuboids_round_trip_and_follow_flip_and_rotation() {
+    fn snow_cuboids_round_trip_rotate_and_clear_on_flip() {
         let mut state = MicroblockState {
             cuboids: vec![pack_cuboid(0, 0, 0, 4, 16, 8, 0)],
             materials: vec![1],
             snow_cuboids: Some(vec![pack_cuboid(0, 8, 0, 16, 16, 16, 0)]),
+            ground_snow_cuboids: Some(vec![pack_cuboid(4, 0, 0, 16, 1, 16, 0)]),
             ..Default::default()
         };
         let tree = state.to_tree();
         let restored = MicroblockState::from_tree(&tree, 1).unwrap();
         assert_eq!(restored.snow_cuboids, state.snow_cuboids);
-        state.flip(0);
-        assert_eq!(
-            unpack_cuboid(state.snow_cuboids.as_ref().unwrap()[0]),
-            (0, 8, 0, 16, 16, 16, 0)
-        );
+        assert_eq!(restored.ground_snow_cuboids, state.ground_snow_cuboids);
+        let dropped = state.drop_item_stack(1);
+        let (dropped_tree, _) = treeattr::decode(dropped.attributes.as_deref().unwrap()).unwrap();
+        assert!(dropped_tree
+            .iter()
+            .all(|(key, _)| key != "snowcuboids" && key != "groundSnowCuboids"));
         state.rotate_model(90);
         assert_eq!(
             unpack_cuboid(state.snow_cuboids.as_ref().unwrap()[0]),
             (0, 8, 0, 16, 16, 16, 0)
         );
+        assert_eq!(
+            unpack_cuboid(state.ground_snow_cuboids.as_ref().unwrap()[0]),
+            (0, 0, 4, 16, 1, 16, 0)
+        );
+        state.flip(0);
+        assert_eq!(state.snow_cuboids.as_deref(), Some(&[][..]));
+        assert_eq!(state.ground_snow_cuboids.as_deref(), Some(&[][..]));
+        // Empty lists are not written.
+        assert!(state
+            .to_tree()
+            .iter()
+            .all(|(key, _)| key != "snowcuboids" && key != "groundSnowCuboids"));
+    }
+
+    #[test]
+    fn build_snow_cuboids_matches_vanilla_greedy_scan() {
+        // A half slab (y 0..8) over the west half of the block.
+        let mut state = MicroblockState {
+            cuboids: vec![pack_cuboid(0, 0, 0, 8, 8, 16, 0)],
+            materials: vec![1],
+            ..Default::default()
+        };
+        state.build_snow_cuboids(None);
+        // The slab top layer is one snow run, the empty east bottom layer is
+        // ground snow.
+        let snow: Vec<_> = state
+            .snow_cuboids
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|packed| unpack_cuboid(*packed))
+            .collect();
+        assert_eq!(snow, vec![(0, 7, 0, 8, 8, 16, 0)]);
+        let ground: Vec<_> = state
+            .ground_snow_cuboids
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|packed| unpack_cuboid(*packed))
+            .collect();
+        assert_eq!(ground, vec![(8, 0, 0, 16, 1, 16, 0)]);
+
+        // A full cube is one top cuboid; nothing reaches the ground.
+        let mut cube = MicroblockState::full_cube(1);
+        cube.build_snow_cuboids(None);
+        assert_eq!(
+            cube.snow_cuboids
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|packed| unpack_cuboid(*packed))
+                .collect::<Vec<_>>(),
+            vec![(0, 15, 0, 16, 16, 16, 0)]
+        );
+        assert!(cube.ground_snow_cuboids.as_ref().unwrap().is_empty());
+
+        // The above-cuboid cache only takes effect from the next rebuild.
+        let above = [pack_cuboid(0, 0, 0, 16, 4, 8, 0)];
+        cube.build_snow_cuboids(Some(&above));
+        assert_eq!(cube.snow_cuboids.as_ref().unwrap().len(), 1);
+        cube.build_snow_cuboids(Some(&above));
+        let covered: Vec<_> = cube
+            .snow_cuboids
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|packed| unpack_cuboid(*packed))
+            .collect();
+        // The start cell (0,0) still begins a run, but no growth passes
+        // under the above shape; the run is abandoned at zero width and the
+        // free half z 8..16 forms the next cuboid.
+        assert!(covered.iter().all(|c| c.2 >= 8 || c.5 <= 8));
     }
 
 }

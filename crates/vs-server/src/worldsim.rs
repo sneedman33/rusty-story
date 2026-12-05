@@ -1420,6 +1420,11 @@ impl WorldSim {
                 self.schedule(neighbor, TickKind::Support, 1);
             }
         }
+        // `BlockMicroBlock.OnNeighbourBlockChange` only reacts to the block
+        // directly above or below.
+        for dy in [1, -1] {
+            microblock_snow_neighbour_change(state, (pos.0, pos.1 + dy, pos.2), pos);
+        }
     }
 
     /// Advance scheduled work. Call at 10 Hz.
@@ -1623,6 +1628,10 @@ impl WorldSim {
         }
         if is_snow_or_ice(assets, id) {
             self.melt_tick(state, assets, pos, id);
+            return;
+        }
+        if crate::snow::is_microblock_class(class) {
+            microblock_melt_tick(state, assets, pos, id);
             return;
         }
         // `BlockWater.ShouldReceiveServerGameTicks` / `OnServerGameTick`.
@@ -5441,6 +5450,150 @@ fn is_snow_coverable(block: &proto::BlockType) -> bool {
         return false;
     }
     block.matter_state != Some(1)
+}
+
+/// Send the chiseled block entity tree to nearby players.
+pub(crate) fn broadcast_microblock(state: &ServerState, pos: (i32, i32, i32)) {
+    let Some(assets) = state.assets.as_deref() else {
+        return;
+    };
+    let id = effective_block_id(state, pos);
+    let Some(classname) = assets.block(id).and_then(|block| block.entity_class.clone()) else {
+        return;
+    };
+    let Some(micro) = state.world.microblock_at(pos) else {
+        return;
+    };
+    let entity = crate::microblock::block_entity(pos, &classname, &micro);
+    let frame: Arc<[u8]> = packets::frame(
+        &packets::block_entities(vec![entity]),
+        state.config.compress_packets(),
+    )
+    .into();
+    state.world.broadcast_around(center(pos), 64.0, frame, None);
+}
+
+/// `IBlockAccessor.ExchangeBlock` for a chiseled block: keep the shape,
+/// change the id and tell clients.
+pub(crate) fn exchange_microblock(state: &ServerState, pos: (i32, i32, i32), id: i32) {
+    state.world.exchange_block(pos, id);
+    state.world.broadcast_block_edit(pos, id, None);
+}
+
+/// `Block.SideIsSolid` including the `BlockMicroBlock` override, which
+/// reads the block entity's `sideAlmostSolid`.
+fn side_solid_at(
+    state: &ServerState,
+    assets: &AssetRegistry,
+    pos: (i32, i32, i32),
+    face: usize,
+) -> bool {
+    let id = effective_block_id(state, pos);
+    let class = assets
+        .block(id)
+        .and_then(|block| block.blockclass.as_deref())
+        .unwrap_or("");
+    if crate::snow::is_microblock_class(class) {
+        return state
+            .world
+            .microblock_at(pos)
+            .is_some_and(|micro| micro.side_almost_solid(face));
+    }
+    side_solid(assets, id, face)
+}
+
+/// `BlockMicroBlock.OnNeighbourBlockChange` snow handling.
+pub(crate) fn microblock_snow_neighbour_change(
+    state: &ServerState,
+    pos: (i32, i32, i32),
+    neib: (i32, i32, i32),
+) {
+    if pos.0 != neib.0 || pos.2 != neib.2 {
+        return;
+    }
+    let Some(assets) = state.assets.as_deref() else {
+        return;
+    };
+    let id = effective_block_id(state, pos);
+    let class = assets
+        .block(id)
+        .and_then(|block| block.blockclass.as_deref())
+        .unwrap_or("");
+    if !crate::snow::is_microblock_class(class) {
+        return;
+    }
+    let Some(micro) = state.world.microblock_at(pos) else {
+        return;
+    };
+    let has = |list: &Option<Vec<u32>>| list.as_ref().is_some_and(|list| !list.is_empty());
+    let mut mark_dirty = false;
+    if pos.1 + 1 == neib.1 {
+        let neib_id = effective_block_id(state, neib);
+        let rain_permeable = neib_id == 0
+            || assets
+                .block(neib_id)
+                .and_then(|block| block.rain_permeable)
+                .unwrap_or(0)
+                != 0;
+        if !rain_permeable {
+            let level = assets
+                .block(id)
+                .and_then(|block| block.code.as_deref())
+                .map(crate::snow::microblock_cover_level)
+                .unwrap_or(0);
+            mark_dirty =
+                level != 0 || has(&micro.snow_cuboids) || has(&micro.ground_snow_cuboids);
+            if let Some(plain) = crate::snow::microblock_variant(assets, id, 0) {
+                if plain != id {
+                    exchange_microblock(state, pos, plain);
+                    mark_dirty = true;
+                }
+            }
+            state.world.with_microblock_mut(pos, |micro| micro.clear_snow());
+        }
+    } else if !micro.side_almost_solid(5) {
+        if !side_solid_at(state, assets, neib, 4) {
+            mark_dirty = has(&micro.ground_snow_cuboids);
+            state.world.with_microblock_mut(pos, |micro| {
+                micro.ground_snow_cuboids = Some(Vec::new());
+            });
+        } else {
+            mark_dirty = true;
+        }
+    }
+    if mark_dirty {
+        broadcast_microblock(state, pos);
+    }
+}
+
+/// `Block.ShouldReceiveServerGameTicks` + `BlockMicroBlock.OnServerGameTick`
+/// "melt": a snow-covered chiseled block steps down one cover level once the
+/// temperature is above 4 °C.
+fn microblock_melt_tick(
+    state: &ServerState,
+    assets: &AssetRegistry,
+    pos: (i32, i32, i32),
+    id: i32,
+) {
+    if !state.climate().snow_accum {
+        return;
+    }
+    let level = assets
+        .block(id)
+        .and_then(|block| block.code.as_deref())
+        .map(crate::snow::microblock_cover_level)
+        .unwrap_or(0);
+    if level == 0 {
+        return;
+    }
+    if state.climate().sample(state, center(pos)).temperature <= 4.0 {
+        return;
+    }
+    let Some(next) = crate::snow::microblock_variant(assets, id, level - 1) else {
+        return;
+    };
+    exchange_microblock(state, pos, next);
+    broadcast_microblock(state, pos);
 }
 
 fn is_snow_or_ice(assets: &AssetRegistry, id: i32) -> bool {

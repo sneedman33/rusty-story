@@ -304,7 +304,7 @@ impl SnowAccum {
                         update = Some((pos, new_block));
                     }
                 }
-            } else if allow_snow_coverage(assets, block) {
+            } else if allow_snow_coverage(state, assets, pos, block) {
                 if up_block != 0 {
                     if let Some(new_block) =
                         snow_covered_variant(assets, up_block, desired_snow, &layer_ids)
@@ -500,6 +500,10 @@ pub fn snow_level(assets: &vs_assets::AssetRegistry, id: i32) -> f32 {
             .and_then(|value| value.parse::<f32>().ok())
             .unwrap_or(1.0);
     }
+    if is_microblock_class(class) {
+        // `BlockMicroBlock.GetSnowLevel`: 0.5 when covered, else 0.
+        return if microblock_cover_level(code) > 0 { 0.5 } else { 0.0 };
+    }
     for (token, level) in [("snow3", 3.0), ("snow2", 2.0), ("snow", 1.0)] {
         if code.split('-').any(|part| part == token) {
             return level;
@@ -508,7 +512,55 @@ pub fn snow_level(assets: &vs_assets::AssetRegistry, id: i32) -> f32 {
     0.0
 }
 
-fn allow_snow_coverage(assets: &vs_assets::AssetRegistry, id: i32) -> bool {
+pub(crate) fn is_microblock_class(class: &str) -> bool {
+    matches!(class, "BlockMicroBlock" | "BlockChisel")
+}
+
+/// Snow level a microblock variant code carries (`BlockMicroBlock.OnLoaded`
+/// sets `snowLevel` 1/2/3 for the `-snow`, `-snow2`, `-snow3` codes).
+pub(crate) fn microblock_cover_level(code: &str) -> i32 {
+    let path = code.rsplit(':').next().unwrap_or(code);
+    match path.split_once('-').map(|(_, rest)| rest) {
+        Some("snow") => 1,
+        Some("snow2") => 2,
+        Some("snow3") => 3,
+        _ => 0,
+    }
+}
+
+/// `BlockMicroBlock.OnLoaded` variant lookup: `FirstCodePart()` plus
+/// `""`, `-snow`, `-snow2` or `-snow3`.
+pub(crate) fn microblock_variant(
+    assets: &vs_assets::AssetRegistry,
+    id: i32,
+    level: i32,
+) -> Option<i32> {
+    let code = assets.block(id)?.code.as_deref()?;
+    let first = first_code_part(code)?;
+    let candidate = match level {
+        0 => first.to_string(),
+        1 => format!("{first}-snow"),
+        n => format!("{first}-snow{n}"),
+    };
+    assets.block_by_code(&candidate)?.block_id
+}
+
+fn allow_snow_coverage(
+    state: &ServerState,
+    assets: &vs_assets::AssetRegistry,
+    pos: (i32, i32, i32),
+    id: i32,
+) -> bool {
+    let class = assets
+        .block(id)
+        .and_then(|block| block.blockclass.as_deref())
+        .unwrap_or("");
+    if is_microblock_class(class) {
+        // `BlockMicroBlock.AllowSnowCoverage`: the BE's `sideAlmostSolid[UP]`.
+        if let Some(micro) = state.world.microblock_at(pos) {
+            return micro.side_almost_solid(4);
+        }
+    }
     assets
         .block(id)
         .and_then(|block| block.side_solid_flags.get(4))
@@ -517,7 +569,7 @@ fn allow_snow_coverage(assets: &vs_assets::AssetRegistry, id: i32) -> bool {
         != 0
 }
 
-fn snow_covered_variant(
+pub(crate) fn snow_covered_variant(
     assets: &vs_assets::AssetRegistry,
     id: i32,
     snow_level: f32,
@@ -526,6 +578,19 @@ fn snow_covered_variant(
     let block = assets.block(id)?;
     let code = block.code.as_deref().unwrap_or("");
     let class = block.blockclass.as_deref().unwrap_or("");
+    if is_microblock_class(class) {
+        // `Block.GetSnowCoveredVariant` over the microblock-specific
+        // `snowCovered1..3`/`notSnowCovered` set in `BlockMicroBlock.OnLoaded`.
+        microblock_variant(assets, id, 1)?;
+        for (threshold, level) in [(3.0, 3), (2.0, 2), (1.0, 1)] {
+            if snow_level >= threshold {
+                if let Some(variant) = microblock_variant(assets, id, level) {
+                    return Some(variant);
+                }
+            }
+        }
+        return microblock_variant(assets, id, 0);
+    }
     if class == "BlockSnowLayer" || code.starts_with("snowlayer-") {
         let level = snow_level as i32;
         if level <= 0 {
@@ -615,7 +680,16 @@ fn perform_snow_level_update(
     if here != 0 && !here_material_snow && !same_first_part {
         return;
     }
-    state.world.set_block_snow_silent(pos, new_block);
+    let here_class = here_block
+        .and_then(|block| block.blockclass.as_deref())
+        .unwrap_or("");
+    if is_microblock_class(here_class) {
+        // `BlockMicroBlock.PerformSnowLevelUpdate` exchanges the block and
+        // keeps the chiseled shape.
+        state.world.exchange_block(pos, new_block);
+    } else {
+        state.world.set_block_snow_silent(pos, new_block);
+    }
     state.world.broadcast_block_edit(pos, new_block, None);
 }
 

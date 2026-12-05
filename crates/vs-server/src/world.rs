@@ -3624,6 +3624,17 @@ impl World {
         self.set_block_impl(pos, id, false);
     }
 
+    /// `IBlockAccessor.ExchangeBlock`: swap the block id but keep the block
+    /// entity. Used for chiseled-block snow cover variants, whose shape lives
+    /// in the microblock state.
+    pub fn exchange_block(&self, pos: (i32, i32, i32), id: i32) {
+        let micro = self.microblock_at(pos);
+        self.set_block_impl(pos, id, false);
+        if let Some(micro) = micro {
+            self.set_microblock(pos, micro);
+        }
+    }
+
     fn set_block_impl(&self, pos: (i32, i32, i32), id: i32, reset_snow: bool) {
         let old_id = self.solid_block_no_state(pos);
         self.blocks
