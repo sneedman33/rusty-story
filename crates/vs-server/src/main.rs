@@ -1826,6 +1826,9 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
                     .broadcast_block_edit(pos, block_id, None);
                 generic_state.worldsim.on_block_change(&generic_state, pos);
             }
+            for landing in step.pile_landings {
+                crate::session::land_falling_coal_pile(&generic_state, landing);
+            }
             for (pos, damage) in step.impacts {
                 for player in generic_state.world.players() {
                     if !player.alive.load(std::sync::atomic::Ordering::Acquire) {

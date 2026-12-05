@@ -341,6 +341,8 @@ pub struct GenericEntity {
     raw_tree_len: Option<usize>,
     /// Remapped watched tree used in the client payload for opaque entities.
     raw_attributes: Option<Arc<[u8]>>,
+    /// `EntityBlockFalling.blockEntityAttributes` of a falling coal pile.
+    pile: Mutex<Option<FallingPile>>,
 }
 
 struct BoatLaunch {
@@ -393,7 +395,36 @@ pub struct GenericStep {
     pub block_edits: Vec<((i32, i32, i32), i32)>,
     /// (block position, damage) pairs for entities crushed by a falling block.
     pub impacts: Vec<((i32, i32, i32), f32)>,
+    /// Falling coal piles that landed (`OnFallOnto` merge, placement or
+    /// dropped contents).
+    pub pile_landings: Vec<PileLanding>,
+}
 
+/// The coal pile block entity tree a falling pile carries
+/// (`BlockEntityCoalPile.ToTreeAttributes`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FallingPile {
+    pub inventory: Vec<Option<proto::ItemStack>>,
+    pub burning: bool,
+    pub burn_start_hours: f64,
+    pub cokable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PileLandingKind {
+    /// `BlockCoalPile.CanAcceptFallOnto`: merge into the pile at `pos`.
+    Merge,
+    /// The pile block was placed at `pos`; restore its block entity.
+    Placed,
+    /// `DropItems`: the contents drop at `pos`.
+    Drop,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PileLanding {
+    pub pos: (i32, i32, i32),
+    pub kind: PileLandingKind,
+    pub pile: FallingPile,
 }
 
 #[derive(Clone, Default)]
@@ -2123,6 +2154,49 @@ impl GenericEntityManager {
         impact_damage_mul: f32,
         can_fall_sideways: bool,
     ) -> Option<GenericSpawn> {
+        self.spawn_inner(
+            code,
+            position,
+            block_code,
+            impact_damage_mul,
+            can_fall_sideways,
+            None,
+            None,
+        )
+    }
+
+    /// `BlockEntityCoalPile.TryPartialCollapse`: a falling coal pile that
+    /// carries `pile` and does not remove the block at `initial_pos`
+    /// (`DoRemoveBlock = false`).
+    pub fn spawn_falling_pile(
+        &self,
+        position: Position,
+        block_code: &str,
+        initial_pos: (i32, i32, i32),
+        pile: FallingPile,
+    ) -> Option<GenericSpawn> {
+        self.spawn_inner(
+            "blockfalling",
+            position,
+            Some(block_code),
+            0.0,
+            true,
+            Some(initial_pos),
+            Some(pile),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_inner(
+        &self,
+        code: &str,
+        position: Position,
+        block_code: Option<&str>,
+        impact_damage_mul: f32,
+        can_fall_sideways: bool,
+        initial_pos: Option<(i32, i32, i32)>,
+        pile: Option<FallingPile>,
+    ) -> Option<GenericSpawn> {
         let assets = self.assets.as_deref()?;
         let def = GenericDefinition::from_assets(assets, code)?;
         let block_code = if def.class == "EntityBlockfalling" {
@@ -2146,11 +2220,11 @@ impl GenericEntityManager {
         };
         let entity_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let tree = default_tree(&def, block_code.as_deref());
-        let initial_pos = (
+        let initial_pos = initial_pos.unwrap_or((
             position.x.floor() as i32,
             position.y.floor() as i32,
             position.z.floor() as i32,
-        );
+        ));
         let data = build_data(
             entity_id,
             &def,
@@ -2182,6 +2256,7 @@ impl GenericEntityManager {
             raw_tree_offset: None,
             raw_tree_len: None,
             raw_attributes: None,
+            pile: Mutex::new(pile),
         });
         let spawn_frame: Arc<[u8]> = packets::frame(
             &packets::entity_spawn(vec![proto::Entity {
@@ -2331,6 +2406,7 @@ impl GenericEntityManager {
             despawned: Vec::new(),
             block_edits: Vec::new(),
             impacts: Vec::new(),
+            pile_landings: Vec::new(),
         };
         let entities: Vec<Arc<GenericEntity>> = self
             .entities
@@ -2554,6 +2630,24 @@ impl GenericEntityManager {
                     next.y.floor() as i32,
                     next.z.floor() as i32,
                 );
+                let pile = entity.pile.lock().expect("falling pile lock").clone();
+                if let Some(pile) = pile.as_ref() {
+                    // `BlockCoalPile.CanAcceptFallOnto`: another coal pile
+                    // takes the falling one in (`OnFallOnto` -> `MergeWith`).
+                    if self.is_coal_pile_block(falling_pos) {
+                        result.pile_landings.push(PileLanding {
+                            pos: falling_pos,
+                            kind: PileLandingKind::Merge,
+                            pile: pile.clone(),
+                        });
+                        self.entities
+                            .write()
+                            .expect("generic entities lock")
+                            .remove(&entity.entity_id);
+                        result.despawned.push((entity.entity_id, next));
+                        continue;
+                    }
+                }
                 if entity.can_fall_sideways {
                     if let Some((dx, dz)) = self.falling_side_direction(&entity, falling_pos) {
                         next.x += f64::from(dx);
@@ -2631,7 +2725,23 @@ impl GenericEntityManager {
                             self.world.set_block(pos, block_id);
                             result.block_edits.push((pos, block_id));
                             placed_pos = Some(pos);
+                            if let Some(pile) = pile.clone() {
+                                result.pile_landings.push(PileLanding {
+                                    pos,
+                                    kind: PileLandingKind::Placed,
+                                    pile,
+                                });
+                            }
                         }
+                    }
+                }
+                if placed_pos.is_none() {
+                    if let Some(pile) = pile {
+                        result.pile_landings.push(PileLanding {
+                            pos: falling_pos,
+                            kind: PileLandingKind::Drop,
+                            pile,
+                        });
                     }
                 }
                 let impact_pos = placed_pos.unwrap_or((
@@ -2654,6 +2764,22 @@ impl GenericEntityManager {
             }
         }
         result
+    }
+
+    fn is_coal_pile_block(&self, pos: (i32, i32, i32)) -> bool {
+        let block = crate::blocks::effective_block_for(
+            &self.world,
+            self.assets.as_deref(),
+            self.flat,
+            self.ground_y,
+            pos,
+        );
+        block != 0
+            && self
+                .assets
+                .as_deref()
+                .and_then(|assets| assets.block(block))
+                .is_some_and(|block| block.blockclass.as_deref() == Some("BlockCoalPile"))
     }
 
     fn in_water(&self, position: Position) -> bool {
@@ -2893,6 +3019,7 @@ impl GenericEntityManager {
                     raw_tree_offset: None,
                     raw_tree_len: None,
                     raw_attributes: None,
+                    pile: Mutex::new(None),
                 });
                 self.entities
                     .write()
@@ -2972,6 +3099,7 @@ impl GenericEntityManager {
                 raw_tree_offset: Some(tree_offset),
                 raw_tree_len: Some(tree_len),
                 raw_attributes: entry.attributes.clone().map(Arc::from),
+                pile: Mutex::new(None),
             });
             self.entities
                 .write()

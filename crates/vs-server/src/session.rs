@@ -15355,6 +15355,304 @@ pub(crate) fn refresh_coal_pile(state: &ServerState, pos: (i32, i32, i32)) {
     }
 }
 
+fn coal_pile_stack(state: &ServerState, pos: (i32, i32, i32)) -> Option<proto::ItemStack> {
+    let station = state.stations.station(pos)?;
+    let data = station.data();
+    if data.kind != crate::stations::StationKind::CoalPile {
+        return None;
+    }
+    data.inventory.first().cloned().flatten()
+}
+
+fn is_coal_pile_block(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    let id = crate::blocks::effective_block_id(state, pos);
+    id != 0
+        && state
+            .assets
+            .as_deref()
+            .and_then(|assets| assets.block(id))
+            .is_some_and(|block| block.blockclass.as_deref() == Some("BlockCoalPile"))
+}
+
+/// `BlockCoalPile.GetLayercount`: the pile's layers capped at the fill
+/// level table (8), zero without a coal pile block entity.
+fn coal_pile_layer_count(state: &ServerState, pos: (i32, i32, i32)) -> i32 {
+    if !is_coal_pile_block(state, pos) {
+        return 0;
+    }
+    state
+        .stations
+        .station(pos)
+        .filter(|station| station.data().kind == crate::stations::StationKind::CoalPile)
+        .map_or(0, |station| crate::stations::coal_pile_layers(&station.data()).min(8))
+}
+
+/// `Block.Replaceable` with air counting as fully replaceable.
+fn block_replaceable_at(state: &ServerState, pos: (i32, i32, i32)) -> i32 {
+    let id = crate::blocks::effective_block_id(state, pos);
+    if id == 0 {
+        return 9999;
+    }
+    state
+        .assets
+        .as_deref()
+        .and_then(|assets| assets.block(id))
+        .and_then(|block| block.replacable)
+        .unwrap_or(0)
+}
+
+/// `BlockEntityCoalPile.TriggerPileChanged`: a pile more than four layers
+/// above a neighbouring free space or pile may shed two items sideways.
+pub(crate) fn trigger_coal_pile_changed(state: &ServerState, pos: (i32, i32, i32)) {
+    let Some(station) = state.stations.station(pos) else {
+        return;
+    };
+    let layers = {
+        let data = station.data();
+        if data.kind != crate::stations::StationKind::CoalPile {
+            return;
+        }
+        crate::stations::coal_pile_layers(&data)
+    };
+    const MAX_STEEPNESS: i32 = 4;
+    let below = (pos.0, pos.1 - 1, pos.2);
+    let below_is_pile = is_coal_pile_block(state, below);
+    let below_layers = coal_pile_layer_count(state, below);
+    for (dx, dz) in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
+        let npos = (pos.0 + dx, pos.1, pos.2 + dz);
+        let neighbour_pile = is_coal_pile_block(state, npos);
+        let neighbour_layers = coal_pile_layer_count(state, npos);
+        let nearby = if block_replaceable_at(state, npos) > 6000 {
+            layers - MAX_STEEPNESS
+        } else {
+            0
+        };
+        let nearby_pile = if neighbour_pile {
+            layers - neighbour_layers - MAX_STEEPNESS
+        } else {
+            0
+        };
+        let nbelow = (npos.0, npos.1 - 1, npos.2);
+        let nbelow_is_pile = is_coal_pile_block(state, nbelow);
+        let nbelow_layers = coal_pile_layer_count(state, nbelow);
+        let tall = if below_is_pile && nbelow_is_pile {
+            layers + below_layers - nbelow_layers - MAX_STEEPNESS
+        } else {
+            0
+        };
+        let collapsible = nearby.max(nearby_pile).max(tall);
+        if crate::world::world_random() < f64::from(collapsible as f32 / MAX_STEEPNESS as f32)
+            && try_coal_pile_partial_collapse(state, pos, (npos.0, npos.1 + 1, npos.2), 2)
+        {
+            break;
+        }
+    }
+}
+
+/// `BlockEntityCoalPile.TryPartialCollapse`: spawn a falling pile with
+/// `quantity` items of the pile at `pile_pos` at `pos`.
+fn try_coal_pile_partial_collapse(
+    state: &ServerState,
+    pile_pos: (i32, i32, i32),
+    pos: (i32, i32, i32),
+    quantity: i32,
+) -> bool {
+    let Some(station) = state.stations.station(pile_pos) else {
+        return false;
+    };
+    if coal_pile_stack(state, pile_pos)
+        .and_then(|stack| stack.stack_size)
+        .unwrap_or(0)
+        <= 0
+    {
+        return false;
+    }
+    if !state.config.allow_falling_blocks {
+        return false;
+    }
+    let replaceable_beneath = block_replaceable_at(state, (pos.0, pos.1 - 1, pos.2)) > 6000;
+    let replaceable_sideways = [(0, -1), (1, 0), (0, 1), (-1, 0)].into_iter().any(|(dx, dz)| {
+        block_replaceable_at(state, (pos.0 + dx, pos.1, pos.2 + dz)) >= 6000
+            && block_replaceable_at(state, (pos.0 + dx, pos.1 - 1, pos.2 + dz)) >= 6000
+    });
+    if !(replaceable_beneath || replaceable_sideways) || state.generic.falling_at(pos) {
+        return false;
+    }
+    let pile_block = crate::blocks::effective_block_id(state, pile_pos);
+    let Some(block_code) = state
+        .assets
+        .as_deref()
+        .and_then(|assets| assets.block(pile_block))
+        .and_then(|block| block.code.clone())
+    else {
+        return false;
+    };
+    let (pile, empty) = {
+        let mut data = station.data();
+        let Some(Some(stack)) = data.inventory.first_mut() else {
+            return false;
+        };
+        let own = stack.stack_size.unwrap_or(0);
+        let q = quantity.min(own);
+        let mut falling = stack.clone();
+        falling.stack_size = Some(q);
+        stack.stack_size = Some(own - q);
+        let empty = own - q <= 0;
+        if empty {
+            data.inventory[0] = None;
+        }
+        data.dirty = true;
+        (
+            crate::generic_entities::FallingPile {
+                inventory: vec![Some(falling)],
+                burning: data.gs_burning,
+                burn_start_hours: data.gs_burn_start_hours,
+                cokable: data.pile_cokable,
+            },
+            empty,
+        )
+    };
+    // `EntityBlockFalling` starts 0.01 below the block, then the pile
+    // lowers it by another 0.5.
+    let position = Position {
+        x: f64::from(pos.0) + 0.5,
+        y: f64::from(pos.1) - 0.01 - 0.5,
+        z: f64::from(pos.2) + 0.5,
+        ..Default::default()
+    };
+    if let Some(spawn) = state
+        .generic
+        .spawn_falling_pile(position, &block_code, pos, pile)
+    {
+        state
+            .world
+            .broadcast_around(spawn.position, 96.0, spawn.spawn_frame, None);
+    }
+    if empty {
+        remove_coal_pile_block(state, pile_pos);
+    } else {
+        refresh_coal_pile(state, pile_pos);
+    }
+    true
+}
+
+fn remove_coal_pile_block(state: &ServerState, pos: (i32, i32, i32)) {
+    state.world.set_block(pos, 0);
+    state.world.broadcast_block_edit(pos, 0, None);
+    state.worldsim.on_block_change(state, pos);
+    state.stations.remove(pos);
+    state.world.set_coal_pile_layers(pos, 0);
+}
+
+/// Applies a falling coal pile's landing: `BlockCoalPile.OnFallOnto`
+/// (`MergeWith`), `EntityBlockFalling.UpdateBlock` restoring the block
+/// entity tree, or `DropItems`.
+pub(crate) fn land_falling_coal_pile(
+    state: &ServerState,
+    landing: crate::generic_entities::PileLanding,
+) {
+    use crate::generic_entities::PileLandingKind;
+    let pos = landing.pos;
+    let pile = landing.pile;
+    match landing.kind {
+        PileLandingKind::Merge => merge_coal_pile(state, pos, &pile),
+        PileLandingKind::Placed => {
+            state.stations.remove(pos);
+            ensure_station_for_block(state, pos);
+            if let Some(station) = state.stations.station(pos) {
+                let mut data = station.data();
+                data.inventory = pile.inventory;
+                data.gs_burning = pile.burning;
+                data.gs_burn_start_hours = pile.burn_start_hours;
+                data.pile_cokable = pile.cokable;
+                data.dirty = true;
+            }
+            refresh_coal_pile(state, pos);
+        }
+        PileLandingKind::Drop => {
+            for stack in pile.inventory.into_iter().flatten() {
+                if stack.stack_size.unwrap_or(0) > 0 {
+                    spawn_station_drop(state, stack, pos, true);
+                }
+            }
+        }
+    }
+}
+
+/// `BlockEntityCoalPile.MergeWith`.
+fn merge_coal_pile(
+    state: &ServerState,
+    pos: (i32, i32, i32),
+    other: &crate::generic_entities::FallingPile,
+) {
+    let Some(station) = state.stations.station(pos) else {
+        return;
+    };
+    let Some(mut other) = other.inventory.first().cloned().flatten() else {
+        return;
+    };
+    {
+        let mut data = station.data();
+        if data.kind != crate::stations::StationKind::CoalPile {
+            return;
+        }
+        let Some(Some(own)) = data.inventory.first_mut() else {
+            return;
+        };
+        if own.stack_size.unwrap_or(0) <= 0 || !same_stack(&other, own) {
+            return;
+        }
+        let own_size = own.stack_size.unwrap_or(0);
+        let other_size = other.stack_size.unwrap_or(0);
+        let moved = other_size.min((crate::stations::COAL_PILE_MAX_STACK - own_size).max(0));
+        own.stack_size = Some(own_size + moved);
+        other.stack_size = Some(other_size - moved);
+        data.dirty = true;
+    }
+    if other.stack_size.unwrap_or(0) > 0 {
+        let up = (pos.0, pos.1 + 1, pos.2);
+        if block_replaceable_at(state, up) > 6000 {
+            construct_coal_pile_from(state, up, other);
+        }
+    }
+    refresh_coal_pile(state, pos);
+    trigger_coal_pile_changed(state, pos);
+}
+
+/// `BlockCoalPile.Construct` without a player: takes the default two items.
+fn construct_coal_pile_from(state: &ServerState, pos: (i32, i32, i32), mut slot: proto::ItemStack) {
+    let Some(block) = state
+        .assets
+        .as_deref()
+        .and_then(|assets| assets.block_by_code("coalpile"))
+        .and_then(|b| b.block_id)
+    else {
+        return;
+    };
+    if !block_is_replaceable_by(state, crate::blocks::effective_block_id(state, pos), block)
+        || !coal_pile_can_rest_on(state, (pos.0, pos.1 - 1, pos.2))
+    {
+        return;
+    }
+    state.world.set_block(pos, block);
+    state.world.broadcast_block_edit(pos, block, None);
+    state.worldsim.on_block_change(state, pos);
+    state.stations.remove(pos);
+    ensure_station_for_block(state, pos);
+    if let Some(station) = state.stations.station(pos) {
+        let mut data = station.data();
+        let size = slot.stack_size.unwrap_or(0);
+        slot.stack_size = Some(size.min(crate::stations::COAL_PILE_TAKE_QUANTITY));
+        if data.inventory.is_empty() {
+            data.inventory.push(None);
+        }
+        data.inventory[0] = Some(slot);
+        data.dirty = true;
+    }
+    refresh_coal_pile(state, pos);
+    play_coal_pile_sound(state, pos, None);
+}
+
 fn play_coal_pile_sound(state: &ServerState, pos: (i32, i32, i32), except: Option<i32>) {
     let pitch = 0.88 + crate::world::world_random() as f32 * 0.24;
     let frame: Arc<[u8]> = packets::frame(
@@ -15487,20 +15785,39 @@ fn coal_pile_player_interact<'a>(
     pos: (i32, i32, i32),
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool>> + Send + 'a>> {
     Box::pin(async move {
+        // `BlockEntityCoalPile.OnPlayerInteract`: a burning pile only reacts
+        // to Shift, then `TriggerPileChanged` runs after the base interact.
+        let burning = state.stations.station(pos).is_some_and(|station| {
+            let data = station.data();
+            data.kind == crate::stations::StationKind::CoalPile && data.gs_burning
+        });
+        if burning && !player.shift_key() {
+            return Ok(false);
+        }
+        let result = item_pile_player_interact(state, player, pos).await;
+        trigger_coal_pile_changed(state, pos);
+        result
+    })
+}
+
+/// `BlockEntityItemPile.OnPlayerInteract`.
+fn item_pile_player_interact<'a>(
+    state: &'a Arc<ServerState>,
+    player: &'a PlayerHandle,
+    pos: (i32, i32, i32),
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool>> + Send + 'a>> {
+    Box::pin(async move {
         let Some(station) = state.stations.station(pos) else {
             return Ok(false);
         };
         let shift = player.shift_key();
-        let (burning, pile) = {
+        let pile = {
             let data = station.data();
             if data.kind != crate::stations::StationKind::CoalPile {
                 return Ok(false);
             }
-            (data.gs_burning, data.inventory.first().cloned().flatten())
+            data.inventory.first().cloned().flatten()
         };
-        if burning && !shift {
-            return Ok(false);
-        }
         let above = (pos.0, pos.1 + 1, pos.2);
         if is_coal_pile_station(state, above) {
             return coal_pile_player_interact(state, player, above).await;
@@ -38763,6 +39080,121 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tall_coal_piles_shed_falling_piles_that_merge() {
+        let (state, dir) = real_asset_state("coal-pile-collapse");
+        let assets = state.assets.as_ref().unwrap();
+        let soil = assets
+            .block_by_code("soil-medium-normal")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        let coalpile = assets
+            .block_by_code("coalpile")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        let coal = assets
+            .item_by_code("ore-bituminouscoal")
+            .and_then(|item| item.item_id)
+            .unwrap();
+        let stack = |size| proto::ItemStack {
+            item_class: Some(1),
+            item_id: Some(coal),
+            stack_size: Some(size),
+            attributes: None,
+        };
+        let pile_size = |pos| {
+            state.stations.station(pos).and_then(|station| {
+                station.data().inventory[0]
+                    .as_ref()
+                    .and_then(|stack| stack.stack_size)
+            })
+        };
+        let make_pile = |pos, size| {
+            state.world.set_block(pos, coalpile);
+            ensure_station_for_block(&state, pos);
+            let station = state.stations.station(pos).unwrap();
+            {
+                let mut data = station.data();
+                if data.inventory.is_empty() {
+                    data.inventory.push(None);
+                }
+                data.inventory[0] = Some(stack(size));
+            }
+            refresh_coal_pile(&state, pos);
+        };
+        let settle = || {
+            for _ in 0..60 {
+                let step = state.generic.step(0.1);
+                for landing in step.pile_landings {
+                    land_falling_coal_pile(&state, landing);
+                }
+            }
+        };
+        for x in -3..=3 {
+            for z in -3..=3 {
+                state.world.set_block((x, 99, z), soil);
+            }
+        }
+        let pos = (0, 100, 0);
+        // Walls on three sides; the north side is open air.
+        for side in [(1, 100, 0), (-1, 100, 0), (0, 100, 1)] {
+            state.world.set_block(side, soil);
+        }
+        make_pile(pos, 16);
+        // Eight layers next to air: (8 - 4) / 4 = certain collapse.
+        trigger_coal_pile_changed(&state, pos);
+        assert_eq!(pile_size(pos), Some(14));
+        let north = (0, 100, -1);
+        assert!(state.generic.falling_at((0, 101, -1)));
+        settle();
+        assert_eq!(crate::blocks::effective_block_id(&state, north), coalpile);
+        assert_eq!(pile_size(north), Some(2), "the falling pile keeps its stack");
+        assert_eq!(state.world.coal_pile_layers(north), 1);
+
+        // A second falling pile lands on the first and merges into it.
+        state
+            .generic
+            .spawn_falling_pile(
+                Position { x: 0.5, y: 101.5, z: -0.5, ..Default::default() },
+                "coalpile",
+                (0, 102, -1),
+                crate::generic_entities::FallingPile {
+                    inventory: vec![Some(stack(4))],
+                    burning: false,
+                    burn_start_hours: 0.0,
+                    cokable: false,
+                },
+            )
+            .unwrap();
+        settle();
+        assert_eq!(pile_size(north), Some(6));
+        assert_eq!(crate::blocks::effective_block_id(&state, (0, 101, -1)), 0);
+
+        // Merging beyond 16 constructs a two-item pile above the full pile.
+        make_pile(north, 15);
+        state
+            .generic
+            .spawn_falling_pile(
+                Position { x: 0.5, y: 102.5, z: -0.5, ..Default::default() },
+                "coalpile",
+                (0, 103, -1),
+                crate::generic_entities::FallingPile {
+                    inventory: vec![Some(stack(6))],
+                    burning: false,
+                    burn_start_hours: 0.0,
+                    cokable: false,
+                },
+            )
+            .unwrap();
+        settle();
+        // The merge fills the pile to 16, then `TriggerPileChanged` sheds
+        // two of them to the open north side again.
+        assert_eq!(pile_size(north), Some(14));
+        assert_eq!(pile_size((0, 101, -1)), Some(2));
+        assert_eq!(pile_size((0, 100, -2)), Some(2));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn coal_pile_place_take_stack_and_collide() {
         let (state, dir) = real_asset_state("coal-pile-place");
         let assets = state.assets.as_ref().unwrap();
@@ -38779,6 +39211,10 @@ mod tests {
             .and_then(|item| item.item_id)
             .unwrap();
         state.world.set_block((0, 99, 0), soil);
+        // Walls keep the tall pile from shedding (`TriggerPileChanged`).
+        for side in [(1, 100, 0), (-1, 100, 0), (0, 100, 1), (0, 100, -1)] {
+            state.world.set_block(side, soil);
+        }
         let player = test_player_handle(&state, 1, 11, "Miner", "miner-uid");
         player.set_position(Position {
             x: 2.5,

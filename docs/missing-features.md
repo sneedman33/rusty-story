@@ -710,10 +710,17 @@ startup warning; the comment explains the missing subsystem.
   dispatch (`ai::collide`, fed by the creature physics tick and a 30 Hz
   remote-player sweep from the last to the received position) covers hot
   tool and ingot molds, burning forges and `BlockDamageOnTouch` spikes and
-  cacti (impact damage and the sprint-into roll). Not ported:
-  `TriggerPileChanged` partial collapse and `MergeWith` (both rely on
-  falling-block entities), and the server-side lift of a player standing
-  inside a growing pile (the client resolves that itself).
+  cacti (impact damage and the sprint-into roll). After every player
+  interaction and merge, `TriggerPileChanged` rolls `layers - 4` (against
+  open space, a lower neighbouring pile or a lower pile column) out of four
+  per side and `TryPartialCollapse` sheds two items as a falling pile
+  (`DoRemoveBlock = false`, may fall sideways) carrying the block-entity
+  state; it lands as a new pile, merges into a pile it hits
+  (`CanAcceptFallOnto`/`MergeWith`, overflow constructs a two-item pile
+  above) or drops its items. Not ported: the server-side lift of a player
+  standing inside a growing pile (the client resolves that itself), and a
+  falling pile's block-entity tree is neither sent to clients nor saved
+  with the entity.
 - **Cooking/firepits/ovens/barrels** — firepit fuel, temperature, item heating,
   direct open-fire smelting (meat and similar), cooking-pot cooking (four
   cooking slots, lowest-slot temperature, `GetMeltingDuration`, `CooksInto`,
