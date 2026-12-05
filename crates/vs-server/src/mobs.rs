@@ -7537,14 +7537,11 @@ impl MobManager {
                 .is_some_and(|(code, _)| states.iter().any(|state| wildcard_match(state, code))),
             ActivityCondition::Temperature { below, .. } => self
                 .world
-                .official()
-                .and_then(|official| {
-                    official.climate_at(
-                        position.x.floor() as i32,
-                        position.y.floor() as i32,
-                        position.z.floor() as i32,
-                    )
-                })
+                .climate_at(
+                    position.x.floor() as i32,
+                    position.y.floor() as i32,
+                    position.z.floor() as i32,
+                )
                 .is_some_and(|climate| f64::from(climate.worldgen_temperature) < *below),
             ActivityCondition::Month { months, .. } => {
                 let days_per_month = 9.0;
@@ -7715,20 +7712,17 @@ impl MobManager {
                 continue;
             }
             let near_water = self.near_water(center);
-            let official = self.world.official();
-            let climate = official.as_deref().and_then(|official| {
-                official.climate_at(
-                    center.x.floor() as i32,
-                    center.y.floor() as i32,
-                    center.z.floor() as i32,
-                )
-            });
-            let forest = official.as_deref().and_then(|official| {
-                official.forest_at(center.x.floor() as i32, center.z.floor() as i32)
-            });
-            let shrubs = official.as_deref().and_then(|official| {
-                official.shrub_at(center.x.floor() as i32, center.z.floor() as i32)
-            });
+            let climate = self.world.climate_at(
+                center.x.floor() as i32,
+                center.y.floor() as i32,
+                center.z.floor() as i32,
+            );
+            let forest = self
+                .world
+                .forest_at(center.x.floor() as i32, center.z.floor() as i32);
+            let shrubs = self
+                .world
+                .shrub_at(center.x.floor() as i32, center.z.floor() as i32);
             let mut candidates: Vec<(&Arc<MobDefinition>, f64)> = Vec::new();
             let grace_days = 5.0;
             let total_days = self.total_days();

@@ -2296,6 +2296,8 @@ pub struct World {
     dungeon_regions: RwLock<HashMap<(i32, i32), vs_worldgen::dungeons::DungeonRegionState>>,
     generated: RwLock<HashMap<(i32, i32), Arc<GeneratedChunkData>>>,
     official: RwLock<Option<Arc<crate::official::OfficialWorld>>>,
+    /// `GenMaps` region maps for the flat world.
+    flat_maps: RwLock<Option<Arc<crate::flatmaps::FlatRegionMaps>>>,
     /// Runtime rain-height overrides keyed by world (x, z). These mirror the
     /// vanilla map-chunk `RainHeightMap` after player edits.
     rain_heights: RwLock<HashMap<(i32, i32), u16>>,
@@ -2397,6 +2399,7 @@ impl World {
             dungeon_regions: RwLock::new(HashMap::new()),
             generated: RwLock::new(HashMap::new()),
             official: RwLock::new(None),
+            flat_maps: RwLock::new(None),
             rain_heights: RwLock::new(HashMap::new()),
             block_rain_permeable: RwLock::new(HashMap::new()),
             block_snow_level: RwLock::new(HashMap::new()),
@@ -2803,6 +2806,39 @@ impl World {
 
     pub fn official(&self) -> Option<Arc<crate::official::OfficialWorld>> {
         self.official.read().expect("official world lock").clone()
+    }
+
+    pub fn set_flat_maps(&self, maps: Arc<crate::flatmaps::FlatRegionMaps>) {
+        *self.flat_maps.write().expect("flat maps lock") = Some(maps);
+    }
+
+    pub fn flat_maps(&self) -> Option<Arc<crate::flatmaps::FlatRegionMaps>> {
+        self.flat_maps.read().expect("flat maps lock").clone()
+    }
+
+    /// Worldgen climate at a position, from the saved map region or, in the
+    /// flat world, from its generated `GenMaps` climate map.
+    pub fn climate_at(&self, x: i32, y: i32, z: i32) -> Option<crate::official::ClimateSample> {
+        if let Some(official) = self.official() {
+            return official.climate_at(x, y, z);
+        }
+        self.flat_maps()?.climate_at(x, y, z)
+    }
+
+    /// Forest density (0..1) from the region forest map.
+    pub fn forest_at(&self, x: i32, z: i32) -> Option<f32> {
+        if let Some(official) = self.official() {
+            return official.forest_at(x, z);
+        }
+        self.flat_maps()?.forest_at(x, z)
+    }
+
+    /// Shrub density (0..1) from the region bush map.
+    pub fn shrub_at(&self, x: i32, z: i32) -> Option<f32> {
+        if let Some(official) = self.official() {
+            return official.shrub_at(x, z);
+        }
+        self.flat_maps()?.shrub_at(x, z)
     }
 
     /// Install or replace the generated layers for one chunk column.

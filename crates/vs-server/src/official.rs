@@ -700,6 +700,93 @@ pub(crate) fn decode_int_array(data: &[u8]) -> Vec<i32> {
     IntArrayProto::decode(data).map(|array| array.items).unwrap_or_default()
 }
 
+/// Sample a region climate map at a world position. The map stores packed
+/// RGB bytes: temperature in red, rainfall in green.
+pub(crate) fn sample_climate_map(
+    data: &[i32],
+    size: i32,
+    top_left_padding: i32,
+    bottom_right_padding: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Option<ClimateSample> {
+    const REGION_SIZE: i32 = 512;
+    const SEA_LEVEL: i32 = 110;
+    let region_x = x.div_euclid(REGION_SIZE);
+    let region_z = z.div_euclid(REGION_SIZE);
+    let inner = size - top_left_padding - bottom_right_padding;
+    if inner <= 1 || data.len() < size as usize * size as usize {
+        return None;
+    }
+    // `IntDataMap2D.GetUnpaddedColorLerpedForNormalizedPos`: the normalized
+    // in-region coordinate is multiplied by the unpadded size and the two
+    // neighbouring cells (including the right/bottom padding) are used.
+    let local_x = x - region_x * REGION_SIZE;
+    let local_z = z - region_z * REGION_SIZE;
+    let fx = (local_x as f32 / REGION_SIZE as f32) * inner as f32;
+    let fz = (local_z as f32 / REGION_SIZE as f32) * inner as f32;
+    let ix = fx as i32;
+    let iz = fz as i32;
+    let tx = fx - ix as f32;
+    let tz = fz - iz as f32;
+    let index = |px: i32, pz: i32| -> i32 {
+        let offset = (pz + top_left_padding) * size + px + top_left_padding;
+        data.get(offset as usize).copied().unwrap_or(0)
+    };
+    // `GameMath.BiLerpRgbColor` interpolates each byte and truncates the
+    // final value to int.
+    let sample_channel = |shift: i32| -> i32 {
+        let channel = |color: i32| ((color >> shift) & 0xFF) as f32;
+        let c00 = channel(index(ix, iz));
+        let c10 = channel(index(ix + 1, iz));
+        let c01 = channel(index(ix, iz + 1));
+        let c11 = channel(index(ix + 1, iz + 1));
+        let top = c00 + (c10 - c00) * tx;
+        let bottom = c01 + (c11 - c01) * tx;
+        (top + (bottom - top) * tz) as i32
+    };
+    let temp_byte = sample_channel(16);
+    let rain_byte = sample_channel(8);
+    let height = (y - SEA_LEVEL) as f32;
+    let temperature = (temp_byte as f32 / 4.25 - 20.0 - height / (1.5 * 4.25)).clamp(-20.0, 40.0);
+    let rain = (rain_byte + (y - SEA_LEVEL) / 2 + 5 * (8 + SEA_LEVEL - y).clamp(0, 8)).clamp(0, 255);
+    Some(ClimateSample {
+        worldgen_temperature: temperature,
+        rainfall: rain as f32 / 255.0,
+    })
+}
+
+/// Sample a forest/bush density map (0..1) at a world position.
+pub(crate) fn sample_density_map(
+    data: &[i32],
+    size: i32,
+    top_left_padding: i32,
+    bottom_right_padding: i32,
+    x: i32,
+    z: i32,
+) -> Option<f32> {
+    const REGION_SIZE: i32 = 512;
+    let region_x = x.div_euclid(REGION_SIZE);
+    let region_z = z.div_euclid(REGION_SIZE);
+    let inner = size - top_left_padding - bottom_right_padding;
+    if size <= 0 || inner <= 0 || data.len() < size as usize * size as usize {
+        return None;
+    }
+    let pad = top_left_padding.max(0);
+    let local_x = (x - region_x * REGION_SIZE).clamp(0, REGION_SIZE - 1);
+    let local_z = (z - region_z * REGION_SIZE).clamp(0, REGION_SIZE - 1);
+    let px = (local_x * inner / REGION_SIZE).clamp(0, inner - 1);
+    let pz = (local_z * inner / REGION_SIZE).clamp(0, inner - 1);
+    let index = (pz + pad) * size + px + pad;
+    let value = *data.get(index as usize)? as f32;
+    Some(if value > 1.0 {
+        (value / 255.0).clamp(0.0, 1.0)
+    } else {
+        value.clamp(0.0, 1.0)
+    })
+}
+
 pub fn encode_region_generation(data: &SavedRegionGeneration) -> Vec<u8> {
     let structures = data
         .generated_structures
@@ -1507,53 +1594,17 @@ impl OfficialWorld {
     /// Worldgen forest density (0..1) from the saved forest map.
     pub fn forest_at(&self, x: i32, z: i32) -> Option<f32> {
         const REGION_SIZE: i32 = 512;
-        let region_x = x.div_euclid(REGION_SIZE);
-        let region_z = z.div_euclid(REGION_SIZE);
-        let generation = self.region_generation(region_x, region_z)?;
+        let generation = self.region_generation(x.div_euclid(REGION_SIZE), z.div_euclid(REGION_SIZE))?;
         let map = generation.forest.as_ref()?;
-        let size = map.size;
-        let inner = size - map.top_left_padding - map.bottom_right_padding;
-        if size <= 0 || inner <= 0 || map.data.len() < size as usize * size as usize {
-            return None;
-        }
-        let pad = map.top_left_padding.max(0);
-        let local_x = (x - region_x * REGION_SIZE).clamp(0, REGION_SIZE - 1);
-        let local_z = (z - region_z * REGION_SIZE).clamp(0, REGION_SIZE - 1);
-        let px = (local_x * inner / REGION_SIZE).clamp(0, inner - 1);
-        let pz = (local_z * inner / REGION_SIZE).clamp(0, inner - 1);
-        let index = (pz + pad) * size + px + pad;
-        let value = *map.data.get(index as usize)? as f32;
-        Some(if value > 1.0 {
-            (value / 255.0).clamp(0.0, 1.0)
-        } else {
-            value.clamp(0.0, 1.0)
-        })
+        sample_density_map(&map.data, map.size, map.top_left_padding, map.bottom_right_padding, x, z)
     }
 
     /// Shrub density (0..1) from the saved bush map.
     pub fn shrub_at(&self, x: i32, z: i32) -> Option<f32> {
         const REGION_SIZE: i32 = 512;
-        let region_x = x.div_euclid(REGION_SIZE);
-        let region_z = z.div_euclid(REGION_SIZE);
-        let generation = self.region_generation(region_x, region_z)?;
+        let generation = self.region_generation(x.div_euclid(REGION_SIZE), z.div_euclid(REGION_SIZE))?;
         let map = generation.bush.as_ref()?;
-        let size = map.size;
-        let inner = size - map.top_left_padding - map.bottom_right_padding;
-        if size <= 0 || inner <= 0 || map.data.len() < size as usize * size as usize {
-            return None;
-        }
-        let pad = map.top_left_padding.max(0);
-        let local_x = (x - region_x * REGION_SIZE).clamp(0, REGION_SIZE - 1);
-        let local_z = (z - region_z * REGION_SIZE).clamp(0, REGION_SIZE - 1);
-        let px = (local_x * inner / REGION_SIZE).clamp(0, inner - 1);
-        let pz = (local_z * inner / REGION_SIZE).clamp(0, inner - 1);
-        let index = (pz + pad) * size + px + pad;
-        let value = *map.data.get(index as usize)? as f32;
-        Some(if value > 1.0 {
-            (value / 255.0).clamp(0.0, 1.0)
-        } else {
-            value.clamp(0.0, 1.0)
-        })
+        sample_density_map(&map.data, map.size, map.top_left_padding, map.bottom_right_padding, x, z)
     }
 
     /// Serialized tree data of a block entity at a world position, if the
@@ -2052,52 +2103,8 @@ impl OfficialWorld {
     /// packed RGB bytes: temperature in red, rainfall in green.
     pub fn climate_at(&self, x: i32, y: i32, z: i32) -> Option<ClimateSample> {
         const REGION_SIZE: i32 = 512;
-        const SEA_LEVEL: i32 = 110;
-        let region_x = x.div_euclid(REGION_SIZE);
-        let region_z = z.div_euclid(REGION_SIZE);
-        let map = self.climate_map(region_x, region_z)?;
-        let inner = map.size - map.top_left_padding - map.bottom_right_padding;
-        if inner <= 1 || map.data.len() < map.size as usize * map.size as usize {
-            return None;
-        }
-        // `IntDataMap2D.GetUnpaddedColorLerpedForNormalizedPos`: the normalized
-        // in-region coordinate is multiplied by the unpadded size and the two
-        // neighbouring cells (including the right/bottom padding) are used.
-        let local_x = x - region_x * REGION_SIZE;
-        let local_z = z - region_z * REGION_SIZE;
-        let fx = (local_x as f32 / REGION_SIZE as f32) * inner as f32;
-        let fz = (local_z as f32 / REGION_SIZE as f32) * inner as f32;
-        let ix = fx as i32;
-        let iz = fz as i32;
-        let tx = fx - ix as f32;
-        let tz = fz - iz as f32;
-        let index = |px: i32, pz: i32| -> i32 {
-            let offset = (pz + map.top_left_padding) * map.size + px + map.top_left_padding;
-            map.data.get(offset as usize).copied().unwrap_or(0)
-        };
-        // `GameMath.BiLerpRgbColor` interpolates each byte and truncates the
-        // final value to int.
-        let sample_channel = |shift: i32| -> i32 {
-            let channel = |color: i32| ((color >> shift) & 0xFF) as f32;
-            let c00 = channel(index(ix, iz));
-            let c10 = channel(index(ix + 1, iz));
-            let c01 = channel(index(ix, iz + 1));
-            let c11 = channel(index(ix + 1, iz + 1));
-            let top = c00 + (c10 - c00) * tx;
-            let bottom = c01 + (c11 - c01) * tx;
-            (top + (bottom - top) * tz) as i32
-        };
-        let temp_byte = sample_channel(16);
-        let rain_byte = sample_channel(8);
-        let height = (y - SEA_LEVEL) as f32;
-        let temperature =
-            (temp_byte as f32 / 4.25 - 20.0 - height / (1.5 * 4.25)).clamp(-20.0, 40.0);
-        let rain =
-            (rain_byte + (y - SEA_LEVEL) / 2 + 5 * (8 + SEA_LEVEL - y).clamp(0, 8)).clamp(0, 255);
-        Some(ClimateSample {
-            worldgen_temperature: temperature,
-            rainfall: rain as f32 / 255.0,
-        })
+        let map = self.climate_map(x.div_euclid(REGION_SIZE), z.div_euclid(REGION_SIZE))?;
+        sample_climate_map(&map.data, map.size, map.top_left_padding, map.bottom_right_padding, x, y, z)
     }
 
     fn climate_map(&self, region_x: i32, region_z: i32) -> Option<Arc<ClimateMap>> {

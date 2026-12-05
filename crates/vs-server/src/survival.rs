@@ -797,16 +797,14 @@ pub fn local_stability(seed: i32, x: f64, y: f64, z: f64, map_size_y: i32, storm
 }
 
 pub(crate) fn climate_at(state: &ServerState, position: Position) -> (f32, f32) {
-    if let Some(sample) = state.world.official().and_then(|official| {
-        official.climate_at(
-            position.x.floor() as i32,
-            position.y.floor() as i32,
-            position.z.floor() as i32,
-        )
-    }) {
+    if let Some(sample) = state.world.climate_at(
+        position.x.floor() as i32,
+        position.y.floor() as i32,
+        position.z.floor() as i32,
+    ) {
         return (sample.worldgen_temperature, sample.rainfall);
     }
-    // Flat and captured worlds have no climate map. Use a mild temperate
+    // Captured replay worlds have no climate map. Use a mild temperate
     // latitude/altitude approximation so the survival HUD still works.
     let latitude = (position.z / 2_000_000.0).clamp(-1.0, 1.0) as f32;
     let altitude = ((position.y - 110.0) / 100.0).max(0.0) as f32;

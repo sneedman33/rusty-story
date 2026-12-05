@@ -15,6 +15,7 @@ mod console_ui;
 mod crafting;
 mod creative;
 mod fixtures;
+mod flatmaps;
 mod flatworld;
 mod food;
 mod generic_entities;
@@ -946,6 +947,13 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
     }
     if let Some(handle) = worldgen_handle {
         state.chunks.set_worldgen(handle);
+    }
+    if config.flat_world && !config.replay_world {
+        // Vanilla registers `GenMaps` for superflat too: flat worlds get real
+        // climate/forest/landform/geo/ocean region maps.
+        let maps = Arc::new(crate::flatmaps::FlatRegionMaps::new(&config));
+        state.world.set_flat_maps(Arc::clone(&maps));
+        state.chunks.set_flat_maps(maps);
     }
     if let Some(save) = vanilla_save {
         *state.vanilla_save.write().expect("vanilla save lock") = Some(save);

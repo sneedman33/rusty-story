@@ -6779,6 +6779,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     // even though the playing fixture also has captures.
                     if state.world.official().is_none()
                         && !state.chunks.has_worldgen()
+                        && state.world.flat_maps().is_none()
                         && !state.fixtures.map_region_frames.is_empty()
                     {
                         debug!(
@@ -29706,7 +29707,8 @@ async fn send_flat_world_at(
         // frames only substitute for them in captured/flat worlds; using them
         // here left every newly explored region without a climate map, so the
         // client rendered it with its default (wrong-season) climate.
-        if worldgen || state.fixtures.map_region_frames.is_empty() {
+        let flat_maps = state.world.flat_maps();
+        if worldgen || flat_maps.is_some() || state.fixtures.map_region_frames.is_empty() {
             let mut new_map_regions = 0;
             for key in &new_region_keys {
                 if sent_map_regions.insert(*key) {
@@ -29724,6 +29726,14 @@ async fn send_flat_world_at(
                                 .chunks
                                 .map_region_frame(*key, state.config.compress_packets()),
                         }
+                    } else if let Some(maps) = &flat_maps {
+                        // `GenMaps` runs for superflat worlds too.
+                        let mut region = maps.map_region(key.0, key.1);
+                        attach_region_weather(state, *key, &mut region);
+                        Arc::from(packets::frame(
+                            &packets::map_region(region),
+                            state.config.compress_packets(),
+                        ))
                     } else {
                         state
                             .chunks

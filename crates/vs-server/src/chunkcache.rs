@@ -34,6 +34,8 @@ pub struct ChunkCache {
     /// Worldgen tiles that already have a speculative request queued or done.
     /// Tiles are global 9-chunk squares, so the key is the tile index.
     prefetch_tiles: Mutex<HashSet<(i32, i32)>>,
+    /// `GenMaps` output for flat-world map regions.
+    flat_maps: Mutex<Option<Arc<crate::flatmaps::FlatRegionMaps>>>,
     /// Vanilla `AutoGenerateChunks`: generate missing columns on demand.
     auto_generate: AtomicBool,
     /// Vanilla `DoDecorationPass`: run the vegetation/decoration pass.
@@ -50,6 +52,7 @@ impl Default for ChunkCache {
             map_regions: Mutex::new(HashMap::new()),
             batches: Mutex::new((HashMap::new(), 0)),
             worldgen: Mutex::new(None),
+            flat_maps: Mutex::new(None),
             worldgen_map_chunks: Mutex::new(HashMap::new()),
             prefetch_tiles: Mutex::new(HashSet::new()),
             auto_generate: AtomicBool::new(true),
@@ -464,6 +467,11 @@ impl ChunkCache {
         frame
     }
 
+    pub fn set_flat_maps(&self, maps: Arc<crate::flatmaps::FlatRegionMaps>) {
+        *self.flat_maps.lock().expect("flat maps") = Some(maps);
+        self.map_regions.lock().expect("map region cache poisoned").clear();
+    }
+
     pub fn map_region_frame(&self, key: (i32, i32), compress: bool) -> Arc<[u8]> {
         if let Some(frame) = self
             .map_regions
@@ -473,7 +481,10 @@ impl ChunkCache {
         {
             return Arc::clone(frame);
         }
-        let region = flatworld::build_flat_map_region(key.0, key.1);
+        let region = match self.flat_maps.lock().expect("flat maps").as_ref() {
+            Some(maps) => maps.map_region(key.0, key.1),
+            None => flatworld::build_flat_map_region(key.0, key.1),
+        };
         let frame: Arc<[u8]> = packets::frame(&packets::map_region(region), compress).into();
         self.map_regions
             .lock()

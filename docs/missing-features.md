@@ -388,8 +388,6 @@ startup warning; the comment explains the missing subsystem.
   attached-to-cave branch is also ported (pathway grouping,
   `CanPlacePathwayAt`, rock search, pathway clearing).
   Use an official `.vcdbs` save or the flat world.
-- **Map chunks/regions for generated worlds** — official saves forward saved
-  map data; flat/new worlds use placeholder regions.
 - **Non-overworld dimensions** — only dimension 0 is loaded.
 - **Older chunk formats** — only the 1.22.7 version-2 chunk layer format is
   decoded.
