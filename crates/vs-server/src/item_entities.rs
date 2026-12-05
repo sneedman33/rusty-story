@@ -900,6 +900,9 @@ impl EntityManager {
             if player.item_collect_mode() == 1 && !player.sneak() {
                 continue;
             }
+            if player.collect_blocked() {
+                continue;
+            }
             *budgets.entry(player.client_id).or_insert(0.0) += ITEMS_PER_SECOND * dt;
         }
         let mut out = Vec::new();
@@ -924,6 +927,9 @@ impl EntityManager {
                     continue;
                 }
                 if player.item_collect_mode() == 1 && !player.sneak() {
+                    continue;
+                }
+                if player.collect_blocked() {
                     continue;
                 }
                 let p = player.position();

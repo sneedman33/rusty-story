@@ -860,6 +860,8 @@ pub struct MobAttack {
     /// `DamageSource.KnockbackStrength` (`AiTaskMeleeAttack`
     /// `knockbackStrength`, default `sqrt(damage / 4)`).
     pub knockback_strength: f32,
+    /// `DamageSource.IgnoreInvFrames` (`AiTaskMeleeAttackConfig` default true).
+    pub ignore_inv_frames: bool,
 }
 
 #[derive(Default)]
@@ -4114,6 +4116,9 @@ impl MobManager {
                                         damage,
                                         source_pos: Some(mob.position()),
                                         knockback_strength: (damage / 4.0).sqrt(),
+                                        ignore_inv_frames: attack_task
+                                            .and_then(|task| task.param_bool("ignoreInvFrames"))
+                                            .unwrap_or(true),
                                     });
                                 }
                                 TargetRef::Mob(other_id) => {
@@ -8214,6 +8219,7 @@ impl MobManager {
                                 damage: 1.0 + self.rng_unit() as f32 * 2.0,
                                 source_pos: None,
                                 knockback_strength: 1.0,
+                                ignore_inv_frames: false,
                             });
                         }
                         runtime.behavior.mounted_by = None;

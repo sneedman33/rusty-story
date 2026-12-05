@@ -496,6 +496,9 @@ pub struct PlayerHandle {
     pub max_health: AtomicI32,
     pub deaths: AtomicI32,
     pub alive: AtomicBool,
+    /// End of the vanilla `invulnerable` entity activity, started for 500 ms
+    /// by `EntityBehaviorHealth`'s `onHurt` listener after a hit above 0.05.
+    invulnerable_until: Mutex<Option<std::time::Instant>>,
     /// Lying in a bed (`EntityBehaviorTiredness.IsSleeping`).
     sleeping: AtomicBool,
     /// Entity tag bitmask sent in position packets.
@@ -614,6 +617,7 @@ impl PlayerHandle {
             max_health: AtomicI32::new(1500),
             deaths: AtomicI32::new(0),
             alive: AtomicBool::new(true),
+            invulnerable_until: Mutex::new(None),
             sleeping: AtomicBool::new(false),
             tags: RwLock::new([0; 4]),
             role: RwLock::new("survival".to_string()),
@@ -1502,6 +1506,31 @@ impl PlayerHandle {
         self.max_health.load(Ordering::Relaxed) as f32 / 100.0
     }
 
+    /// `Entity.IsActivityRunning("invulnerable")`.
+    pub fn invulnerable(&self) -> bool {
+        self.invulnerable_until
+            .lock()
+            .expect("invulnerable lock")
+            .is_some_and(|until| std::time::Instant::now() < until)
+    }
+
+    /// End the `invulnerable` activity early (tests landing hits in a row).
+    #[cfg(test)]
+    pub fn clear_invulnerable(&self) {
+        *self.invulnerable_until.lock().expect("invulnerable lock") = None;
+    }
+
+    /// `EntityBehaviorCollectEntities`: while `invulnerable` runs the player
+    /// collects nothing and then waits three more entity ticks.
+    pub fn collect_blocked(&self) -> bool {
+        self.invulnerable_until
+            .lock()
+            .expect("invulnerable lock")
+            .is_some_and(|until| {
+                std::time::Instant::now() < until + std::time::Duration::from_millis(3 * 33)
+            })
+    }
+
     /// Apply melee damage. Returns true when the hit landed.
     pub fn receive_damage(&self, amount: f32) -> bool {
         if amount > 0.0 {
@@ -1540,6 +1569,12 @@ impl PlayerHandle {
                 treeattr::set_int_path(tree, "entityDead", 1);
             }
         });
+        // `EntityBehaviorHealth` `onHurt` listener: a counted hit above 0.05
+        // starts the 500 ms `invulnerable` activity.
+        if amount > 0.05 {
+            *self.invulnerable_until.lock().expect("invulnerable lock") =
+                Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
+        }
         if died {
             self.alive.store(false, Ordering::Release);
             self.deaths.fetch_add(1, Ordering::Relaxed);

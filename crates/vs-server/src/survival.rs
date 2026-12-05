@@ -1644,7 +1644,7 @@ fn tick_player(state: &ServerState, player: &PlayerHandle, now: Instant, total_s
         session::apply_environmental_damage(state, player, "drowning", drowning_damage);
     }
     if fall_damage > 0.0 {
-        session::apply_environmental_damage(state, player, "fall damage", fall_damage as f32);
+        session::apply_fall_damage(state, player, fall_damage as f32);
     }
     process_active_effects(state, player, now);
 }

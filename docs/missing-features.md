@@ -789,9 +789,11 @@ startup warning; the comment explains the missing subsystem.
   (`onHurt`/`onHurtCounter`, `kbdir` knockback from the projectile with
   `Weight * |motion| * 10` or `YDirKnockbackDiv = 3` for thrown stones, 500 ms
   creature `invulnerable`). Throw/release, impact, thud and hit-confirm
-  sounds and `StackCubeParticles` debris match vanilla. Known gaps: players
-  have no 500 ms post-hit invulnerability, and the spear strike sound uses
-  the default voice pitch.
+  sounds and `StackCubeParticles` debris match vanilla. Players get the same
+  500 ms `invulnerable` activity after a hit above 0.05 (bypassed by
+  `IgnoreInvFrames` sources: thrown stones, fall damage and AI melee/ranged
+  attacks by default) and collect no items while it runs; the spear strike
+  sound uses the thrower's `voicepitch` modifier.
 - **Prospecting pick** — density and node-search modes are implemented from
   `ItemProspectingPick`, `ProPickWorkSpace` and the disc/child deposit
   generators. Density mode uses the three-sample spread rule (minimum 3-block

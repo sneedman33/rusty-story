@@ -555,6 +555,7 @@ pub(crate) fn apply_mob_attack(
         false,
         attack.knockback_strength,
         1.0,
+        attack.ignore_inv_frames,
     );
 }
 
@@ -599,6 +600,25 @@ pub(crate) fn apply_player_damage_hit(
         Some(damage_type),
         damage_tier,
         false,
+    );
+}
+
+/// `EntityBehaviorHealth` fall damage: `EnumDamageType.Gravity` with
+/// `IgnoreInvFrames = true`.
+pub(crate) fn apply_fall_damage(state: &ServerState, target: &PlayerHandle, damage: f32) {
+    apply_player_damage_knockback(
+        state,
+        target,
+        damage,
+        false,
+        &format!("{} died of fall damage", target.name),
+        None,
+        None,
+        0,
+        false,
+        1.0,
+        1.0,
+        true,
     );
 }
 
@@ -954,6 +974,7 @@ fn apply_player_damage_inner(
         projectile,
         1.0,
         1.0,
+        false,
     );
 }
 
@@ -974,7 +995,14 @@ fn apply_player_damage_knockback(
     projectile: bool,
     knockback_strength: f32,
     y_dir_knockback_div: f32,
+    ignore_inv_frames: bool,
 ) -> bool {
+    // `Entity.ReceiveDamage`: no damage while `invulnerable` runs unless the
+    // source sets `IgnoreInvFrames`. Shields and armor are entity behaviors,
+    // so they only run after this check.
+    if target.invulnerable() && !ignore_inv_frames {
+        return false;
+    }
     let mut damage = damage;
     if counted_hit {
         let (absorbed, shield_changed) =
@@ -1189,7 +1217,24 @@ pub(crate) fn apply_projectile_hit(
         true,
         hit.knockback_strength,
         hit.y_dir_knockback_div,
+        hit.ignore_inv_frames,
     )
+}
+
+/// `EntityPlayer.talkUtil.pitchModifier` as set by
+/// `EntityBehaviorExtraSkinnable.ApplyVoice`: only with a `voicetype`, from
+/// the `voicepitch` watched attribute, otherwise the default 1.
+pub(crate) fn player_voice_pitch_modifier(player: &PlayerHandle) -> f32 {
+    if player.attributes_string("voicetype").is_none() {
+        return 1.0;
+    }
+    match player.attributes_string("voicepitch").as_deref() {
+        Some("verylow") => 0.6,
+        Some("low") => 0.8,
+        Some("high") => 1.2,
+        Some("veryhigh") => 1.4,
+        _ => 1.0,
+    }
 }
 
 /// Item code of the currently selected hotbar stack.
@@ -2492,10 +2537,11 @@ async fn throw_spear(state: &Arc<ServerState>, player: &PlayerHandle) -> Result<
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     // `ItemSpear`: "sounds/player/throw" (range 8) and "sounds/player/strike"
-    // (pitch 0.9..1.1 x voice pitch, range 16, volume 0.35), both dual-called
+    // (voice pitch * 0.9 + 0..0.2, range 16, volume 0.35), both dual-called
     // by the thrower.
     play_sound_at_player(state, player, "sounds/player/throw", 1.0, 8.0, 1.0, true);
-    let strike_pitch = 0.9 + player.next_damage_random() as f32 * 0.2;
+    let strike_pitch = player_voice_pitch_modifier(player) * 0.9
+        + player.next_damage_random() as f32 * 0.2;
     play_sound_at_player(state, player, "sounds/player/strike", strike_pitch, 16.0, 0.35, true);
     let spawned = state.projectiles.spawn(spawn, Some(&state.mobs));
     state
@@ -32408,6 +32454,7 @@ mod tests {
             pitch: 0.0,
         };
         for _ in 0..60 {
+            player.clear_invulnerable();
             apply_player_damage_from(&state, &player, "Attacker", 1.0, Some(attacker));
         }
         assert!(
@@ -32434,6 +32481,7 @@ mod tests {
             yaw: 0.0,
             pitch: 0.0,
         };
+        player.clear_invulnerable();
         apply_player_damage_from(&state, &player, "Attacker", 1.0, Some(behind));
         assert!(
             player.health_value() < before,
@@ -40705,6 +40753,65 @@ mod tests {
         let kb_x = player.attribute_double("kbdirX").unwrap();
         // Level hit: dir (1, 0.05) normalized, factor 1.95 / 10.
         assert!((kb_x - 0.195 / (1.0f64 + 0.0025).sqrt()).abs() < 1e-3, "{kb_x}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `EntityBehaviorHealth`'s `onHurt` listener starts the 500 ms
+    /// `invulnerable` activity on players too; `ReceiveDamage` then rejects
+    /// hits unless the source sets `IgnoreInvFrames`.
+    #[tokio::test]
+    async fn player_hit_starts_vanilla_invulnerability_frames() {
+        let (state, dir) = real_asset_state("player-invulnerable");
+        let player = test_player_handle(&state, 2, 22, "Target", "target-uid");
+        let mut tree = crate::treeattr::Tree::new();
+        tree.push((
+            "health".to_string(),
+            crate::treeattr::Attr::Tree(vec![
+                ("currenthealth".to_string(), crate::treeattr::Attr::Float(15.0)),
+                ("maxhealth".to_string(), crate::treeattr::Attr::Float(15.0)),
+            ]),
+        ));
+        player.set_entity_data(Some(crate::treeattr::join_entity_data(22, &tree, &[0u8; 128])));
+        let hit = |ignore| crate::mobs::EntityHit {
+            damage: 2.0,
+            damage_type: "PiercingAttack",
+            damage_tier: 0,
+            source_pos: None,
+            knockback_strength: 1.0,
+            y_dir_knockback_div: 1.0,
+            ignore_inv_frames: ignore,
+            thrown_boulder: false,
+        };
+        let pierce = crate::survival::PhysicalDamage::Piercing;
+        assert!(apply_projectile_hit(&state, 2, 0, pierce, hit(false)));
+        assert!(player.invulnerable());
+        assert!(player.collect_blocked());
+        assert!(!apply_projectile_hit(&state, 2, 0, pierce, hit(false)));
+        assert_eq!(player.attribute_float("onHurtCounter"), Some(1.0));
+        // Thrown stones and fall damage ignore the frames.
+        assert!(apply_projectile_hit(&state, 2, 0, pierce, hit(true)));
+        assert_eq!(player.attribute_float("onHurtCounter"), Some(2.0));
+        apply_fall_damage(&state, &player, 1.0);
+        assert_eq!(player.attribute_float("onHurtCounter"), Some(3.0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `ItemSpear` scales the strike sound by `talkUtil.pitchModifier`,
+    /// which `ApplyVoice` derives from the `voicepitch` watched attribute.
+    #[tokio::test]
+    async fn spear_strike_pitch_follows_the_voice_pitch() {
+        let (state, dir) = real_asset_state("voice-pitch");
+        let player = test_player_handle(&state, 2, 22, "Target", "target-uid");
+        player.set_entity_data(Some(crate::treeattr::join_entity_data(
+            22,
+            &crate::treeattr::Tree::new(),
+            &[0u8; 128],
+        )));
+        assert_eq!(player_voice_pitch_modifier(&player), 1.0);
+        player.set_skin(&[], None, Some("altoflute"), Some("veryhigh"));
+        assert_eq!(player_voice_pitch_modifier(&player), 1.4);
+        player.set_skin(&[], None, None, Some("verylow"));
+        assert_eq!(player_voice_pitch_modifier(&player), 0.6);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

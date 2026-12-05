@@ -2157,6 +2157,7 @@ impl MobManager {
                                 pitch: 0.0,
                             }),
                             knockback_strength: source.knockback_strength,
+                            ignore_inv_frames: source.ignore_inv_frames,
                         });
                     } else {
                         fout.mob_damage.push((from, target, source, damage));
