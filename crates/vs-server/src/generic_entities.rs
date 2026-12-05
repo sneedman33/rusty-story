@@ -76,6 +76,88 @@ struct GenericDefinition {
     wearable_slots: Vec<WearableSlot>,
     /// `rideableaccessories.useShiftAttach` (Ctrl by default).
     use_shift_attach: bool,
+    /// `EntityBehaviorEllipsoidalRepulseAgents` `offset`/`radius`.
+    ellipsoid_repulse: Option<EllipsoidRepulse>,
+}
+
+/// Vanilla `EntityBehaviorEllipsoidalRepulseAgents` configuration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EllipsoidRepulse {
+    pub offset: (f64, f64, f64),
+    pub radius: (f64, f64, f64),
+}
+
+/// A live entity with an ellipsoidal repulse behavior, as seen by other
+/// entities' `EntityBehaviorRepulseAgents.WalkEntity`.
+#[derive(Clone, Copy, Debug)]
+pub struct EllipsoidRepulser {
+    pub entity_id: i64,
+    pub position: Position,
+    pub config: EllipsoidRepulse,
+    /// `SelectionBox.Length * SelectionBox.Height` of the repulsing entity.
+    pub size: f64,
+}
+
+impl EllipsoidRepulser {
+    /// Vanilla `RelDistanceToEllipsoid`.
+    pub fn rel_distance(&self, x: f64, z: f64) -> f64 {
+        let yaw = self.position.yaw as f64;
+        let wdt = self.config.radius.0;
+        let len = self.config.radius.2;
+        let x_prime = x * yaw.cos() - z * yaw.sin() + self.config.offset.0;
+        let z_prime = x * yaw.sin() + z * yaw.cos() + self.config.offset.2;
+        x_prime * x_prime / (wdt * wdt) + z_prime * z_prime / (len * len)
+    }
+
+    /// Vanilla `EntityBehaviorEllipsoidalRepulseAgents.Repulse`: the push
+    /// added to the other entity's push vector (before its own clamp and
+    /// `/30` scaling). `other_height`/`other_size` are the other entity's
+    /// selection box height and `Length * Height`.
+    pub fn repulse(
+        &self,
+        other: Position,
+        other_height: f64,
+        other_size: f64,
+        other_on_ground: bool,
+    ) -> Option<(f64, f64, f64)> {
+        if other.y > self.position.y + self.config.radius.1
+            || self.position.y > other.y + other_height
+        {
+            return None;
+        }
+        let dx = self.position.x - other.x;
+        let dz = self.position.z - other.z;
+        let dist = self.rel_distance(dx, dz);
+        if dist >= 1.0 {
+            return None;
+        }
+        let push_force = -(1.0 - dist);
+        let mut push_diff = (other_size / self.size.max(1e-6)).clamp(0.0, 1.0) / 1.5;
+        if other_on_ground {
+            push_diff *= 10.0;
+        }
+        Some((dx * push_force * push_diff, 0.0, dz * push_force * push_diff))
+    }
+}
+
+fn parse_ellipsoid_repulse(entity: &proto::EntityType) -> Option<EllipsoidRepulse> {
+    let behavior = behavior_json(entity)
+        .find(|behavior| behavior_code(behavior) == Some("ellipsoidalrepulseagents"))?;
+    let vec = |key: &str| -> Option<(f64, f64, f64)> {
+        let value = behavior.get(key)?;
+        let axis = |axis: &str| {
+            value
+                .get(axis)
+                .or_else(|| value.get(axis.to_uppercase()))
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0)
+        };
+        Some((axis("x"), axis("y"), axis("z")))
+    };
+    Some(EllipsoidRepulse {
+        offset: vec("offset").unwrap_or((0.0, 0.0, 0.0)),
+        radius: vec("radius")?,
+    })
 }
 
 #[derive(Clone, Default)]
@@ -199,6 +281,7 @@ impl GenericDefinition {
             selection_boxes,
             wearable_slots,
             use_shift_attach,
+            ellipsoid_repulse: parse_ellipsoid_repulse(entity),
         })
     }
 
@@ -221,6 +304,7 @@ impl GenericDefinition {
             selection_boxes: Vec::new(),
             wearable_slots: Vec::new(),
             use_shift_attach: false,
+            ellipsoid_repulse: None,
         }
     }
 }
@@ -2221,6 +2305,26 @@ impl GenericEntityManager {
         )
     }
 
+    /// Live simulated entities carrying `ellipsoidalrepulseagents` (sailed
+    /// boats), for the mob repulsion pass.
+    pub fn ellipsoid_repulsers(&self) -> Vec<EllipsoidRepulser> {
+        self.entities
+            .read()
+            .expect("generic entities lock")
+            .values()
+            .filter(|entity| entity.raw.is_none())
+            .filter_map(|entity| {
+                let config = entity.def.ellipsoid_repulse?;
+                Some(EllipsoidRepulser {
+                    entity_id: entity.entity_id,
+                    position: *entity.position.read().expect("generic position lock"),
+                    config,
+                    size: entity.def.hitbox_x * entity.def.hitbox_y,
+                })
+            })
+            .collect()
+    }
+
     pub fn step(&self, dt: f64) -> GenericStep {
         let mut result = GenericStep {
             moved: Vec::new(),
@@ -3197,6 +3301,13 @@ mod tests {
         assert!(sailed.unfurl_sails);
         assert!(!sailed.requires_paddling_tool);
         assert!(!sailed.right_click_pickup);
+        assert_eq!(
+            sailed.ellipsoid_repulse,
+            Some(EllipsoidRepulse {
+                offset: (0.1, 0.0, 1.5),
+                radius: (1.9, 1.5, 4.6),
+            })
+        );
         let raft =
             GenericDefinition::from_assets(&assets, "boat-raft-aged").expect("raft");
         assert!((raft.speed_multiplier - 1.0).abs() < 1e-9);
@@ -3204,6 +3315,40 @@ mod tests {
         assert!(!raft.unfurl_sails);
         assert!(raft.requires_paddling_tool);
         assert!(raft.right_click_pickup);
+    }
+
+    #[test]
+    fn sailed_boat_ellipse_repulses_like_vanilla() {
+        let repulser = EllipsoidRepulser {
+            entity_id: 1,
+            position: Position { x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, pitch: 0.0 },
+            config: EllipsoidRepulse {
+                offset: (0.1, 0.0, 1.5),
+                radius: (1.9, 1.5, 4.6),
+            },
+            size: 3.0 * 1.2,
+        };
+        let at = |x: f64, y: f64, z: f64| Position { x, y, z, yaw: 0.0, pitch: 0.0 };
+        // dx = -1, dz = 1.5 (relative boat - other): x' = -0.9, z' = 3.0.
+        let rel = repulser.rel_distance(-1.0, 1.5);
+        let expected = 0.81 / (1.9 * 1.9) + 9.0 / (4.6 * 4.6);
+        assert!((rel - expected).abs() < 1e-12);
+        let (px, py, pz) = repulser
+            .repulse(at(1.0, 0.0, -1.5), 0.9, 0.9 * 0.9, false)
+            .expect("inside ellipse");
+        let push_diff = (0.81 / 3.6) / 1.5;
+        assert!((px - (-1.0 * -(1.0 - expected) * push_diff)).abs() < 1e-12);
+        assert!(px > 0.0, "pushed away from the boat along +X");
+        assert_eq!(py, 0.0);
+        assert!(pz < 0.0, "pushed away from the boat along -Z");
+        let (gx, _, _) = repulser
+            .repulse(at(1.0, 0.0, -1.5), 0.9, 0.81, true)
+            .expect("inside ellipse");
+        assert!((gx - px * 10.0).abs() < 1e-12);
+        // Outside the ellipse, above it or below its bottom: no push.
+        assert!(repulser.repulse(at(5.0, 0.0, 0.0), 0.9, 0.81, false).is_none());
+        assert!(repulser.repulse(at(1.0, 1.6, -1.5), 0.9, 0.81, false).is_none());
+        assert!(repulser.repulse(at(1.0, -1.0, -1.5), 0.9, 0.81, false).is_none());
     }
 
     #[test]

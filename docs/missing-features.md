@@ -979,7 +979,10 @@ startup warning; the comment explains the missing subsystem.
   vanilla three-height ray test (against collision boxes), and
   `EntityBehaviorRepulseAgents` is ported (touch distances, size ratio,
   on-ground triple push, clamped push vector). `ellipsoidalrepulseagents`
-  uses the same spherical rule.
+  (sailed boats) is ported as vanilla's `ICustomRepulseBehavior`: the boat's
+  yaw-rotated, offset 2D ellipse with its Y band pushes mobs out using
+  `-(1 - dist)`, the size ratio / 1.5 and the on-ground ×10 factor. Player
+  push from boats stays client-side, as in vanilla.
 - **Mob fall damage/drowning/burning/equipment/item collection** — fall
   damage, suffocation/drowning, fire/lava damage, corpse decay, loose-item
   eating, crop eating, `mouthinventory`/`collectitems` pickup and mob

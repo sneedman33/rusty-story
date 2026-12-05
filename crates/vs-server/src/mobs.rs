@@ -936,6 +936,9 @@ pub struct MobManager {
     /// generation does not perturb the AI/spawn RNG sequence.
     trader_rng: Mutex<crate::ai::Rng>,
     item_entities: RwLock<Option<Arc<ItemEntityManager>>>,
+    /// Generic entities (sailed boats) whose `ellipsoidalrepulseagents`
+    /// behavior pushes mobs away.
+    generic_entities: RwLock<Option<Arc<crate::generic_entities::GenericEntityManager>>>,
     nests: Mutex<HashMap<(i32, i32, i32), NestState>>,
     ropes: Mutex<HashMap<i32, (i64, i32)>>,
     next_rope_id: AtomicI64,
@@ -1004,6 +1007,7 @@ impl MobManager {
                 config.seed as u64 ^ 0x7472_6164_6572_5253,
             )),
             item_entities: RwLock::new(None),
+            generic_entities: RwLock::new(None),
             nests: Mutex::new(HashMap::new()),
             ropes: Mutex::new(HashMap::new()),
             next_rope_id: AtomicI64::new(1),
@@ -1200,6 +1204,13 @@ impl MobManager {
     }
 
     /// Install the ground-item manager after `ServerState` is constructed.
+    pub fn set_generic_entities(
+        &self,
+        generic: Arc<crate::generic_entities::GenericEntityManager>,
+    ) {
+        *self.generic_entities.write().expect("mob generic entities lock") = Some(generic);
+    }
+
     pub fn set_item_entities(&self, items: Arc<ItemEntityManager>) {
         *self.item_entities.write().expect("mob item entities lock") = Some(items);
     }
@@ -3589,7 +3600,7 @@ impl MobManager {
             let (push_x, push_z) = if mob.def.has_behavior("repulseagents")
                 || mob.def.has_behavior("ellipsoidalrepulseagents")
             {
-                self.repulsion_push(mob, previous, &players)
+                self.repulsion_push(mob, previous, &players, grounded)
             } else {
                 (0.0, 0.0)
             };
@@ -5735,9 +5746,31 @@ impl MobManager {
         mob: &Arc<Mob>,
         position: Position,
         players: &[Arc<crate::world::PlayerHandle>],
+        on_ground: bool,
     ) -> (f64, f64) {
         let mut push_x = 0.0;
         let mut push_z = 0.0;
+        // `ICustomRepulseBehavior` entities (sailed boats) apply their own
+        // vanilla ellipse rule to us. Vanilla adds the result to the same
+        // push vector the spherical rule uses, whose on-ground factor is 3;
+        // this port's spherical push carries an extra 8/3 velocity scale, so
+        // the ellipse push gets the same conversion.
+        let generic = self
+            .generic_entities
+            .read()
+            .expect("mob generic entities lock")
+            .clone();
+        if let Some(generic) = generic {
+            let my_size = mob.def.hitbox_x.max(0.2) * mob.def.hitbox_y.max(0.2);
+            for repulser in generic.ellipsoid_repulsers() {
+                if let Some((px, _, pz)) =
+                    repulser.repulse(position, mob.def.hitbox_y, my_size, on_ground)
+                {
+                    push_x += px * (8.0 / 3.0);
+                    push_z += pz * (8.0 / 3.0);
+                }
+            }
+        }
         let my_size = (mob.def.hitbox_x.max(0.2) * mob.def.hitbox_y.max(0.2)).max(0.01);
         let my_touch = mob.def.hitbox_x.max(0.2) * 0.5 + 0.15;
         let mut consider = |other_position: Position, other_size: f64, other_touch: f64| {

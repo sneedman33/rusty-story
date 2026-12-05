@@ -857,6 +857,7 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         std::process::exit(1);
     }
     state.mobs.set_item_entities(Arc::clone(&state.entities));
+    state.mobs.set_generic_entities(Arc::clone(&state.generic));
     {
         // Vanilla AI climate (`GetClimateAt(..., ForSuppliedDate_TemperatureOnly)`)
         // and the farmland food POI registry.
