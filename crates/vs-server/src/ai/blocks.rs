@@ -126,6 +126,11 @@ pub struct BlockProps {
 }
 
 impl BlockProps {
+    #[cfg(test)]
+    pub(crate) fn test_default() -> Self {
+        Self::air()
+    }
+
     fn air() -> Self {
         Self {
             id: 0,

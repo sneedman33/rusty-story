@@ -702,11 +702,18 @@ startup warning; the comment explains the missing subsystem.
   plain right-clicks, gives heat strength 10, is extinguished beside
   `smothersFire` blocks or liquids and runs the 10 s burning tick (neighbour
   ignition, one item per two hours, coke conversion after 12 hours inside a
-  `TestCokable` oven with heat strength 0). Not ported: `TriggerPileChanged`
-  partial collapse and `MergeWith` (both rely on falling-block entities), the
-  burning pile's entity contact damage and pathfinding traversal cost, and
-  the server-side lift of a player standing inside a growing pile (the
-  client resolves that itself).
+  `TestCokable` oven with heat strength 0). A burning pile costs 10000 to
+  path through for land creatures and humanoids, and `OnEntityCollide`
+  burns touching creatures and players for 1 fire damage at most once a
+  second (`lastCoalBurnTick`) with a 12.5% ignite roll (players catch fire;
+  creatures have no fire state). The same server-side collide/inside
+  dispatch (`ai::collide`, fed by the creature physics tick and a 30 Hz
+  remote-player sweep from the last to the received position) covers hot
+  tool and ingot molds, burning forges and `BlockDamageOnTouch` spikes and
+  cacti (impact damage and the sprint-into roll). Not ported:
+  `TriggerPileChanged` partial collapse and `MergeWith` (both rely on
+  falling-block entities), and the server-side lift of a player standing
+  inside a growing pile (the client resolves that itself).
 - **Cooking/firepits/ovens/barrels** — firepit fuel, temperature, item heating,
   direct open-fire smelting (meat and similar), cooking-pot cooking (four
   cooking slots, lowest-slot temperature, `GetMeltingDuration`, `CooksInto`,

@@ -901,6 +901,10 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
                 match data.kind {
                     StationKind::Firepit => Some((data.fuel_burn_time > 0.0, 20.0)),
                     StationKind::PitKiln => Some((data.pitkiln_lit, 20.0)),
+                    // `BlockCoalPile.GetTraversalCost`: `IsBurning`.
+                    StationKind::CoalPile => Some((data.gs_burning, 20.0)),
+                    // `BlockForge.OnEntityCollide`: `IsBurning`.
+                    StationKind::Forge => Some((data.forge_burning, 20.0)),
                     StationKind::Mold => Some((
                         false,
                         data.molten_metal
@@ -1668,6 +1672,11 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
             for attack in step.attacks {
                 if let Some(target) = mob_state.world.player(attack.target_client_id) {
                     session::apply_mob_attack(&mob_state, &target, &attack);
+                }
+            }
+            for (client_id, block_code, hit) in step.player_contacts {
+                if let Some(target) = mob_state.world.player(client_id) {
+                    session::apply_block_contact_damage(&mob_state, &target, &block_code, &hit);
                 }
             }
             for (stack, position) in step.loot {

@@ -288,6 +288,9 @@ pub struct PhysicsEvents {
     pub traversed: Vec<((i32, i32, i32), i32)>,
     /// A jump was performed (`PlayEntitySound("jump")`).
     pub jumped: bool,
+    /// `Block.OnEntityCollide` calls from `CollisionTester`, in call order:
+    /// one per collision box that pushed the entity out.
+    pub collided: Vec<super::collide::Collide>,
 }
 
 /// Environment providers the physics modules need.
@@ -318,6 +321,8 @@ impl CollisionList {
 pub struct CollisionTester {
     pub list: CollisionList,
     pub entity_box: Cuboidd,
+    /// `OnEntityCollide` dispatches recorded by `apply_terrain_collision`.
+    pub collided: Vec<super::collide::Collide>,
 }
 
 pub struct TerrainCollision {
@@ -361,14 +366,20 @@ impl CollisionTester {
         motion_z += mot_eps_z;
         self.entity_box = entity_box;
         self.generate_collision_box_list(ba, motion_x, motion_y, motion_z, step_height, y_extra);
-        let _ = collided_vertically_before;
         let mut dir = PushDirection::None;
         let mut collided = false;
         let pre = motion_y;
-        for cuboid in &self.list.cuboids {
+        for (i, cuboid) in self.list.cuboids.iter().enumerate() {
             motion_y = cuboid.push_out_y(&entity_box, motion_y, &mut dir);
             if dir != PushDirection::None {
                 collided = true;
+                self.collided.push(super::collide::Collide {
+                    pos: self.list.positions[i],
+                    block: self.list.blocks[i],
+                    axis: 1,
+                    speed: Vec3d::new(motion_x, motion_y, motion_z),
+                    is_impact: !collided_vertically_before,
+                });
             }
         }
         entity_box.translate(0.0, motion_y, 0.0);
@@ -387,17 +398,33 @@ impl CollisionTester {
         entity_box.translate(-motion_x, 0.0, -motion_z);
         collided = false;
         if horizontally_blocked {
-            for cuboid in &self.list.cuboids {
+            for (i, cuboid) in self.list.cuboids.iter().enumerate() {
                 motion_x = cuboid.push_out_x(&entity_box, motion_x, &mut dir);
                 if dir != PushDirection::None {
                     collided = true;
+                    // `isImpact` on the horizontal axes reads
+                    // `CollidedHorizontally`; no ported handler uses it.
+                    self.collided.push(super::collide::Collide {
+                        pos: self.list.positions[i],
+                        block: self.list.blocks[i],
+                        axis: 0,
+                        speed: Vec3d::new(motion_x, motion_y, motion_z),
+                        is_impact: false,
+                    });
                 }
             }
             entity_box.translate(motion_x, 0.0, 0.0);
-            for cuboid in &self.list.cuboids {
+            for (i, cuboid) in self.list.cuboids.iter().enumerate() {
                 motion_z = cuboid.push_out_z(&entity_box, motion_z, &mut dir);
                 if dir != PushDirection::None {
                     collided = true;
+                    self.collided.push(super::collide::Collide {
+                        pos: self.list.positions[i],
+                        block: self.list.blocks[i],
+                        axis: 2,
+                        speed: Vec3d::new(motion_x, motion_y, motion_z),
+                        is_impact: false,
+                    });
                 }
             }
         }
@@ -580,7 +607,9 @@ pub fn physics_tick(
     // MotionAndCollision
     apply_modules(cfg, st, ba, env, dt, &mut events);
     // ApplyTests
+    tester.collided.clear();
     apply_tests(cfg, st, ba, tester, dt, &mut events);
+    events.collided = std::mem::take(&mut tester.collided);
     st.first_tick = false;
     events
 }
@@ -1077,7 +1106,13 @@ fn apply_tests(
     }
 
     // Traversed blocks for OnEntityInside (uses the tester's last box).
-    let b = tester.entity_box;
+    events.traversed = traversed_blocks(ba, &tester.entity_box);
+}
+
+/// Blocks inside an entity box (`ApplyTests` traversed set), sorted by
+/// position, for `Block.OnEntityInside`.
+pub fn traversed_blocks(ba: &BlockAccess<'_>, b: &Cuboidd) -> Vec<((i32, i32, i32), i32)> {
+    let mut out = Vec::new();
     let x_max = (b.x2 - 0.009) as i32;
     let y_max = (b.y2 - 0.009) as i32;
     let z_max = (b.z2 - 0.009) as i32;
@@ -1088,12 +1123,13 @@ fn apply_tests(
             for z2 in z_min..=z_max {
                 let id = ba.block_id(x2, y2, z2, Layer::Default);
                 if id != 0 {
-                    events.traversed.push(((x2, y2, z2), id));
+                    out.push(((x2, y2, z2), id));
                 }
             }
         }
     }
-    events.traversed.sort_by(|a, b| a.0.cmp(&b.0));
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 /// `HandleSteppingOnBlocks`.

@@ -528,6 +528,8 @@ pub struct Body {
     pub listening: bool,
     /// `Attributes["spawnAngleRad"]`.
     pub spawn_angle_rad: f32,
+    /// `Attributes["lastCoalBurnTick"]` (`BlockCoalPile.OnEntityCollide`).
+    pub last_coal_burn_ms: i64,
     /// `Attributes["lastGoodPathSearchTotalMs"]` / `lastFailedPathSearchTotalMs`.
     pub last_good_path_ms: i64,
     pub last_failed_path_ms: i64,

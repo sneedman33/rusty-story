@@ -889,6 +889,9 @@ pub struct MobStep {
     /// Trade windows closed because the player left range or died.
     /// `(trader entity id, client id)`.
     pub trade_closed: Vec<(i64, i32)>,
+    /// Block contact damage on players (`OnEntityCollide`/`OnEntityInside`):
+    /// (client id, block code, damage).
+    pub player_contacts: Vec<(i32, String, crate::ai::collide::ContactDamage)>,
 }
 
 /// A positioned hit on a mob (`DamageSource` fields used by
@@ -3260,6 +3263,7 @@ impl MobManager {
             projectiles: Vec::new(),
             attributes: Vec::new(),
             trade_closed: Vec::new(),
+            player_contacts: Vec::new(),
         };
         let mobs: Vec<Arc<Mob>> = self
             .mobs
@@ -4257,6 +4261,7 @@ impl MobManager {
         }
 
         self.tick_nests(days, &mut result);
+        result.player_contacts = self.vanilla_player_contacts(&players, &collision);
 
         if self.spawning {
             let _ = is_day;
@@ -10286,6 +10291,62 @@ mod tests {
     }
 
     #[test]
+    fn players_landing_on_spikes_take_vanilla_contact_damage() {
+        let (manager, dir) = test_manager("spike-contact");
+        let spike = manager
+            .vanilla
+            .table
+            .id_by_code("locustnest-metalspike-large")
+            .expect("metal spike block");
+        manager.world.set_block((0, 100, 0), spike);
+        let empty_frame: Arc<[u8]> = Arc::from(Vec::<u8>::new());
+        let at = |y: f64| Position {
+            x: 0.5,
+            y,
+            z: 0.5,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        let player = Arc::new(PlayerHandle::new(
+            12,
+            120,
+            "Faller".to_string(),
+            "faller-uid".to_string(),
+            Arc::new(OutboundQueue::new(64 * 1024)),
+            Arc::clone(&empty_frame),
+            Arc::clone(&empty_frame),
+            None,
+            at(100.5),
+            PlayerInventory::new(),
+            "player".to_string(),
+            128,
+            false,
+        ));
+        player.mark_ready();
+        manager.world.add_player(Arc::clone(&player));
+        assert!(manager.step(1.0 / 30.0).player_contacts.is_empty());
+        // One remote physics tick moves the feet 0.5 down; the 0.125 high
+        // spike box stops the sweep after 0.375, which is above the 0.3
+        // threshold: 0.375 * fallIntoDamageMul 15.
+        player.set_position(at(100.0));
+        let step = manager.step(1.0 / 30.0);
+        let hits: Vec<_> = step
+            .player_contacts
+            .iter()
+            .filter(|(id, code, _)| *id == 12 && code == "locustnest-metalspike-large")
+            .collect();
+        assert_eq!(hits.len(), 1, "{:?}", step.player_contacts);
+        let hit = &hits[0].2;
+        assert_eq!((hit.damage_type.as_str(), hit.tier, hit.pos), ("PiercingAttack", 1, (0, 100, 0)));
+        assert!((hit.amount - 5.625).abs() < 1e-3, "damage {}", hit.amount);
+        // Standing on the spikes: no new impact.
+        player.set_position(at(100.125));
+        manager.step(1.0 / 30.0);
+        assert!(manager.step(1.0 / 30.0).player_contacts.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn passive_mob_flees_from_a_nearby_player() {
         let (manager, dir) = test_manager("flee");
         let empty_frame: Arc<[u8]> = Arc::from(Vec::<u8>::new());
@@ -10884,6 +10945,14 @@ mod tests {
             let ev = physics_tick(&cfg, &mut st, &ba, &NoEnv, &mut tester, 1.0 / 30.0);
             if let Some((before, motion_y)) = ev.fell_to_ground {
                 landed = Some((tick, before, motion_y));
+                // `OnEntityCollide` fires for the ground block it landed on.
+                assert!(
+                    ev.collided
+                        .iter()
+                        .any(|c| c.pos == (0, 99, 0) && c.block != 0 && c.axis == 1 && c.is_impact),
+                    "landing collides with the ground: {:?}",
+                    ev.collided
+                );
             }
         }
         let (tick, before, motion_y) = landed.expect("entity never landed");

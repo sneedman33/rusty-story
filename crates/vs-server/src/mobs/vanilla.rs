@@ -128,6 +128,9 @@ pub struct VanillaShared {
     /// `GameCalendar.GetDayLightStrength(x, z)`.
     daylight: OnceLock<Arc<dyn Fn(f64, f64) -> f32 + Send + Sync>>,
     pending_crop_eats: Mutex<Vec<(i64, (i32, i32, i32))>>,
+    /// Server-side remote player physics state for block contact:
+    /// client id -> (last position, `CollidedVertically`, `lastCoalBurnTick`).
+    player_contact: Mutex<HashMap<i32, (Vec3d, bool, i64)>>,
     pending_emotions: Mutex<Vec<(i64, String, i64)>>,
     spawner: Mutex<Option<(crate::ai::spawner::EntitySpawner, f32)>>,
     /// (frames, mobs ticked, mobs simulated) since the last summary log.
@@ -163,6 +166,7 @@ impl VanillaShared {
             daylight: OnceLock::new(),
             path_tx: OnceLock::new(),
             spawner_offthread: std::sync::atomic::AtomicBool::new(false),
+            player_contact: Mutex::new(HashMap::new()),
             block_state: OnceLock::new(),
             pending_crop_eats: Mutex::new(Vec::new()),
             pending_emotions: Mutex::new(Vec::new()),
@@ -1304,6 +1308,7 @@ impl MobManager {
                     .and_then(|v| v.as_f64())
                     .unwrap_or(mob.def.eye_height),
                 spawn_angle_rad: 0.0,
+                last_coal_burn_ms: 0,
                 last_good_path_ms: -9999,
                 last_failed_path_ms: -99999,
                 listening: false,
@@ -1803,6 +1808,9 @@ impl MobManager {
         if let Some((before, motion_y)) = events.fell_to_ground {
             self.vanilla_fall_damage(mob, &mut cx, before, motion_y, fout);
         }
+        if !events.collided.is_empty() || !events.traversed.is_empty() {
+            self.vanilla_block_contact(mob, &mut cx, &events, fout);
+        }
         drop(cx);
         let p6 = std::time::Instant::now();
         self.vanilla_finish(mob, rt, frame, fout, w, astar, result, true);
@@ -2008,8 +2016,130 @@ impl MobManager {
         let loss = (-expected + motion_y).max(0.0);
         fall -= 20.0 * loss;
         if fall > 0.0 {
-            let src = DamageSource::new(DamageSourceKind::Fall, "Gravity");
+            let mut src = DamageSource::new(DamageSourceKind::Fall, "Gravity");
+            src.ignore_inv_frames = true;
             fout.mob_damage.push((0, mob.entity_id, src, fall as f32));
+        }
+    }
+
+    /// `EntityBehaviorPlayerPhysics` on the server for remote players: the
+    /// box sweeps from the last server position to the received one with
+    /// `ApplyTerrainCollision(.., stepHeight 0, yExtra 0)`, which fires
+    /// `OnEntityCollide`, then `ApplyTests` fires `OnEntityInside`.
+    /// Returns (client id, block code, damage) per hit.
+    pub(super) fn vanilla_player_contacts(
+        &self,
+        players: &[Arc<PlayerHandle>],
+        collision: &crate::collision::Collision<'_>,
+    ) -> Vec<(i32, String, crate::ai::collide::ContactDamage)> {
+        use crate::ai::collide::{on_entity_collide, on_entity_inside, ContactEntity};
+        use crate::ai::geom::{Cuboidd, Cuboidf};
+        let be_state = WorldBeState(self);
+        let ba = BlockAccess::new(collision, &self.vanilla.table, &be_state, self.world_height());
+        let now = self.vanilla.elapsed_ms.load(Ordering::Relaxed);
+        let player_box = Cuboidf::entity_box(0.6, 1.85);
+        let mut state = self.vanilla.player_contact.lock().expect("player contact lock");
+        state.retain(|id, _| players.iter().any(|p| p.client_id == *id));
+        let mut rng = self.vanilla.rng.lock().expect("ai rng lock");
+        let mut tester = CollisionTester::default();
+        let mut out = Vec::new();
+        for player in players {
+            let p = player.position();
+            let pos = Vec3d::new(p.x, p.y, p.z);
+            let entry = state.entry(player.client_id).or_insert((pos, false, 0));
+            let last_pos = entry.0;
+            entry.0 = pos;
+            // Spectators fly with `NoClip`; dead players do not tick physics.
+            if player.game_mode() == 3 || player.health_value() <= 0.0 {
+                continue;
+            }
+            let delta = Vec3d::new(pos.x - last_pos.x, pos.y - last_pos.y, pos.z - last_pos.z);
+            if delta.x * delta.x + delta.y * delta.y + delta.z * delta.z > 400.0 {
+                // `Motion.Length() > 20`: teleports are not swept.
+                continue;
+            }
+            tester.collided.clear();
+            let col = tester.apply_terrain_collision(&ba, &player_box, last_pos, delta, 1.0, 0.0, 0.0, entry.1);
+            entry.1 = col.collided_vertically;
+            let (_, _, _, _, _, motion) = player.rotation_and_motion();
+            let mut last = entry.2;
+            let mut entity = ContactEntity {
+                code: "player",
+                sprinting: Some(player.move_key(6)),
+                motion_len_sq: motion.0 * motion.0 + motion.1 * motion.1 + motion.2 * motion.2,
+                last_coal_burn_ms: &mut last,
+            };
+            for c in &tester.collided {
+                let props = ba.table.get(c.block);
+                if let Some(hit) = on_entity_collide(&props, &be_state, c, &mut entity, now, &mut || rng.next_double()) {
+                    out.push((player.client_id, props.code.clone(), hit));
+                }
+            }
+            let inside = physics::traversed_blocks(&ba, &Cuboidd::from_rel(&player_box, pos));
+            for (bpos, id) in inside {
+                let props = ba.table.get(id);
+                if let Some(hit) = on_entity_inside(&props, bpos, &entity, &mut || rng.next_double()) {
+                    out.push((player.client_id, props.code.clone(), hit));
+                }
+            }
+            entry.2 = last;
+        }
+        out
+    }
+
+    /// Server-side `Block.OnEntityCollide` for the blocks the collision
+    /// tester pushed the entity out of, then `Block.OnEntityInside` for the
+    /// traversed blocks (`ai::collide`).
+    fn vanilla_block_contact(
+        &self,
+        mob: &Arc<Mob>,
+        cx: &mut Cx<'_, '_>,
+        events: &physics::PhysicsEvents,
+        fout: &mut FrameOut,
+    ) {
+        use crate::ai::collide::{on_entity_collide, on_entity_inside, ContactEntity};
+        let now = self.vanilla.elapsed_ms.load(Ordering::Relaxed);
+        let mut hits = Vec::new();
+        {
+            let me = &mut *cx.me;
+            let motion = me.phys.motion;
+            let mut last = me.last_coal_burn_ms;
+            let mut entity = ContactEntity {
+                code: &mob.def.code,
+                sprinting: Some(me.phys.controls.sprint),
+                motion_len_sq: motion.x * motion.x + motion.y * motion.y + motion.z * motion.z,
+                last_coal_burn_ms: &mut last,
+            };
+            let rng = &mut cx.w.rng;
+            for c in &events.collided {
+                let props = cx.w.ba.table.get(c.block);
+                if let Some(hit) =
+                    on_entity_collide(&props, cx.w.ba.be_state, c, &mut entity, now, &mut || rng.next_double())
+                {
+                    hits.push(hit);
+                }
+            }
+            for &(pos, id) in &events.traversed {
+                let props = cx.w.ba.table.get(id);
+                if let Some(hit) = on_entity_inside(&props, pos, &entity, &mut || rng.next_double()) {
+                    hits.push(hit);
+                }
+            }
+            me.last_coal_burn_ms = last;
+        }
+        for hit in hits {
+            if hit.stop_motion {
+                cx.me.phys.motion = Vec3d::ZERO;
+            }
+            // `entity.Ignite()`: creatures have no fire state in this port.
+            let mut src = DamageSource::new(DamageSourceKind::Block, &hit.damage_type);
+            src.damage_tier = hit.tier;
+            src.source_pos = Some(Vec3d::new(
+                f64::from(hit.pos.0),
+                f64::from(hit.pos.1),
+                f64::from(hit.pos.2),
+            ));
+            fout.mob_damage.push((0, mob.entity_id, src, hit.amount));
         }
     }
 

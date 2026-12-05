@@ -1887,6 +1887,25 @@ fn damage_wearable_slot(
 }
 
 /// Tick all online players once. Called at 1 Hz from the server loop.
+/// `Entity.Ignite()`: sets the watched `onFire` flag; the burn timer starts
+/// when the flag turns on.
+pub(crate) fn ignite_player(player: &PlayerHandle) {
+    let mut started = false;
+    player.with_survival(|survival| {
+        if !survival.on_fire {
+            survival.on_fire = true;
+            survival.fire_seconds = 0.0;
+            survival.fire_damage_accum = 0.0;
+            started = true;
+        }
+    });
+    if started {
+        player.update_attributes(|tree| {
+            treeattr::set_bool_path(tree, "onFire", true);
+        });
+    }
+}
+
 pub fn tick(state: &Arc<ServerState>) {
     if !state.config.survival_enabled {
         return;

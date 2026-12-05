@@ -622,6 +622,46 @@ pub(crate) fn apply_fall_damage(state: &ServerState, target: &PlayerHandle, dama
     );
 }
 
+/// `entity.ReceiveDamage` from a touched block (`Block.OnEntityCollide` /
+/// `OnEntityInside`): `EnumDamageSource.Block` with the block position as
+/// `SourcePos`, then `entity.Ignite()` when the block asks for it.
+pub(crate) fn apply_block_contact_damage(
+    state: &ServerState,
+    target: &PlayerHandle,
+    block_code: &str,
+    hit: &crate::ai::collide::ContactDamage,
+) {
+    let physical = crate::survival::PhysicalDamage::from_code(&hit.damage_type);
+    let cause = if hit.damage_type == "Fire" {
+        "fire".to_string()
+    } else {
+        block_code.to_string()
+    };
+    apply_player_damage_knockback(
+        state,
+        target,
+        hit.amount,
+        false,
+        &format!("{} died of {}", target.name, cause),
+        Some(Position {
+            x: f64::from(hit.pos.0),
+            y: f64::from(hit.pos.1),
+            z: f64::from(hit.pos.2),
+            yaw: 0.0,
+            pitch: 0.0,
+        }),
+        physical,
+        hit.tier,
+        false,
+        1.0,
+        1.0,
+        false,
+    );
+    if hit.ignite {
+        crate::survival::ignite_player(target);
+    }
+}
+
 /// Apply starvation, frost or temporal-instability damage. Environmental
 /// damage does not count as a player hit.
 pub(crate) fn apply_environmental_damage(

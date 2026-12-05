@@ -10,6 +10,7 @@
 
 pub mod anim;
 pub mod blocks;
+pub mod collide;
 pub mod daylight;
 mod sunlight_row;
 pub mod emotion;
