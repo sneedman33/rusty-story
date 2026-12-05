@@ -520,6 +520,79 @@ impl StructureGen {
         .map(|result| result.code)
     }
 
+    /// `WgenCommandsExt.OnStructuresSpawn`: place one schematic rotation of a
+    /// configured structure at `pos` (already the selected block or caller
+    /// position). The structure's `offsetY` is added here. `climate_at`
+    /// returns the four climate-map corners for a chunk column.
+    pub fn spawn_structure<W: SchematicWorld>(
+        &self,
+        world: &mut W,
+        index: usize,
+        schematic_index: usize,
+        rotation: usize,
+        pos: (i32, i32, i32),
+        climate_at: impl Fn(i32, i32) -> [i32; 4],
+    ) -> Result<String, String> {
+        let Some(struc) = self.structures.get(index) else {
+            return Err(format!(
+                "structureNum is out of range: 0-{}",
+                self.structures.len() as i32 - 1
+            ));
+        };
+        let Some(rotations) = struc.schematics.get(schematic_index) else {
+            return Err(format!(
+                "schematicNum is out of range: 0-{}",
+                struc.schematics.len() as i32 - 1
+            ));
+        };
+        let Some(schematic) = rotations.get(rotation) else {
+            return Err(format!("rotation_index is out of range: 0-{}", rotations.len() as i32 - 1));
+        };
+        let pos = (pos.0, pos.1 + struc.config.offset_y.unwrap_or(0), pos.2);
+        let placement = struc.config.placement();
+        let placement_name = match placement {
+            StructurePlacement::SurfaceRuin => "SurfaceRuin",
+            StructurePlacement::Surface => "Surface",
+            StructurePlacement::Underground => "Underground",
+            StructurePlacement::Underwater => "Underwater",
+            // Vanilla's switch throws `ArgumentOutOfRangeException`.
+            StructurePlacement::ShallowWater | StructurePlacement::Unknown => {
+                return Err("Specified argument was out of the range of valid values.".to_string())
+            }
+        };
+        match placement {
+            StructurePlacement::SurfaceRuin | StructurePlacement::Surface => {
+                // Vanilla truncates `pos / chunksize` toward zero.
+                let climate = climate_at(pos.0 / 32, pos.2 / 32);
+                schematic.place_respecting_block_layers(
+                    world,
+                    pos,
+                    struc.remaps.as_ref(),
+                    &struc.replace_with_blocklayers,
+                    &struc.meta,
+                    climate,
+                    &self.block_layers,
+                    false,
+                    schematic.replace_mode,
+                    false,
+                );
+            }
+            StructurePlacement::Underground => {
+                if let Some(remaps) = struc.remaps.as_ref() {
+                    schematic.place_replacing(world, pos, Some(remaps), None, &struc.meta);
+                } else {
+                    schematic.place(world, pos, schematic.replace_mode);
+                }
+            }
+            _ => {}
+        }
+        Ok(format!(
+            "placing structure: {} :: {} placement: {placement_name}",
+            struc.config.name.clone().unwrap_or_default(),
+            schematic.from_file.clone().unwrap_or_default()
+        ))
+    }
+
     /// Whether the recorded structure can be replayed by this generator.
     pub fn can_replay(&self, code: &str) -> bool {
         let Some((file_name, config_code)) = code.rsplit_once('/') else {

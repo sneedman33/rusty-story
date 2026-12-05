@@ -84,6 +84,24 @@ impl ChunkCache {
         }
     }
 
+    pub async fn spawn_structure(
+        &self,
+        index: usize,
+        schematic: usize,
+        rotation: usize,
+        pos: (i32, i32, i32),
+    ) -> Result<crate::worldgen::StructurePaste, String> {
+        let handle = self
+            .worldgen
+            .lock()
+            .expect("worldgen handle lock")
+            .clone();
+        match handle {
+            Some(handle) => handle.spawn_structure(index, schematic, rotation, pos).await,
+            None => Err("World generation is not available.".to_string()),
+        }
+    }
+
     pub async fn structures(&self) -> Vec<vs_worldgen::structuregen::StructureInfo> {
         let handle = self
             .worldgen

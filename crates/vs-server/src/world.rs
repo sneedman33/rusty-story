@@ -2116,6 +2116,10 @@ struct SaveData {
     /// Changed decor lists keyed by `"chunkX,chunkY,chunkZ"`.
     #[serde(default)]
     decor_edits: HashMap<String, Vec<(i32, i32)>>,
+    /// Block-entity trees placed at runtime by schematic pastes
+    /// (`/wgen structures spawn`, `/wgen testvillage`).
+    #[serde(default)]
+    runtime_block_entities: Vec<((i32, i32, i32), Vec<u8>)>,
     #[serde(default)]
     claims: Vec<crate::claims::Claim>,
     #[serde(default)]
@@ -2259,6 +2263,9 @@ pub struct World {
     /// Full decor lists for chunks changed since the official save. Stored
     /// under `"x,y,z"` keys for the world state blob.
     decor_edits: RwLock<HashMap<String, Vec<(i32, i32)>>>,
+    /// Raw block-entity trees from runtime schematic pastes. Read through
+    /// `official_block_entity_data` like generated-column block entities.
+    runtime_block_entities: RwLock<HashMap<(i32, i32, i32), Vec<u8>>>,
     claims: RwLock<Vec<crate::claims::Claim>>,
     /// Vanilla `playerMapMarkers_v2` player map markers.
     waypoints: crate::waypoints::WaypointManager,
@@ -2373,6 +2380,7 @@ impl World {
             reinforcement_chunks: RwLock::new(HashSet::new()),
             liquids: RwLock::new(HashMap::new()),
             decor_edits: RwLock::new(HashMap::new()),
+            runtime_block_entities: RwLock::new(HashMap::new()),
             claims: RwLock::new(Vec::new()),
             waypoints: crate::waypoints::WaypointManager::default(),
             signs: RwLock::new(HashMap::new()),
@@ -2473,6 +2481,13 @@ impl World {
         }
         if !data.decor_edits.is_empty() {
             *self.decor_edits.write().expect("decor lock poisoned") = data.decor_edits;
+        }
+        if !data.runtime_block_entities.is_empty() {
+            *self
+                .runtime_block_entities
+                .write()
+                .expect("runtime block entity lock") =
+                data.runtime_block_entities.into_iter().collect();
         }
         for (x, z, height) in data.rain_heights {
             self.rain_heights
@@ -2909,6 +2924,15 @@ impl World {
 
     pub fn official_block_entity_data(&self, pos: (i32, i32, i32)) -> Option<Vec<u8>> {
         if let Some(data) = self
+            .runtime_block_entities
+            .read()
+            .expect("runtime block entity lock")
+            .get(&pos)
+            .cloned()
+        {
+            return Some(data);
+        }
+        if let Some(data) = self
             .official
             .read()
             .expect("official world lock")
@@ -2919,6 +2943,53 @@ impl World {
         }
         self.generated_column(pos.0.div_euclid(32), pos.2.div_euclid(32))
             .and_then(|column| column.block_entities.get(&pos).cloned())
+    }
+
+    /// Store a schematic block-entity tree placed at runtime.
+    pub fn set_runtime_block_entity(&self, pos: (i32, i32, i32), data: Vec<u8>) {
+        self.runtime_block_entities
+            .write()
+            .expect("runtime block entity lock")
+            .insert(pos, data);
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
+    pub fn runtime_block_entities_in_chunks(
+        &self,
+        chunks: &HashSet<(i32, i32, i32)>,
+    ) -> Vec<((i32, i32, i32), Vec<u8>)> {
+        self.runtime_block_entities
+            .read()
+            .expect("runtime block entity lock")
+            .iter()
+            .filter(|((x, y, z), _)| {
+                chunks.contains(&(x.div_euclid(32), y.div_euclid(32), z.div_euclid(32)))
+            })
+            .map(|(pos, data)| (*pos, data.clone()))
+            .collect()
+    }
+
+    pub fn all_runtime_block_entities(&self) -> Vec<((i32, i32, i32), Vec<u8>)> {
+        self.runtime_block_entities
+            .read()
+            .expect("runtime block entity lock")
+            .iter()
+            .map(|(pos, data)| (*pos, data.clone()))
+            .collect()
+    }
+
+    /// Solid-layer block id at `pos` (edits, then the save, then generated
+    /// terrain), without block-state overlays.
+    pub fn solid_layer(&self, pos: (i32, i32, i32)) -> i32 {
+        self.solid_block_no_state(pos)
+    }
+
+    /// Fluid-layer block id at `pos` (edits, then the save, then generated
+    /// terrain).
+    pub fn fluid_layer(&self, pos: (i32, i32, i32)) -> i32 {
+        self.liquid_edit(pos)
+            .or_else(|| self.official_fluid_block(pos))
+            .unwrap_or(0)
     }
 
     /// Rain-height overrides grouped by map chunk as `(in-chunk index, height)`.
@@ -3672,6 +3743,12 @@ impl World {
 
     fn set_block_impl(&self, pos: (i32, i32, i32), id: i32, reset_snow: bool) {
         let old_id = self.solid_block_no_state(pos);
+        if old_id != id {
+            self.runtime_block_entities
+                .write()
+                .expect("runtime block entity lock")
+                .remove(&pos);
+        }
         self.blocks
             .write()
             .expect("blocks lock poisoned")
@@ -5191,6 +5268,13 @@ impl World {
                 .read()
                 .expect("decor lock poisoned")
                 .clone(),
+            runtime_block_entities: self
+                .runtime_block_entities
+                .read()
+                .expect("runtime block entity lock")
+                .iter()
+                .map(|(pos, data)| (*pos, data.clone()))
+                .collect(),
             claims: if native {
                 Vec::new()
             } else {

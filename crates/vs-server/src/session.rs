@@ -7523,6 +7523,33 @@ pub(crate) fn claim_allows(
     )
 }
 
+/// Block entities placed by runtime schematic pastes, with the class of the
+/// block now at each position. Positions whose block has no entity class
+/// are skipped like generated-column block entities.
+pub(crate) fn runtime_block_entities(
+    state: &ServerState,
+    entries: Vec<((i32, i32, i32), Vec<u8>)>,
+) -> Vec<proto::BlockEntity> {
+    let Some(assets) = state.assets.as_deref() else {
+        return Vec::new();
+    };
+    entries
+        .into_iter()
+        .filter_map(|(pos, data)| {
+            let classname = assets
+                .block(state.world.solid_layer(pos))
+                .and_then(|block| block.entity_class.clone())?;
+            Some(proto::BlockEntity {
+                classname: Some(classname),
+                pos_x: Some(pos.0),
+                pos_y: Some(pos.1),
+                pos_z: Some(pos.2),
+                data: Some(data),
+            })
+        })
+        .collect()
+}
+
 fn current_block_id(state: &ServerState, pos: (i32, i32, i32)) -> i32 {
     let default = if state.config.flat_world && pos.1 < state.config.ground_y {
         default_surface_block_id(state)
@@ -29101,6 +29128,10 @@ async fn send_block_overrides_in_chunks(
     if !signs.is_empty() {
         send(tx, state, &packets::block_entities(signs)).await?;
     }
+    let pasted = runtime_block_entities(state, state.world.runtime_block_entities_in_chunks(chunks));
+    if !pasted.is_empty() {
+        send(tx, state, &packets::block_entities(pasted)).await?;
+    }
     if let Some(official) = state.world.official() {
         // Adopt saved station block entities as their chunks stream. This
         // keeps firepits/ovens/barrels/containers ticking without requiring a
@@ -29334,6 +29365,10 @@ async fn send_all_block_overrides(tx: &Arc<OutboundQueue>, state: &ServerState) 
         .collect();
     if !signs.is_empty() {
         send(tx, state, &packets::block_entities(signs)).await?;
+    }
+    let pasted = runtime_block_entities(state, state.world.all_runtime_block_entities());
+    if !pasted.is_empty() {
+        send(tx, state, &packets::block_entities(pasted)).await?;
     }
     if let Some(assets) = state.assets.as_deref() {
         let stations: Vec<proto::BlockEntity> = state

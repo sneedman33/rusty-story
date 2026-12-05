@@ -4489,10 +4489,12 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
 /// Vanilla `WgenCommands.OnStructuresList` / `OnStructuresSpawn`.
 async fn wgen_structures(ctx: &mut Ctx<'_>, args: &[String]) {
     let sub = args.first().map(|value| value.to_ascii_lowercase());
+    if sub.as_deref() == Some("spawn") {
+        wgen_structures_spawn(ctx, &args[1..]).await;
+        return;
+    }
     if sub.as_deref() != Some("list") {
-        ctx.error(
-            "Usage: /wgen structures list [structure_num]. Structure spawning is not implemented.",
-        );
+        ctx.error("Usage: /wgen structures spawn|list");
         return;
     }
     let list = ctx.state.chunks.structures().await;
@@ -4527,6 +4529,139 @@ async fn wgen_structures(ctx: &mut Ctx<'_>, args: &[String]) {
     for (schematic_index, rotations) in info.schematics.iter().enumerate() {
         let file = rotations.first().map(String::as_str).unwrap_or("<unknown>");
         ctx.reply(format!("{schematic_index}: File: {file}"));
+    }
+}
+
+/// `/wgen structures spawn structure_index [schematic_index] [rotation_index]`
+/// (vanilla `WgenCommandsExt.OnStructuresSpawn`). The target is the block the
+/// player looks at, else the player's block position.
+async fn wgen_structures_spawn(ctx: &mut Ctx<'_>, args: &[String]) {
+    let Some(player) = ctx.current_player() else {
+        return;
+    };
+    let Some(index) = args.first() else {
+        ctx.error("Missing argument: structure_index");
+        return;
+    };
+    let Ok(index) = index.parse::<i32>() else {
+        ctx.error("structure_index: Not a number");
+        return;
+    };
+    let schematic = match args.get(1) {
+        None => 0,
+        Some(value) => match value.parse::<i32>() {
+            Ok(value) => value,
+            Err(_) => {
+                ctx.error("schematic_index: Not a number");
+                return;
+            }
+        },
+    };
+    let rotation = match args.get(2) {
+        None => 0,
+        Some(value) => match value.parse::<i32>() {
+            Ok(value) if (0..=3).contains(&value) => value,
+            Ok(_) => {
+                ctx.error("rotation_index: Number must be between 0 and 3");
+                return;
+            }
+            Err(_) => {
+                ctx.error("rotation_index: Not a number");
+                return;
+            }
+        },
+    };
+    let list = ctx.state.chunks.structures().await;
+    if index < 0 || index as usize >= list.len() {
+        ctx.reply(format!(
+            "structureNum is out of range: 0-{}",
+            list.len() as i64 - 1
+        ));
+        return;
+    }
+    let schematic_count = list[index as usize].schematics.len();
+    if schematic < 0 || schematic as usize >= schematic_count {
+        ctx.reply(format!(
+            "schematicNum is out of range: 0-{}",
+            schematic_count as i64 - 1
+        ));
+        return;
+    }
+    let position = player.position();
+    let selected = ctx.state.assets.as_deref().and_then(|assets| {
+        crate::raytrace::player_block_selection(
+            &ctx.state.world,
+            assets,
+            position,
+            crate::projectiles::PLAYER_EYE_HEIGHT,
+            f64::from(player.picking_range()) / 64.0,
+        )
+    });
+    let pos = selected.unwrap_or((
+        position.x.floor() as i32,
+        position.y.floor() as i32,
+        position.z.floor() as i32,
+    ));
+    match ctx
+        .state
+        .chunks
+        .spawn_structure(index as usize, schematic as usize, rotation as usize, pos)
+        .await
+    {
+        Ok(paste) => {
+            let message = paste.message.clone();
+            apply_structure_paste(ctx.state, paste);
+            ctx.reply(message);
+        }
+        Err(message) => ctx.reply(message),
+    }
+}
+
+/// Apply a live schematic paste: block and fluid layers, decors and block
+/// entities, broadcast to every client like `IBlockAccessor` edits.
+pub(crate) fn apply_structure_paste(
+    state: &crate::ServerState,
+    paste: crate::worldgen::StructurePaste,
+) {
+    let world = &state.world;
+    for (pos, id) in &paste.solids {
+        world.set_block(*pos, *id);
+        world.broadcast_block_edit(*pos, *id, None);
+    }
+    for (pos, id) in &paste.fluids {
+        world.set_liquid_block(*pos, *id);
+        world.broadcast_fluid_edit(*pos, *id, None);
+    }
+    let mut decor_chunks: std::collections::HashMap<(i32, i32, i32), Vec<(i32, i32)>> =
+        std::collections::HashMap::new();
+    for (pos, face_and_subposition, id) in &paste.decors {
+        let chunk = (pos.0.div_euclid(32), pos.1.div_euclid(32), pos.2.div_euclid(32));
+        let entries = decor_chunks
+            .entry(chunk)
+            .or_insert_with(|| world.decor_entries(chunk));
+        let key = crate::blocks::decor_index3d(*pos)
+            + crate::worldgen::decor_face_index(*face_and_subposition);
+        entries.retain(|(existing, _)| *existing != key);
+        if *id > 0 {
+            entries.push((key, *id));
+        }
+    }
+    for (chunk, entries) in decor_chunks {
+        world.set_decor_entries(chunk, entries.clone());
+        world.broadcast(
+            &packets::set_decors(
+                crate::official::to_chunk_index(chunk.0, chunk.1, chunk.2),
+                &entries,
+            ),
+            None,
+        );
+    }
+    for (pos, data) in &paste.block_entities {
+        world.set_runtime_block_entity(*pos, data.clone());
+    }
+    let entities = crate::session::runtime_block_entities(state, paste.block_entities);
+    if !entities.is_empty() {
+        world.broadcast(&packets::block_entities(entities), None);
     }
 }
 

@@ -528,6 +528,9 @@ fn fail_request(request: Request) {
         Request::StructuresAt { reply, .. } => {
             let _ = reply.send(Vec::new());
         }
+        Request::SpawnStructure { reply, .. } => {
+            let _ = reply.send(Err("World generation is not available.".to_string()));
+        }
         Request::Prefetch { .. } | Request::Forget { .. } => {}
     }
 }
@@ -561,6 +564,14 @@ enum Request {
     StructuresAt {
         pos: (i32, i32, i32),
         reply: oneshot::Sender<Vec<String>>,
+    },
+    /// `/wgen structures spawn`: paste a structure into the live world.
+    SpawnStructure {
+        index: usize,
+        schematic: usize,
+        rotation: usize,
+        pos: (i32, i32, i32),
+        reply: oneshot::Sender<Result<StructurePaste, String>>,
     },
     /// Generate chunks ahead of the player without a reply. The encoded
     /// fields stay in the worker cache for the next streaming request.
@@ -821,6 +832,33 @@ impl WorldGenHandle {
             return Vec::new();
         }
         rx.await.unwrap_or_default()
+    }
+
+    /// `/wgen structures spawn`: resolve a structure paste against the live
+    /// world. The caller applies the returned edits.
+    pub async fn spawn_structure(
+        &self,
+        index: usize,
+        schematic: usize,
+        rotation: usize,
+        pos: (i32, i32, i32),
+    ) -> Result<StructurePaste, String> {
+        let (reply, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Request::SpawnStructure {
+                index,
+                schematic,
+                rotation,
+                pos,
+                reply,
+            })
+            .is_err()
+        {
+            return Err("World generation is not available.".to_string());
+        }
+        rx.await
+            .unwrap_or_else(|_| Err("World generation is not available.".to_string()))
     }
 
     pub async fn structures(&self) -> Vec<vs_worldgen::structuregen::StructureInfo> {
@@ -1367,6 +1405,19 @@ impl GenWorker {
                     .filter_map(|index| self.structures.structure_info(index))
                     .collect();
                 let _ = reply.send(list);
+            }
+            Request::SpawnStructure {
+                index,
+                schematic,
+                rotation,
+                pos,
+                reply,
+            } => {
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    self.spawn_structure(index, schematic, rotation, pos)
+                }))
+                .unwrap_or_else(|_| Err("Structure placement failed.".to_string()));
+                let _ = reply.send(result);
             }
             Request::StructuresAt { pos, reply } => {
                 let codes = self
@@ -2732,6 +2783,60 @@ impl GenWorker {
     // Map regions and patch maps
     // ------------------------------------------------------------------
 
+    /// Vanilla `WgenCommandsExt.OnStructuresSpawn` against the live world.
+    fn spawn_structure(
+        &mut self,
+        index: usize,
+        schematic: usize,
+        rotation: usize,
+        pos: (i32, i32, i32),
+    ) -> Result<StructurePaste, String> {
+        let chunk_x = pos.0.div_euclid(CHUNK_SIZE);
+        let chunk_z = pos.2.div_euclid(CHUNK_SIZE);
+        self.ensure_regions(chunk_x, chunk_z, chunk_x, chunk_z);
+        let base_cache = &self.base_cache;
+        let final_cache = &self.final_cache;
+        let top_rock = |x: i32, z: i32| -> i32 {
+            let key = (x.div_euclid(CHUNK_SIZE), z.div_euclid(CHUNK_SIZE));
+            let index = (z.rem_euclid(CHUNK_SIZE) * CHUNK_SIZE + x.rem_euclid(CHUNK_SIZE)) as usize;
+            final_cache
+                .get(&key)
+                .or_else(|| base_cache.get(&key))
+                .and_then(|column| column.column.top_rock.get(index).copied())
+                .unwrap_or(0)
+        };
+        let column_world = &self.column_world;
+        let mut live = LiveSchematicWorld {
+            world: &self.world,
+            registry: self.registry,
+            item_lookup: column_world.item_lookup.clone(),
+            top_rock: &top_rock,
+            map_size: (
+                column_world.map_size_x,
+                column_world.map_size_y,
+                column_world.map_size_z,
+            ),
+            sea_level: column_world.sea_level,
+            world_seed: column_world.world_seed,
+            solids: HashMap::new(),
+            fluids: HashMap::new(),
+            solid_order: Vec::new(),
+            fluid_order: Vec::new(),
+            decors: Vec::new(),
+            block_entities: Vec::new(),
+            rain: HashMap::new(),
+        };
+        let message = self.structures.spawn_structure(
+            &mut live,
+            index,
+            schematic,
+            rotation,
+            pos,
+            |cx, cz| column_world.climate_corners(cx, cz),
+        )?;
+        Ok(live.into_paste(message))
+    }
+
     fn ensure_regions(&mut self, min_x: i32, min_z: i32, max_x: i32, max_z: i32) {
         let region_chunks = REGION_BLOCKS / CHUNK_SIZE;
         let min_rx = min_x.div_euclid(region_chunks);
@@ -3830,6 +3935,176 @@ impl GenWorker {
     }
 }
 
+/// Edits produced by a live structure paste, applied by the server thread.
+#[derive(Debug, Default)]
+pub struct StructurePaste {
+    pub message: String,
+    pub solids: Vec<((i32, i32, i32), i32)>,
+    pub fluids: Vec<((i32, i32, i32), i32)>,
+    /// `(pos, faceAndSubposition, block id)`.
+    pub decors: Vec<((i32, i32, i32), i32, i32)>,
+    pub block_entities: Vec<((i32, i32, i32), Vec<u8>)>,
+}
+
+/// `SchematicWorld` over the live server world, standing in for vanilla's
+/// `api.World.BlockAccessor` during `/wgen structures spawn`. Writes go to an
+/// overlay so later reads in the same paste see them.
+struct LiveSchematicWorld<'a> {
+    world: &'a World,
+    registry: &'a (dyn BlockRegistry + Sync),
+    item_lookup: Option<Arc<dyn Fn(&str) -> Option<i32> + Send + Sync>>,
+    top_rock: &'a dyn Fn(i32, i32) -> i32,
+    map_size: (i32, i32, i32),
+    sea_level: i32,
+    world_seed: i64,
+    solids: HashMap<(i32, i32, i32), i32>,
+    fluids: HashMap<(i32, i32, i32), i32>,
+    solid_order: Vec<(i32, i32, i32)>,
+    fluid_order: Vec<(i32, i32, i32)>,
+    decors: Vec<((i32, i32, i32), i32, i32)>,
+    block_entities: Vec<((i32, i32, i32), Vec<u8>)>,
+    rain: HashMap<(i32, i32), i32>,
+}
+
+impl LiveSchematicWorld<'_> {
+    fn into_paste(self, message: String) -> StructurePaste {
+        StructurePaste {
+            message,
+            solids: self
+                .solid_order
+                .iter()
+                .map(|pos| (*pos, self.solids[pos]))
+                .collect(),
+            fluids: self
+                .fluid_order
+                .iter()
+                .map(|pos| (*pos, self.fluids[pos]))
+                .collect(),
+            decors: self.decors,
+            block_entities: self.block_entities,
+        }
+    }
+}
+
+impl vs_worldgen::schematic::SchematicWorld for LiveSchematicWorld<'_> {
+    fn is_valid_pos(&self, x: i32, y: i32, z: i32) -> bool {
+        (0..self.map_size.1).contains(&y)
+            && (0..self.map_size.0).contains(&x)
+            && (0..self.map_size.2).contains(&z)
+    }
+
+    fn get_solid(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.solids
+            .get(&(x, y, z))
+            .copied()
+            .unwrap_or_else(|| self.world.solid_layer((x, y, z)))
+    }
+
+    fn get_fluid(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.fluids
+            .get(&(x, y, z))
+            .copied()
+            .unwrap_or_else(|| self.world.fluid_layer((x, y, z)))
+    }
+
+    fn get_most_solid(&self, x: i32, y: i32, z: i32) -> i32 {
+        let solid = self.get_solid(x, y, z);
+        if solid != 0 {
+            solid
+        } else {
+            self.get_fluid(x, y, z)
+        }
+    }
+
+    fn set_solid(&mut self, x: i32, y: i32, z: i32, id: i32) {
+        if self.solids.insert((x, y, z), id).is_none() {
+            self.solid_order.push((x, y, z));
+        }
+    }
+
+    fn set_fluid(&mut self, x: i32, y: i32, z: i32, id: i32) {
+        if self.fluids.insert((x, y, z), id).is_none() {
+            self.fluid_order.push((x, y, z));
+        }
+    }
+
+    fn set_decor(&mut self, x: i32, y: i32, z: i32, face_and_subposition: i32, id: i32) {
+        self.decors.push(((x, y, z), face_and_subposition, id));
+    }
+
+    fn spawn_block_entity(&mut self, x: i32, y: i32, z: i32, data: &str) {
+        let bytes = vs_worldgen::dungeonmeta::decode_ascii85(data)
+            .unwrap_or_else(|_| data.as_bytes().to_vec());
+        self.block_entities.push(((x, y, z), bytes));
+    }
+
+    fn block_id(&self, raw_code: &str) -> Option<i32> {
+        let path = raw_code.split_once(':').map(|(_, p)| p).unwrap_or(raw_code);
+        self.registry.id(path)
+    }
+
+    fn item_id(&self, raw_code: &str) -> Option<i32> {
+        let path = raw_code.split_once(':').map(|(_, p)| p).unwrap_or(raw_code);
+        self.item_lookup.as_ref().and_then(|lookup| lookup(path))
+    }
+
+    fn world_seed(&self) -> i64 {
+        self.world_seed
+    }
+
+    fn replaceable(&self, id: i32) -> i32 {
+        self.registry.replaceable(id)
+    }
+
+    fn is_fluid_layer(&self, id: i32) -> bool {
+        self.registry.for_fluid_layer(id)
+    }
+
+    fn top_rock_id(&self, x: i32, z: i32) -> i32 {
+        (self.top_rock)(x, z)
+    }
+
+    fn material(&self, id: i32) -> i32 {
+        self.registry.material(id)
+    }
+
+    fn side_solid(&self, id: i32, face: usize) -> bool {
+        self.registry.side_solid(id, face)
+    }
+
+    fn rain_permeable(&self, id: i32) -> bool {
+        self.registry.rain_permeable(id)
+    }
+
+    fn rain_height(&self, x: i32, z: i32) -> i32 {
+        self.rain
+            .get(&(x, z))
+            .copied()
+            .or_else(|| self.world.rain_height_at(x, z))
+            .unwrap_or(0)
+    }
+
+    fn set_rain_height(&mut self, x: i32, z: i32, y: i32) {
+        self.rain.insert((x, z), y);
+    }
+
+    fn registry(&self) -> Option<&dyn vs_worldgen::blocklayers::BlockRegistry> {
+        Some(self.registry)
+    }
+
+    fn map_size_y(&self) -> i32 {
+        self.map_size.1
+    }
+
+    fn sea_level(&self) -> i32 {
+        self.sea_level
+    }
+
+    fn terrain_height_at(&self, x: i32, z: i32) -> i32 {
+        self.world.terrain_height_at(x, z).unwrap_or(0)
+    }
+}
+
 fn load_json5<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("read worldgen config {}", path.display()))?;
@@ -4000,6 +4275,87 @@ mod tests {
             saw_microblock,
             "farmer-shed3 should contain microblock entities"
         );
+    }
+
+    #[test]
+    fn wgen_structures_spawn_pastes_into_the_live_world() {
+        let Ok(assets) =
+            vs_assets::AssetRegistry::load(std::path::Path::new("../../data/serverassets.frame"))
+        else {
+            return;
+        };
+        let assets_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted-client/assets");
+        let Ok(config) = load_json5::<WorldGenStructuresConfigJson>(
+            &assets_root.join("survival/worldgen/structures.json"),
+        ) else {
+            return;
+        };
+        let registry: &'static ServerBlockRegistry =
+            Box::leak(Box::new(ServerBlockRegistry::new(Arc::new(assets))));
+        let granite = registry.id("rock-granite").expect("granite");
+        let rock_types = vec![("granite".to_string(), granite)];
+        let block_layers = vs_worldgen::data::block_layers();
+        let gates = config
+            .structures
+            .iter()
+            .position(|structure| structure.code == "gates")
+            .expect("gates structure");
+        let structures = StructureGen::new(
+            config,
+            &assets_root,
+            registry,
+            &rock_types,
+            42,
+            (512_000, 512_000),
+            &block_layers,
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "vs-wgen-spawn-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let world = World::load(&dir, false);
+        let top_rock = |_: i32, _: i32| granite;
+        let mut live = LiveSchematicWorld {
+            world: &world,
+            registry,
+            item_lookup: None,
+            top_rock: &top_rock,
+            map_size: (1_024_000, 256, 1_024_000),
+            sea_level: 110,
+            world_seed: 42,
+            solids: HashMap::new(),
+            fluids: HashMap::new(),
+            solid_order: Vec::new(),
+            fluid_order: Vec::new(),
+            decors: Vec::new(),
+            block_entities: Vec::new(),
+            rain: HashMap::new(),
+        };
+        let pos = (512_000, 60, 512_000);
+        let out_of_range = structures.spawn_structure(&mut live, gates, 999, 0, pos, |_, _| [0; 4]);
+        assert!(out_of_range.unwrap_err().starts_with("schematicNum is out of range: 0-"));
+        let message = structures
+            .spawn_structure(&mut live, gates, 0, 0, pos, |_, _| [0; 4])
+            .expect("placement");
+        assert!(message.starts_with("placing structure: common :: "), "{message}");
+        assert!(message.ends_with(" placement: Underground"), "{message}");
+        let paste = live.into_paste(message);
+        assert!(!paste.solids.is_empty(), "the translocator schematic places blocks");
+        let translocator = paste
+            .solids
+            .iter()
+            .any(|(_, id)| registry.code(*id).is_some_and(|code| code.contains("translocator")));
+        assert!(translocator, "the pasted blocks include the translocator");
+        for (pos, _) in &paste.solids {
+            assert!((pos.0 - 512_000).abs() < 64 && (pos.2 - 512_000).abs() < 64);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4299,7 +4655,7 @@ fn report_block_id(
 }
 
 /// `DecorBits.FaceAndSubpositionToIndex`.
-fn decor_face_index(face_and_subposition: i32) -> i32 {
+pub(crate) fn decor_face_index(face_and_subposition: i32) -> i32 {
     let mut sub_position = face_and_subposition / 6;
     let rotation = (sub_position >> 12) & 7;
     sub_position &= 0xFFF;
