@@ -985,6 +985,10 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
                         let has_top = station.data().inventory.get(2).is_some_and(Option::is_some);
                         state.world.set_anvil_part_top(pos, has_top);
                     }
+                    if station.data().kind == crate::stations::StationKind::CoalPile {
+                        let layers = crate::stations::coal_pile_layers(&station.data());
+                        state.world.set_coal_pile_layers(pos, layers);
+                    }
                 }
             }
             state.mobs.restore(&saved.mobs);
@@ -1907,6 +1911,12 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
             station_state
                 .stations
                 .step_burning_ground_storage(&station_state, 0.1);
+            for pos in station_state
+                .stations
+                .step_burning_coal_piles(&station_state, 0.1)
+            {
+                crate::session::refresh_coal_pile(&station_state, pos);
+            }
             for pos in changed {
                 station_state
                     .stations

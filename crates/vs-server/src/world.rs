@@ -2247,6 +2247,9 @@ pub struct World {
     /// Positions whose two-part anvil has its top half inserted; the extra
     /// block collision box only exists in that state.
     anvil_part_tops: RwLock<HashSet<(i32, i32, i32)>>,
+    /// `BlockEntityCoalPile.Layers` per coal pile position; the pile's
+    /// collision box height is `layers / 8`.
+    coal_pile_layers: RwLock<HashMap<(i32, i32, i32), u8>>,
     clay_forms: Mutex<HashMap<(i32, i32, i32), ClayFormState>>,
     dungeon_regions: RwLock<HashMap<(i32, i32), vs_worldgen::dungeons::DungeonRegionState>>,
     generated: RwLock<HashMap<(i32, i32), Arc<GeneratedChunkData>>>,
@@ -2346,6 +2349,7 @@ impl World {
             trapdoors: RwLock::new(HashMap::new()),
             covers: RwLock::new(HashMap::new()),
             anvil_part_tops: RwLock::new(HashSet::new()),
+            coal_pile_layers: RwLock::new(HashMap::new()),
             clay_forms: Mutex::new(HashMap::new()),
             dungeon_regions: RwLock::new(HashMap::new()),
             generated: RwLock::new(HashMap::new()),
@@ -2679,6 +2683,10 @@ impl World {
             .write()
             .expect("anvil part tops lock")
             .retain(|pos| !in_column(pos));
+        self.coal_pile_layers
+            .write()
+            .expect("coal pile layers lock")
+            .retain(|pos, _| !in_column(pos));
         self.clay_forms
             .lock()
             .expect("clay forms lock")
@@ -3655,6 +3663,10 @@ impl World {
             .write()
             .expect("anvil part tops lock poisoned")
             .remove(&pos);
+        self.coal_pile_layers
+            .write()
+            .expect("coal pile layers lock poisoned")
+            .remove(&pos);
         self.support_beams
             .write()
             .expect("support beams lock poisoned")
@@ -3974,6 +3986,27 @@ impl World {
         } else {
             tops.remove(&pos);
         }
+    }
+
+    /// Caches a coal pile's layer count for collision; 0 forgets it.
+    pub fn set_coal_pile_layers(&self, pos: (i32, i32, i32), layers: i32) {
+        let mut map = self
+            .coal_pile_layers
+            .write()
+            .expect("coal pile layers lock poisoned");
+        if layers <= 0 {
+            map.remove(&pos);
+        } else {
+            map.insert(pos, layers.min(255) as u8);
+        }
+    }
+
+    pub fn coal_pile_layers(&self, pos: (i32, i32, i32)) -> i32 {
+        self.coal_pile_layers
+            .read()
+            .expect("coal pile layers lock poisoned")
+            .get(&pos)
+            .map_or(0, |layers| i32::from(*layers))
     }
 
     pub fn anvil_part_has_top(&self, pos: (i32, i32, i32)) -> bool {

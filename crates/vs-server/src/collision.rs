@@ -462,6 +462,9 @@ impl<'a> Collision<'a> {
             return boxes;
         }
         if let Some(block) = self.assets.and_then(|assets| assets.block(block_id)) {
+            if block.blockclass.as_deref() == Some("BlockCoalPile") {
+                return coal_pile_boxes(self.world.coal_pile_layers((x, y, z)));
+            }
             if block.blockclass.as_deref() == Some("BlockSupportBeam") {
                 if let Some(beams) = self.world.support_beams_at((x, y, z)) {
                     return support_beam_boxes(&beams);
@@ -738,6 +741,22 @@ pub fn resolve_player_position(
 
 /// Lift a saved player position out of terrain. Official saves store the last
 /// logout position, which can be inside a block after world edits or a crash.
+/// `BlockCoalPile.GetCollisionBoxes`: one slab `layers / 8` tall (at most a
+/// full block), none for an empty pile.
+pub fn coal_pile_boxes(layers: i32) -> Vec<CollisionBox> {
+    if layers <= 0 {
+        return Vec::new();
+    }
+    vec![CollisionBox {
+        x1: 0.0,
+        y1: 0.0,
+        z1: 0.0,
+        x2: 1.0,
+        y2: f64::from(layers.min(8)) * 0.125,
+        z2: 1.0,
+    }]
+}
+
 pub fn lift_player_position(
     world: &World,
     assets: Option<&AssetRegistry>,

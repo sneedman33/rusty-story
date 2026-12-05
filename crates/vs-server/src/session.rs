@@ -4171,10 +4171,21 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                 state.worldsim.on_block_change(&state, above);
                             }
                         }
-                        let station_drops = match bloomery_burning {
+                        // BlockEntityCoalPile.OnBlockBroken drops nothing
+                        // while burning.
+                        let coal_pile_burning =
+                            state.stations.station(pos).is_some_and(|station| {
+                                let data = station.data();
+                                data.kind == crate::stations::StationKind::CoalPile
+                                    && data.gs_burning
+                            });
+                        let mut station_drops = match bloomery_burning {
                             Some(burning) => state.stations.remove_bloomery(pos, burning),
                             None => state.stations.remove(pos),
                         };
+                        if coal_pile_burning {
+                            station_drops.clear();
+                        }
                         let liquid_drop =
                             liquid_station.flatten().map(|(kind, content, seconds)| {
                                 if kind == crate::stations::StationKind::Bucket {
@@ -5143,6 +5154,16 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                 if try_reinforcement_item_interaction(&state, &handle, pos, false) {
                                     continue;
                                 }
+                                if try_item_pile_interaction(
+                                    &state,
+                                    &handle,
+                                    pos,
+                                    interaction.on_block_face,
+                                )
+                                .await?
+                                {
+                                    continue;
+                                }
                                 if try_station_interaction(
                                     &state,
                                     &handle,
@@ -5431,6 +5452,16 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                     if let (Some(x), Some(y), Some(z)) =
                                         (interaction.x, interaction.y, interaction.z)
                                     {
+                                        if try_item_pile_interaction(
+                                            &state,
+                                            &handle,
+                                            (x, y, z),
+                                            interaction.on_block_face,
+                                        )
+                                        .await?
+                                        {
+                                            continue;
+                                        }
                                         if try_campfire_item_interaction(
                                             &state,
                                             &handle,
@@ -5897,6 +5928,22 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                         && is_ignitable_ground_storage(&state, pos)
                                     {
                                         if ignite_ground_storage(&state, pos)
+                                            && firestarter
+                                            && damage_active_tool_by(&state, &handle, 1)
+                                        {
+                                            persist_inventory(&state, &handle);
+                                            sync_inventory_kinds(&tx, &state, &handle, &["hotbar"])
+                                                .await?;
+                                        }
+                                        continue;
+                                    }
+                                    // BlockCoalPile uses the same 1.5 s / 1.45 s
+                                    // ignition timing as ground storage.
+                                    if seconds >= pile_threshold
+                                        && can_ignite_held
+                                        && is_ignitable_coal_pile(&state, pos)
+                                    {
+                                        if ignite_coal_pile(&state, pos)
                                             && firestarter
                                             && damage_active_tool_by(&state, &handle, 1)
                                         {
@@ -12757,6 +12804,11 @@ pub(crate) fn ensure_station_for_block(
             let has_top = data.inventory.get(2).is_some_and(Option::is_some);
             state.world.set_anvil_part_top(pos, has_top);
         }
+        if kind == crate::stations::StationKind::CoalPile {
+            state
+                .world
+                .set_coal_pile_layers(pos, crate::stations::coal_pile_layers(&data));
+        }
         drop(data);
         return Some(kind);
     }
@@ -15121,6 +15173,7 @@ fn is_held_ignitable_block(state: &ServerState, pos: (i32, i32, i32)) -> bool {
         || is_pit_kiln_block(state, pos)
         || is_charcoal_pit_block(state, pos)
         || is_ignitable_ground_storage(state, pos)
+        || is_ignitable_coal_pile(state, pos)
 }
 
 /// `BlockGroundStorage.OnTryIgniteBlock`: only piles whose
@@ -15189,6 +15242,424 @@ fn is_forge_block(state: &ServerState, pos: (i32, i32, i32)) -> bool {
 /// interaction packets. `assume_item_use` is true for the former: the client
 /// only sends that packet after its item behavior handled the click, so a
 /// stale UDP Shift bit must not veto the action.
+/// Vanilla `ItemPileable` subclasses: `ItemCoal` (lignite, bituminous coal,
+/// anthracite) shift-places a `coalpile` instead of ground storage.
+fn is_pileable_coal(state: &ServerState, stack: &proto::ItemStack) -> bool {
+    item_class_name(state, stack).as_deref() == Some("ItemCoal")
+}
+
+fn is_coal_pile_station(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    state
+        .stations
+        .station(pos)
+        .is_some_and(|station| station.data().kind == crate::stations::StationKind::CoalPile)
+}
+
+/// Updates the collision layer cache and the clients after a coal pile
+/// changed.
+pub(crate) fn refresh_coal_pile(state: &ServerState, pos: (i32, i32, i32)) {
+    let layers = state
+        .stations
+        .station(pos)
+        .filter(|station| station.data().kind == crate::stations::StationKind::CoalPile)
+        .map_or(0, |station| crate::stations::coal_pile_layers(&station.data()));
+    state.world.set_coal_pile_layers(pos, layers);
+    if layers > 0 {
+        broadcast_station(state, pos, None);
+    }
+}
+
+fn play_coal_pile_sound(state: &ServerState, pos: (i32, i32, i32), except: Option<i32>) {
+    let pitch = 0.88 + crate::world::world_random() as f32 * 0.24;
+    let frame: Arc<[u8]> = packets::frame(
+        &packets::sound(
+            "sounds/block/charcoal",
+            f64::from(pos.0) + 0.5,
+            f64::from(pos.1),
+            f64::from(pos.2) + 0.5,
+            pitch,
+            16.0,
+            1.0,
+            0,
+        ),
+        state.config.compress_packets(),
+    )
+    .into();
+    let center = Position {
+        x: f64::from(pos.0) + 0.5,
+        y: f64::from(pos.1),
+        z: f64::from(pos.2) + 0.5,
+        ..Default::default()
+    };
+    state.world.broadcast_around(center, 16.0, frame, except);
+}
+
+/// `BlockCoalPile.CanAttachBlockAt` on the block below a pile: a full pile,
+/// otherwise the regular solid-top test.
+pub(crate) fn coal_pile_can_rest_on(state: &ServerState, below: (i32, i32, i32)) -> bool {
+    if let Some(station) = state.stations.station(below) {
+        let data = station.data();
+        if data.kind == crate::stations::StationKind::CoalPile {
+            return data
+                .inventory
+                .first()
+                .and_then(Option::as_ref)
+                .and_then(|stack| stack.stack_size)
+                .unwrap_or(0)
+                == crate::stations::COAL_PILE_MAX_STACK;
+        }
+    }
+    let id = crate::blocks::effective_block_id(state, below);
+    if id == 0 {
+        return false;
+    }
+    state
+        .assets
+        .as_deref()
+        .is_some_and(|assets| crate::worldsim::side_solid(assets, id, 4))
+}
+
+/// `BlockCoalPile.Construct`: place a new pile at `pos` holding the held
+/// coal (two items, or a clamped clone in creative).
+async fn construct_coal_pile(
+    state: &Arc<ServerState>,
+    player: &PlayerHandle,
+    pos: (i32, i32, i32),
+) -> Result<bool> {
+    let Some(assets) = state.assets.as_deref() else {
+        return Ok(false);
+    };
+    let Some(block) = assets.block_by_code("coalpile").and_then(|b| b.block_id) else {
+        return Ok(false);
+    };
+    let Some(held) = player.inventory().active_stack().cloned() else {
+        return Ok(false);
+    };
+    if !block_is_replaceable_by(state, crate::blocks::effective_block_id(state, pos), block)
+        || !coal_pile_can_rest_on(state, (pos.0, pos.1 - 1, pos.2))
+    {
+        return Ok(false);
+    }
+    state.world.set_block(pos, block);
+    state.world.broadcast_block_edit(pos, block, None);
+    state.worldsim.on_block_change(state, pos);
+    state.stations.remove(pos);
+    ensure_station_for_block(state, pos);
+    let Some(station) = state.stations.station(pos) else {
+        return Ok(true);
+    };
+    let creative = player.game_mode() == 2;
+    let count = if creative {
+        held.stack_size.unwrap_or(1).min(crate::stations::COAL_PILE_MAX_STACK)
+    } else {
+        crate::stations::COAL_PILE_TAKE_QUANTITY.min(held.stack_size.unwrap_or(0))
+    };
+    {
+        let mut data = station.data();
+        let mut stack = held.clone();
+        stack.stack_size = Some(count);
+        if data.inventory.is_empty() {
+            data.inventory.push(None);
+        }
+        data.inventory[0] = Some(stack);
+        data.dirty = true;
+    }
+    if !creative {
+        consume_active(state, player, count);
+        sync_inventory_kinds(&player.outbound, state, player, &["hotbar", "backpack"]).await?;
+        persist_inventory(state, player);
+    }
+    refresh_coal_pile(state, pos);
+    play_coal_pile_sound(state, pos, Some(player.client_id));
+    Ok(true)
+}
+
+/// `Block.IsReplacableBy`: the target's replaceable value must exceed the
+/// placed block's.
+fn block_is_replaceable_by(state: &ServerState, target: i32, placed: i32) -> bool {
+    if target == 0 {
+        return true;
+    }
+    let Some(assets) = state.assets.as_deref() else {
+        return false;
+    };
+    let placed_value = assets
+        .block(placed)
+        .and_then(|block| block.replacable)
+        .unwrap_or(0);
+    assets
+        .block(target)
+        .and_then(|block| block.replacable)
+        .is_some_and(|value| value > placed_value)
+}
+
+/// `BlockEntityCoalPile.OnPlayerInteract` (and the base
+/// `BlockEntityItemPile.OnPlayerInteract`).
+fn coal_pile_player_interact<'a>(
+    state: &'a Arc<ServerState>,
+    player: &'a PlayerHandle,
+    pos: (i32, i32, i32),
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool>> + Send + 'a>> {
+    Box::pin(async move {
+        let Some(station) = state.stations.station(pos) else {
+            return Ok(false);
+        };
+        let shift = player.shift_key();
+        let (burning, pile) = {
+            let data = station.data();
+            if data.kind != crate::stations::StationKind::CoalPile {
+                return Ok(false);
+            }
+            (data.gs_burning, data.inventory.first().cloned().flatten())
+        };
+        if burning && !shift {
+            return Ok(false);
+        }
+        let above = (pos.0, pos.1 + 1, pos.2);
+        if is_coal_pile_station(state, above) {
+            return coal_pile_player_interact(state, player, above).await;
+        }
+        let held = player.inventory().active_stack().cloned();
+        let own = pile.as_ref().and_then(|stack| stack.stack_size).unwrap_or(0);
+        let equal = match (held.as_ref(), pile.as_ref()) {
+            (Some(held), Some(pile)) => same_stack(held, pile),
+            _ => false,
+        };
+        if shift && !equal {
+            return Ok(false);
+        }
+        if shift && own >= crate::stations::COAL_PILE_MAX_STACK {
+            let block = crate::blocks::effective_block_id(state, pos);
+            if !block_is_replaceable_by(state, crate::blocks::effective_block_id(state, above), block)
+            {
+                return Ok(false);
+            }
+            state.world.set_block(above, block);
+            state.world.broadcast_block_edit(above, block, None);
+            state.worldsim.on_block_change(state, above);
+            state.stations.remove(above);
+            ensure_station_for_block(state, above);
+            coal_pile_try_put(state, player, above).await?;
+            return Ok(true);
+        }
+        if shift {
+            coal_pile_try_put(state, player, pos).await
+        } else {
+            coal_pile_try_take(state, player, pos).await
+        }
+    })
+}
+
+/// `BlockEntityItemPile.TryPutItem`.
+async fn coal_pile_try_put(
+    state: &Arc<ServerState>,
+    player: &PlayerHandle,
+    pos: (i32, i32, i32),
+) -> Result<bool> {
+    let Some(station) = state.stations.station(pos) else {
+        return Ok(false);
+    };
+    let Some(held) = player.inventory().active_stack().cloned() else {
+        return Ok(false);
+    };
+    let hours = state.world.total_seconds() as f64 / 3600.0;
+    let added = {
+        let mut data = station.data();
+        if data.inventory.is_empty() {
+            data.inventory.push(None);
+        }
+        let own = data.inventory[0]
+            .as_ref()
+            .and_then(|stack| stack.stack_size)
+            .unwrap_or(0);
+        if own >= crate::stations::COAL_PILE_MAX_STACK {
+            return Ok(false);
+        }
+        let slot = data.inventory[0].get_or_insert_with(|| {
+            let mut empty = held.clone();
+            empty.stack_size = Some(0);
+            empty
+        });
+        if !same_stack(slot, &held) {
+            return Ok(false);
+        }
+        let q = held
+            .stack_size
+            .unwrap_or(0)
+            .min(crate::stations::COAL_PILE_TAKE_QUANTITY)
+            .min(crate::stations::COAL_PILE_MAX_STACK - own);
+        if own + q > 0 {
+            let pile_temp = crate::heating::stack_temperature(slot, hours);
+            let added_temp = crate::heating::stack_temperature(&held, hours);
+            let temp = (pile_temp * own as f32 + added_temp * q as f32) / (own + q) as f32;
+            crate::heating::set_stack_temperature(slot, temp, hours, false);
+        }
+        slot.stack_size = Some(own + q);
+        data.dirty = true;
+        q
+    };
+    if player.game_mode() != 2 && added > 0 {
+        consume_active(state, player, added);
+        sync_inventory_kinds(&player.outbound, state, player, &["hotbar", "backpack"]).await?;
+        persist_inventory(state, player);
+    }
+    play_coal_pile_sound(state, pos, Some(player.client_id));
+    refresh_coal_pile(state, pos);
+    Ok(true)
+}
+
+/// `BlockEntityItemPile.TryTakeItem`.
+async fn coal_pile_try_take(
+    state: &Arc<ServerState>,
+    player: &PlayerHandle,
+    pos: (i32, i32, i32),
+) -> Result<bool> {
+    let Some(station) = state.stations.station(pos) else {
+        return Ok(false);
+    };
+    let (taken, empty) = {
+        let mut data = station.data();
+        let mut taken = None;
+        if let Some(Some(stack)) = data.inventory.first_mut() {
+            let own = stack.stack_size.unwrap_or(0);
+            let q = crate::stations::COAL_PILE_TAKE_QUANTITY.min(own);
+            let mut out = stack.clone();
+            out.stack_size = Some(q);
+            stack.stack_size = Some(own - q);
+            taken = Some(out);
+        }
+        let empty = data
+            .inventory
+            .first()
+            .and_then(Option::as_ref)
+            .and_then(|stack| stack.stack_size)
+            .unwrap_or(0)
+            <= 0;
+        if empty {
+            if let Some(slot) = data.inventory.first_mut() {
+                *slot = None;
+            }
+        }
+        data.dirty = true;
+        (taken, empty)
+    };
+    if let Some(stack) = taken.filter(|stack| stack.stack_size.unwrap_or(0) > 0) {
+        give_station_stack_at(state, player, stack, pos, false);
+        sync_inventory_kinds(&player.outbound, state, player, &["hotbar", "backpack"]).await?;
+        persist_inventory(state, player);
+    }
+    if empty {
+        state.world.set_block(pos, 0);
+        state.world.broadcast_block_edit(pos, 0, None);
+        state.worldsim.on_block_change(state, pos);
+        state.stations.remove(pos);
+        state.world.set_coal_pile_layers(pos, 0);
+    } else {
+        refresh_coal_pile(state, pos);
+    }
+    play_coal_pile_sound(state, pos, Some(player.client_id));
+    Ok(true)
+}
+
+/// `ItemPileable.OnHeldInteractStart` for held coal: Shift right-click adds
+/// to the clicked pile, or constructs a new `coalpile` on the clicked face.
+async fn try_item_pile_interaction(
+    state: &Arc<ServerState>,
+    player: &PlayerHandle,
+    pos: (i32, i32, i32),
+    face: Option<i32>,
+) -> Result<bool> {
+    let Some(held) = player.inventory().active_stack().cloned() else {
+        return Ok(false);
+    };
+    if !is_pileable_coal(state, &held) || !player.shift_key() {
+        return Ok(false);
+    }
+    let Some(assets) = state.assets.as_deref() else {
+        return Ok(false);
+    };
+    if !block_in_range(player, pos, 8.0)
+        || !crate::commands::player_has_privilege(player, "build")
+        || !claim_allows(state, player, pos, crate::claims::BUILD_OR_BREAK)
+    {
+        return Ok(false);
+    }
+    let clicked_id = crate::blocks::effective_block_id(state, pos);
+    let clicked = assets.block(clicked_id);
+    if clicked.is_some_and(|block| {
+        block
+            .behaviors
+            .iter()
+            .any(|behavior| behavior.code.as_deref() == Some("JonasGasifier"))
+    }) {
+        return Ok(false);
+    }
+    let clicked_kind = ensure_station_for_block(state, pos);
+    let excluded_entity = clicked
+        .and_then(|block| block.entity_class.as_deref())
+        .is_some_and(|class| {
+            matches!(
+                class,
+                "LabeledChest" | "SignPost" | "Sign" | "Bloomery" | "Firepit" | "Forge" | "Crate"
+            )
+        });
+    if excluded_entity {
+        return Ok(false);
+    }
+    if clicked_kind == Some(crate::stations::StationKind::CoalPile) {
+        if coal_pile_player_interact(state, player, pos).await? {
+            return Ok(true);
+        }
+        let Some(offset) = face.and_then(block_face_offset) else {
+            return Ok(false);
+        };
+        let side = (pos.0 + offset.0, pos.1 + offset.1, pos.2 + offset.2);
+        if !claim_allows(state, player, side, crate::claims::BUILD_OR_BREAK) {
+            return Ok(false);
+        }
+        // `be.Block.GetInterface<IBlockEntityItemPile>(world, pos + face)`
+        // only resolves through the clicked pile's own block class.
+        if is_coal_pile_station(state, side)
+            && coal_pile_player_interact(state, player, side).await?
+        {
+            return Ok(true);
+        }
+    } else if let Some(offset) = face.and_then(block_face_offset) {
+        let side = (pos.0 + offset.0, pos.1 + offset.1, pos.2 + offset.2);
+        if !claim_allows(state, player, side, crate::claims::BUILD_OR_BREAK) {
+            return Ok(false);
+        }
+    }
+    let mut target = pos;
+    let replaceable = clicked.and_then(|block| block.replacable).unwrap_or(0);
+    if clicked_id != 0 && replaceable < 6000 {
+        let Some(offset) = face.and_then(block_face_offset) else {
+            return Ok(false);
+        };
+        target = (pos.0 + offset.0, pos.1 + offset.1, pos.2 + offset.2);
+    }
+    // A failed Construct falls back to the base (GroundStorable) handling.
+    construct_coal_pile(state, player, target).await
+}
+
+/// `BlockCoalPile.OnTryIgniteBlock`: an unlit pile accepts ignition.
+pub(crate) fn is_ignitable_coal_pile(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    state.stations.station(pos).is_some_and(|station| {
+        let data = station.data();
+        data.kind == crate::stations::StationKind::CoalPile && !data.gs_burning
+    })
+}
+
+/// `BlockCoalPile.OnTryIgniteBlockOver` → `BlockEntityCoalPile.TryIgnite`.
+pub(crate) fn ignite_coal_pile(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    let hours = state.world.total_seconds() as f64 / 3600.0;
+    let lit = state.stations.try_ignite_coal_pile(pos, hours);
+    if lit {
+        broadcast_station(state, pos, None);
+    }
+    lit
+}
+
 async fn try_campfire_item_interaction(
     state: &Arc<ServerState>,
     player: &PlayerHandle,
@@ -21413,6 +21884,7 @@ async fn try_station_interaction(
         return Ok(false);
     };
     match kind {
+        crate::stations::StationKind::CoalPile => coal_pile_player_interact(state, player, pos).await,
         crate::stations::StationKind::Anvil => try_anvil_interaction(state, player, pos).await,
         crate::stations::StationKind::AnvilPart => {
             try_anvilpart_interaction(state, player, pos).await
@@ -38181,6 +38653,205 @@ mod tests {
         assert!(state.stations.station(a).is_none());
         assert_eq!(crate::blocks::effective_block_id(&state, a), 0);
 
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn coal_pile_place_take_stack_and_collide() {
+        let (state, dir) = real_asset_state("coal-pile-place");
+        let assets = state.assets.as_ref().unwrap();
+        let soil = assets
+            .block_by_code("soil-medium-normal")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        let coalpile = assets
+            .block_by_code("coalpile")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        let coal = assets
+            .item_by_code("ore-bituminouscoal")
+            .and_then(|item| item.item_id)
+            .unwrap();
+        state.world.set_block((0, 99, 0), soil);
+        let player = test_player_handle(&state, 1, 11, "Miner", "miner-uid");
+        player.set_position(Position {
+            x: 2.5,
+            y: 100.0,
+            z: 0.5,
+            yaw: 0.0,
+            pitch: 0.0,
+        });
+        player.with_inventory(|inventory| {
+            inventory.hotbar[0] = Some(proto::ItemStack {
+                item_class: Some(1),
+                item_id: Some(coal),
+                stack_size: Some(40),
+                attributes: None,
+            });
+            inventory.active_slot = 0;
+        });
+        let held = || {
+            player.with_inventory(|inventory| {
+                inventory.active_stack().and_then(|stack| stack.stack_size)
+            })
+        };
+        let pile_size = |pos| {
+            state.stations.station(pos).and_then(|station| {
+                station.data().inventory[0]
+                    .as_ref()
+                    .and_then(|stack| stack.stack_size)
+            })
+        };
+        // Without Shift, ItemPileable does nothing.
+        assert!(!try_item_pile_interaction(&state, &player, (0, 99, 0), Some(4))
+            .await
+            .unwrap());
+        player.set_shift_key(true);
+        // Shift right-click on the soil's top face places a two-item pile.
+        assert!(try_item_pile_interaction(&state, &player, (0, 99, 0), Some(4))
+            .await
+            .unwrap());
+        let pos = (0, 100, 0);
+        assert_eq!(crate::blocks::effective_block_id(&state, pos), coalpile);
+        assert_eq!(pile_size(pos), Some(2));
+        assert_eq!(held(), Some(38));
+        assert_eq!(state.world.coal_pile_layers(pos), 1);
+        // Shift right-click on the pile adds two at a time up to 16.
+        for _ in 0..7 {
+            assert!(try_item_pile_interaction(&state, &player, pos, Some(4))
+                .await
+                .unwrap());
+        }
+        assert_eq!(pile_size(pos), Some(16));
+        assert_eq!(state.world.coal_pile_layers(pos), 8);
+        assert_eq!(
+            crate::collision::coal_pile_boxes(state.world.coal_pile_layers(pos))[0].y2,
+            1.0
+        );
+        // A full pile starts a new one above it.
+        assert!(try_item_pile_interaction(&state, &player, pos, Some(4))
+            .await
+            .unwrap());
+        let above = (0, 101, 0);
+        assert_eq!(crate::blocks::effective_block_id(&state, above), coalpile);
+        assert_eq!(pile_size(above), Some(2));
+        assert_eq!(held(), Some(22));
+        // Without Shift, interacting with the lower pile takes from the top one.
+        player.set_shift_key(false);
+        assert!(coal_pile_player_interact(&state, &player, pos).await.unwrap());
+        assert_eq!(held(), Some(24));
+        assert!(state.stations.station(above).is_none(), "emptied pile is removed");
+        assert_eq!(crate::blocks::effective_block_id(&state, above), 0);
+        assert_eq!(state.world.coal_pile_layers(above), 0);
+        assert!(coal_pile_player_interact(&state, &player, pos).await.unwrap());
+        assert_eq!(pile_size(pos), Some(14));
+
+        // A burning pile ignores plain right-clicks.
+        assert!(is_ignitable_coal_pile(&state, pos));
+        assert!(is_held_ignitable_block(&state, pos));
+        assert!(ignite_coal_pile(&state, pos));
+        assert!(!coal_pile_player_interact(&state, &player, pos).await.unwrap());
+        assert_eq!(
+            crate::survival::block_heat_strength(&state, coalpile, pos),
+            Some(10.0)
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn coal_pile_burns_layers_and_cokes_in_an_oven() {
+        let (state, dir) = real_asset_state("coal-pile-burn");
+        let assets = state.assets.as_ref().unwrap();
+        let block = |code: &str| {
+            assets
+                .block_by_code(code)
+                .and_then(|block| block.block_id)
+                .unwrap()
+        };
+        let coalpile = block("coalpile");
+        let bricks = block("claybricks-good-fire");
+        let door = block("cokeovendoor-closed-north");
+        let coal = assets
+            .item_by_code("ore-bituminouscoal")
+            .and_then(|item| item.item_id)
+            .unwrap();
+        let coke = assets.item_by_code("coke").and_then(|item| item.item_id);
+        let place = |pos, size| {
+            state.world.set_block(pos, coalpile);
+            assert!(ensure_station_for_block(&state, pos).is_some());
+            state.stations.with_station_data(pos, |data| {
+                data.inventory[0] = Some(proto::ItemStack {
+                    item_class: Some(1),
+                    item_id: Some(coal),
+                    stack_size: Some(size),
+                    attributes: None,
+                });
+            });
+        };
+        let start = 3600 * 1000;
+        state.world.set_total_seconds(start);
+
+        // Open air: one item every two hours, spreading to the neighbour.
+        for x in -1..=2 {
+            state.world.set_block((x, 99, 0), bricks);
+        }
+        let a = (0, 100, 0);
+        let b = (1, 100, 0);
+        place(a, 3);
+        place(b, 4);
+        assert!(state.stations.try_ignite_coal_pile(a, 1000.0));
+        let burning = |pos| state.stations.station(pos).is_some_and(|s| s.data().gs_burning);
+        let mut seconds = start;
+        for _ in 0..60 {
+            if burning(b) {
+                break;
+            }
+            seconds += 10;
+            state.world.set_total_seconds(seconds);
+            state.stations.step_burning_coal_piles(&state, 10.0);
+        }
+        assert!(burning(b), "fire spreads to the adjacent coal pile");
+        state.world.set_total_seconds(start + (4.5 * 3600.0) as i64);
+        state.stations.step_burning_coal_piles(&state, 10.0);
+        let size = state.stations.station(a).unwrap().data().inventory[0]
+            .as_ref()
+            .and_then(|stack| stack.stack_size);
+        assert_eq!(size, Some(1));
+        state.world.set_total_seconds(start + (6.5 * 3600.0) as i64);
+        state.stations.step_burning_coal_piles(&state, 10.0);
+        assert!(state.stations.station(a).is_none(), "burnt-out pile is removed");
+        assert_eq!(crate::blocks::effective_block_id(&state, a), 0);
+
+        // A sealed oven of fire bricks with a closed door turns it into coke.
+        let c = (10, 101, 10);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if (dx, dy, dz) != (0, 0, 0) {
+                        state.world.set_block((c.0 + dx, c.1 + dy, c.2 + dz), bricks);
+                    }
+                }
+            }
+        }
+        state.world.set_block((c.0, c.1, c.2 - 1), door);
+        place(c, 16);
+        let t0 = 2000.0;
+        state.world.set_total_seconds((t0 * 3600.0) as i64);
+        assert!(state.stations.try_ignite_coal_pile(c, t0));
+        state.stations.step_burning_coal_piles(&state, 10.0);
+        assert!(state.stations.station(c).unwrap().data().pile_cokable);
+        assert_eq!(
+            crate::survival::block_heat_strength(&state, coalpile, c),
+            Some(0.0),
+            "a cokable pile gives no heat"
+        );
+        state.world.set_total_seconds(((t0 + 12.5) * 3600.0) as i64);
+        state.stations.step_burning_coal_piles(&state, 10.0);
+        let data = state.stations.station(c).unwrap().data().clone();
+        assert!(!data.gs_burning);
+        let out = data.inventory[0].as_ref().unwrap();
+        assert_eq!(out.item_id, coke);
+        assert_eq!(out.stack_size, Some(12), "16 bituminous coal x 0.75");
         std::fs::remove_dir_all(dir).ok();
     }
 

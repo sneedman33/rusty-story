@@ -913,6 +913,12 @@ fn block_entity_heat_strength(data: &crate::stations::StationData) -> Option<f32
         StationKind::Forge => Some(if data.forge_burning { 7.0 } else { 0.0 }),
         StationKind::Bloomery => Some(if data.bloomery_burning { 7.0 } else { 0.0 }),
         StationKind::PitKiln => Some(if data.pitkiln_lit { 10.0 } else { 0.0 }),
+        // BlockEntityCoalPile: 10 while burning outside a coke oven.
+        StationKind::CoalPile => Some(if data.gs_burning && !data.pile_cokable {
+            10.0
+        } else {
+            0.0
+        }),
         // BlockEntityGroundStorage: `IsBurning ? 10 : 0`.
         StationKind::GroundStorage => Some(if data.gs_burning { 10.0 } else { 0.0 }),
         _ => None,

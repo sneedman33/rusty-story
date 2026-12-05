@@ -59,6 +59,8 @@ pub enum StationKind {
     CreativeRotor,
     Brake,
     GroundStorage,
+    /// `BlockEntityCoalPile`: a one-slot layered pile of coal/charcoal/coke.
+    CoalPile,
     PitKiln,
     CharcoalPit,
     Bucket,
@@ -95,6 +97,7 @@ impl StationKind {
             "CreativeRotor" => Some(Self::CreativeRotor),
             "Brake" => Some(Self::Brake),
             "GroundStorage" => Some(Self::GroundStorage),
+            "CoalPile" => Some(Self::CoalPile),
             "PitKiln" | "BlockPitkiln" => Some(Self::PitKiln),
             "CharcoalPit" | "BlockCharcoalPit" => Some(Self::CharcoalPit),
             "Bucket" => Some(Self::Bucket),
@@ -132,6 +135,7 @@ impl StationKind {
             Self::CreativeRotor => "creativerotor",
             Self::Brake => "brake",
             Self::GroundStorage => "groundstorage",
+            Self::CoalPile => "coalpile",
             Self::PitKiln => "pitkiln",
             Self::CharcoalPit => "charcoalpit",
             Self::Bucket => "bucket",
@@ -168,6 +172,7 @@ impl StationKind {
             "creativerotor" => Some(Self::CreativeRotor),
             "brake" => Some(Self::Brake),
             "groundstorage" => Some(Self::GroundStorage),
+            "coalpile" => Some(Self::CoalPile),
             "pitkiln" => Some(Self::PitKiln),
             "charcoalpit" => Some(Self::CharcoalPit),
             "bucket" => Some(Self::Bucket),
@@ -204,6 +209,7 @@ impl StationKind {
             Self::CreativeRotor => 0,
             Self::Brake => 0,
             Self::GroundStorage => 4,
+            Self::CoalPile => 1,
             Self::PitKiln => 10,
             Self::CharcoalPit => 0,
             Self::Bucket => 1,
@@ -236,6 +242,7 @@ impl StationKind {
             Self::CreativeRotor => "",
             Self::Brake => "",
             Self::GroundStorage => "groundstorage",
+            Self::CoalPile => "coalpile",
             Self::PitKiln => "pitkiln",
             Self::CharcoalPit => "charcoalpit",
             Self::Bucket => "bucket",
@@ -529,6 +536,10 @@ pub struct StationData {
     pub gs_burn_start_hours: f64,
     /// Transient accumulator for the 10 s `OnBurningTickServer` listener.
     pub gs_burn_accum: f32,
+    /// `BlockEntityCoalPile.isCokable`: the burning pile sits in a complete
+    /// coke oven. Coal piles reuse `gs_burning`/`gs_burn_start_hours` for
+    /// `burning`/`burnStartTotalHours`.
+    pub pile_cokable: bool,
     /// Set when the station changed and needs a block-entity broadcast.
     pub dirty: bool,
 }
@@ -586,6 +597,7 @@ impl StationData {
                 StationKind::CreativeRotor => "Creative rotor".to_string(),
                 StationKind::Brake => "Brake".to_string(),
                 StationKind::GroundStorage => "Ground storage".to_string(),
+                StationKind::CoalPile => "Coal pile".to_string(),
                 StationKind::PitKiln => "Pit kiln".to_string(),
                 StationKind::CharcoalPit => "Charcoal pit".to_string(),
                 StationKind::Bucket => "Bucket".to_string(),
@@ -652,6 +664,7 @@ impl StationData {
             gs_burning: false,
             gs_burn_start_hours: 0.0,
             gs_burn_accum: 0.0,
+            pile_cokable: false,
             dirty: false,
         }
     }
@@ -775,6 +788,14 @@ pub struct SavedStation {
     pub storage_props: Option<String>,
     #[serde(default)]
     pub force_storage_props: bool,
+    /// Ground-storage and coal-pile `burning`.
+    #[serde(default)]
+    pub pile_burning: bool,
+    /// `burnStartTotalHours` of a burning pile.
+    #[serde(default)]
+    pub pile_burn_start_hours: f64,
+    #[serde(default)]
+    pub pile_cokable: bool,
     #[serde(default)]
     pub baking: Vec<BakeSlot>,
     #[serde(default)]
@@ -1247,6 +1268,11 @@ impl StationManager {
             StationKind::GroundStorage => {
                 data.gs_burning = tree_bool(&tree, "burning").unwrap_or(false);
                 data.gs_burn_start_hours = tree_double(&tree, "lastTickTotalHours").unwrap_or(0.0);
+            }
+            StationKind::CoalPile => {
+                data.gs_burning = tree_bool(&tree, "burning").unwrap_or(false);
+                data.gs_burn_start_hours = tree_double(&tree, "lastTickTotalHours").unwrap_or(0.0);
+                data.pile_cokable = tree_bool(&tree, "isCokable").unwrap_or(false);
             }
             StationKind::PitKiln => {
                 data.pitkiln_stage = tree_int(&tree, "currentBuildStage").unwrap_or(0);
@@ -1936,6 +1962,7 @@ impl StationManager {
             | StationKind::Windmill
             | StationKind::Brake
             | StationKind::GroundStorage
+            | StationKind::CoalPile
             | StationKind::PitKiln
             | StationKind::CharcoalPit
             | StationKind::CookedContainer
@@ -2007,6 +2034,9 @@ impl StationManager {
                     charcoal_pit_started_by_uid: data.charcoal_pit_started_by_uid.clone(),
                     storage_props: data.storage_props.clone(),
                     force_storage_props: data.force_storage_props,
+                    pile_burning: data.gs_burning,
+                    pile_burn_start_hours: data.gs_burn_start_hours,
+                    pile_cokable: data.pile_cokable,
                     baking: data.baking.clone(),
                     has_l_pounder: data.has_l_pounder,
                     has_r_pounder: data.has_r_pounder,
@@ -2145,6 +2175,9 @@ impl StationManager {
             data.charcoal_pit_started_by_uid = entry.charcoal_pit_started_by_uid.clone();
             data.storage_props = entry.storage_props.clone();
             data.force_storage_props = entry.force_storage_props;
+            data.gs_burning = entry.pile_burning;
+            data.gs_burn_start_hours = entry.pile_burn_start_hours;
+            data.pile_cokable = entry.pile_cokable;
             data.sail_length = entry.sail_length;
             data.turbulence_exposed = entry.turbulence_exposed;
             data.construct_stage = entry.construct_stage.clamp(0, 6);
@@ -2382,10 +2415,13 @@ impl StationManager {
             rng.shuffle(&mut facings);
             for offset in facings {
                 let npos = (pos.0 + offset.0, pos.1 + offset.1, pos.2 + offset.2);
-                let neighbour_pile = self
-                    .station(npos)
-                    .is_some_and(|neighbour| neighbour.data().kind == StationKind::GroundStorage);
-                if neighbour_pile {
+                let neighbour_kind = self.station(npos).map(|neighbour| neighbour.data().kind);
+                if neighbour_kind == Some(StationKind::CoalPile) {
+                    self.try_ignite_coal_pile(npos, hours);
+                    if rng.next_f64() < 0.75 {
+                        break;
+                    }
+                } else if neighbour_kind == Some(StationKind::GroundStorage) {
                     self.try_ignite_ground_storage(assets, npos, hours);
                     if rng.next_f64() < 0.75 {
                         break;
@@ -2436,6 +2472,166 @@ impl StationManager {
                 state.worldsim.set_block(state, pos, 0);
             }
         }
+    }
+
+    /// `BlockEntityCoalPile.TryIgnite`.
+    pub fn try_ignite_coal_pile(&self, pos: (i32, i32, i32), total_hours: f64) -> bool {
+        let Some(station) = self.station(pos) else {
+            return false;
+        };
+        let mut data = station.data();
+        if data.kind != StationKind::CoalPile || data.gs_burning {
+            return false;
+        }
+        data.gs_burning = true;
+        data.gs_burn_start_hours = total_hours;
+        data.gs_burn_accum = 0.0;
+        data.dirty = true;
+        true
+    }
+
+    /// `BlockEntityCoalPile.Extinguish`. Returns whether the pile was burning.
+    pub fn extinguish_coal_pile(&self, pos: (i32, i32, i32)) -> bool {
+        let Some(station) = self.station(pos) else {
+            return false;
+        };
+        let mut data = station.data();
+        if data.kind != StationKind::CoalPile || !data.gs_burning {
+            return false;
+        }
+        data.gs_burning = false;
+        data.dirty = true;
+        true
+    }
+
+    /// `BlockEntityCoalPile.OnBurningTickServer`, registered every 10 s while
+    /// a pile burns: ignite one neighbouring coal or ground-storage pile,
+    /// then either cook coke inside a complete coke oven (12 hours) or burn
+    /// one item every `BurnHoursPerLayer / 2` hours, removing the block once
+    /// the pile is gone. Returns the positions whose layer count changed.
+    pub fn step_burning_coal_piles(
+        &self,
+        state: &crate::session::ServerState,
+        dt: f32,
+    ) -> Vec<(i32, i32, i32)> {
+        let mut changed_layers = Vec::new();
+        let Some(assets) = state.assets.as_deref() else {
+            return changed_layers;
+        };
+        let stations: Vec<Arc<Station>> = self
+            .stations
+            .read()
+            .expect("stations lock")
+            .values()
+            .cloned()
+            .collect();
+        for station in stations {
+            let pos = station.pos;
+            {
+                let mut data = station.data();
+                if data.kind != StationKind::CoalPile || !data.gs_burning {
+                    continue;
+                }
+                data.gs_burn_accum += dt;
+                if data.gs_burn_accum < 10.0 {
+                    continue;
+                }
+                data.gs_burn_accum -= 10.0;
+            }
+            let hours = state.world.total_seconds() as f64 / 3600.0;
+            let mut rng = BurnRng::new(hours, pos);
+            let mut facings = BURN_FACINGS;
+            rng.shuffle(&mut facings);
+            for offset in facings {
+                let npos = (pos.0 + offset.0, pos.1 + offset.1, pos.2 + offset.2);
+                let kind = self.station(npos).map(|neighbour| neighbour.data().kind);
+                match kind {
+                    Some(StationKind::CoalPile) => {
+                        if self.try_ignite_coal_pile(npos, hours) {
+                            changed_layers.push(npos);
+                        }
+                    }
+                    Some(StationKind::GroundStorage) => {
+                        self.try_ignite_ground_storage(assets, npos, hours);
+                    }
+                    _ => continue,
+                }
+                if rng.next_f64() < 0.75 {
+                    break;
+                }
+            }
+            let cokable = coal_pile_coke_rate(assets, &station.data()) > 0.0
+                && coke_oven_complete(state, assets, pos);
+            let burned_out = {
+                let mut data = station.data();
+                if data.kind != StationKind::CoalPile || !data.gs_burning {
+                    continue;
+                }
+                let rate = coal_pile_coke_rate(assets, &data);
+                if rate > 0.0 {
+                    data.pile_cokable = cokable;
+                }
+                if rate > 0.0 && cokable {
+                    if hours - data.gs_burn_start_hours > 12.0 {
+                        let size = data.inventory.first().and_then(Option::as_ref)
+                            .and_then(|stack| stack.stack_size)
+                            .unwrap_or(0);
+                        let coke = assets.item_by_code("coke").and_then(|item| item.item_id);
+                        let out = (size as f32 * rate) as i32;
+                        data.gs_burning = false;
+                        data.dirty = true;
+                        match coke {
+                            Some(id) if out > 0 => {
+                                data.inventory[0] = Some(proto::ItemStack {
+                                    item_class: Some(1),
+                                    item_id: Some(id),
+                                    stack_size: Some(out),
+                                    attributes: None,
+                                });
+                                changed_layers.push(pos);
+                                false
+                            }
+                            // A one-item pile converts to an empty stack.
+                            _ => true,
+                        }
+                    } else {
+                        data.dirty = true;
+                        false
+                    }
+                } else {
+                    let mut burned_out = false;
+                    let mut consumed = false;
+                    while hours - data.gs_burn_start_hours > f64::from(COAL_PILE_BURN_HOURS_PER_LAYER / 2.0) {
+                        data.gs_burn_start_hours += f64::from(COAL_PILE_BURN_HOURS_PER_LAYER / 2.0);
+                        let empty = match data.inventory.first_mut() {
+                            Some(Some(stack)) => {
+                                let size = stack.stack_size.unwrap_or(1) - 1;
+                                stack.stack_size = Some(size);
+                                size <= 0
+                            }
+                            _ => true,
+                        };
+                        if empty {
+                            burned_out = true;
+                            break;
+                        }
+                        consumed = true;
+                    }
+                    if consumed && !burned_out {
+                        data.dirty = true;
+                        changed_layers.push(pos);
+                    }
+                    burned_out
+                }
+            };
+            if burned_out {
+                // `SetBlock(0, Pos)`: removed, not broken, so nothing drops.
+                self.remove(pos);
+                state.worldsim.set_block(state, pos, 0);
+                changed_layers.push(pos);
+            }
+        }
+        changed_layers
     }
 
     /// `BEBehaviorBurning.TrySpreadTo` as called by a burning pile (no
@@ -2886,6 +3082,7 @@ impl StationManager {
                 | StationKind::CreativeRotor
                 | StationKind::Brake
                 | StationKind::GroundStorage
+                | StationKind::CoalPile
                 | StationKind::CharcoalPit
                 | StationKind::Bucket
                 | StationKind::WateringCan
@@ -2944,6 +3141,7 @@ impl StationManager {
             StationKind::CreativeRotor => "Generic",
             StationKind::Brake => "Brake",
             StationKind::GroundStorage => "GroundStorage",
+            StationKind::CoalPile => "CoalPile",
             StationKind::PitKiln => "PitKiln",
             StationKind::CharcoalPit => "CharcoalPit",
             StationKind::Bucket => "Bucket",
@@ -3318,6 +3516,20 @@ impl StationManager {
                     tree.push(("forceStorageProps".to_string(), Attr::Bool(true)));
                     tree.push(("storageProps".to_string(), Attr::Str(props)));
                 }
+            }
+            StationKind::CoalPile => {
+                // `BlockEntityCoalPile.ToTreeAttributes`.
+                tree.push((
+                    "inventory".to_string(),
+                    Attr::Tree(inventory_tree(&data.inventory)),
+                ));
+                tree.push(("burning".to_string(), Attr::Bool(data.gs_burning)));
+                tree.push((
+                    "lastTickTotalHours".to_string(),
+                    Attr::Double(data.gs_burn_start_hours),
+                ));
+                tree.push(("isCokable".to_string(), Attr::Bool(data.pile_cokable)));
+                tree.push(("isExternallyTicked".to_string(), Attr::Bool(false)));
             }
             StationKind::PitKiln => {
                 tree.push((
@@ -5296,6 +5508,88 @@ const BURN_FACINGS: [(i32, i32, i32); 6] = [
 ];
 
 /// Small xorshift stream for the pile burn tick (shuffle and spread rolls).
+/// `BlockEntityCoalPile.MaxStackSize`.
+pub const COAL_PILE_MAX_STACK: i32 = 16;
+/// `BlockEntityCoalPile.DefaultTakeQuantity` and `BulkTakeQuantity`.
+pub const COAL_PILE_TAKE_QUANTITY: i32 = 2;
+/// `BlockEntityCoalPile.BurnHoursPerLayer`.
+pub const COAL_PILE_BURN_HOURS_PER_LAYER: f32 = 4.0;
+
+/// `BlockEntityCoalPile.Layers`: two items per layer, a single item still
+/// shows one layer.
+pub fn coal_pile_layers(data: &StationData) -> i32 {
+    let size = data
+        .inventory
+        .first()
+        .and_then(Option::as_ref)
+        .and_then(|stack| stack.stack_size)
+        .unwrap_or(0);
+    if size == 1 {
+        1
+    } else {
+        size / 2
+    }
+}
+
+/// `ItemAttributes["cokeConversionRate"]` of the pile's item.
+fn coal_pile_coke_rate(assets: &AssetRegistry, data: &StationData) -> f32 {
+    data.inventory
+        .first()
+        .and_then(Option::as_ref)
+        .and_then(|stack| block_attributes(assets, stack))
+        .and_then(|attrs| attrs.get("cokeConversionRate").and_then(|v| v.as_f64()))
+        .unwrap_or(0.0) as f32
+}
+
+/// `BlockEntityCoalPile.TestCokable`: a closed coke oven door beside the
+/// pile, at least 12 viable edge/centre blocks and 8 viable corners in the
+/// surrounding 3x3x3 cube, and a viable block directly above.
+fn coke_oven_complete(
+    state: &crate::session::ServerState,
+    assets: &AssetRegistry,
+    pos: (i32, i32, i32),
+) -> bool {
+    let block_at = |p: (i32, i32, i32)| assets.block(crate::blocks::effective_block_id(state, p));
+    let viable = |p: (i32, i32, i32)| {
+        block_at(p)
+            .and_then(|block| block.attributes.as_deref())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .and_then(|attrs| attrs.get("cokeOvenViable").and_then(|v| v.as_bool()))
+            .unwrap_or(false)
+    };
+    let have_door = [(0, 0, -1), (1, 0, 0), (0, 0, 1), (-1, 0, 0)]
+        .iter()
+        .any(|(dx, dy, dz)| {
+            block_at((pos.0 + dx, pos.1 + dy, pos.2 + dz)).is_some_and(|block| {
+                block.blockclass.as_deref() == Some("BlockCokeOvenDoor")
+                    && block
+                        .code
+                        .as_deref()
+                        .and_then(|code| code.split('-').nth(1))
+                        == Some("closed")
+            })
+        });
+    if !have_door {
+        return false;
+    }
+    let mut centre = 0;
+    let mut corner = 0;
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            for dz in -1..=1 {
+                if viable((pos.0 + dx, pos.1 + dy, pos.2 + dz)) {
+                    if dx != 0 && dz != 0 {
+                        corner += 1;
+                    } else {
+                        centre += 1;
+                    }
+                }
+            }
+        }
+    }
+    centre >= 12 && corner >= 8 && viable((pos.0, pos.1 + 1, pos.2))
+}
+
 struct BurnRng(u64);
 
 impl BurnRng {

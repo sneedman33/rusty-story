@@ -1414,6 +1414,11 @@ impl WorldSim {
             if is_falling_block(state, neighbor) {
                 self.schedule(neighbor, TickKind::Falling, 1);
             }
+            // `OnNeighbourBlockChange` reaches every face; coal piles react
+            // to side and top changes (extinguishing liquids) as well.
+            if state.world.coal_pile_layers(neighbor) > 0 {
+                self.schedule(neighbor, TickKind::Support, 1);
+            }
         }
     }
 
@@ -3322,6 +3327,10 @@ impl WorldSim {
             }
             return;
         }
+        if class == "BlockCoalPile" {
+            self.tick_coal_pile_neighbours(state, assets, pos);
+            return;
+        }
         if class == "BlockSnowLayer" && !below_solid {
             self.set_block(state, pos, 0);
             return;
@@ -3368,6 +3377,86 @@ impl WorldSim {
         }
     }
 
+    /// `BlockCoalPile.OnNeighbourBlockChange`: break the pile when the block
+    /// below can no longer hold it (a burning pile drops nothing), and
+    /// extinguish it beside a `smothersFire` block or liquid.
+    fn tick_coal_pile_neighbours(
+        &self,
+        state: &ServerState,
+        assets: &AssetRegistry,
+        pos: (i32, i32, i32),
+    ) {
+        if !crate::session::coal_pile_can_rest_on(state, (pos.0, pos.1 - 1, pos.2)) {
+            let burning = state.stations.station(pos).is_some_and(|station| {
+                let data = station.data();
+                data.kind == crate::stations::StationKind::CoalPile && data.gs_burning
+            });
+            if burning {
+                state.stations.remove(pos);
+            }
+            self.set_block(state, pos, 0);
+            return;
+        }
+        let smothers = |id: i32| {
+            assets
+                .block(id)
+                .and_then(|block| block.attributes.as_deref())
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                .and_then(|attrs| attrs.get("smothersFire").and_then(|v| v.as_bool()))
+                .unwrap_or(false)
+        };
+        let smothered = [(0, 0, -1), (1, 0, 0), (0, 0, 1), (-1, 0, 0), (0, 1, 0), (0, -1, 0)]
+            .into_iter()
+            .map(|(dx, dy, dz)| (pos.0 + dx, pos.1 + dy, pos.2 + dz))
+            .any(|npos| {
+                smothers(self.solid_id_at(state, npos)) || smothers(self.liquid_id_at(state, npos))
+            });
+        if smothered && state.stations.extinguish_coal_pile(pos) {
+            crate::session::broadcast_station(state, pos, None);
+        }
+    }
+
+    /// Moves a coal pile's block entity with its falling block, as vanilla
+    /// `EntityBlockFalling` carries the block entity tree. Returns false when
+    /// the block is not a coal pile.
+    fn fall_coal_pile(
+        &self,
+        state: &ServerState,
+        pos: (i32, i32, i32),
+        below: (i32, i32, i32),
+        id: i32,
+    ) -> bool {
+        let Some(station) = state.stations.station(pos) else {
+            return false;
+        };
+        let (inventory, burning, start, cokable) = {
+            let data = station.data();
+            if data.kind != crate::stations::StationKind::CoalPile {
+                return false;
+            }
+            (
+                data.inventory.clone(),
+                data.gs_burning,
+                data.gs_burn_start_hours,
+                data.pile_cokable,
+            )
+        };
+        state.stations.remove(pos);
+        self.set_block(state, below, id);
+        self.set_block(state, pos, 0);
+        crate::session::ensure_station_for_block(state, below);
+        if let Some(moved) = state.stations.station(below) {
+            let mut data = moved.data();
+            data.inventory = inventory;
+            data.gs_burning = burning;
+            data.gs_burn_start_hours = start;
+            data.pile_cokable = cokable;
+            data.dirty = true;
+        }
+        crate::session::refresh_coal_pile(state, below);
+        true
+    }
+
     fn tick_falling(&self, state: &ServerState, pos: (i32, i32, i32)) {
         if !state.config.allow_falling_blocks {
             return;
@@ -3394,8 +3483,10 @@ impl WorldSim {
         if !can_fall_into(state, assets, below_id) {
             return;
         }
-        self.set_block(state, below, id);
-        self.set_block(state, pos, 0);
+        if !self.fall_coal_pile(state, pos, below, id) {
+            self.set_block(state, below, id);
+            self.set_block(state, pos, 0);
+        }
         self.schedule(below, TickKind::Falling, 1);
         self.schedule(below, TickKind::Support, 2);
     }
@@ -4768,6 +4859,11 @@ impl WorldSim {
             }
             if is_falling_block(state, neighbor) {
                 self.schedule(neighbor, TickKind::Falling, 1);
+            }
+            // `OnNeighbourBlockChange` reaches every face; coal piles react
+            // to side and top changes (extinguishing liquids) as well.
+            if state.world.coal_pile_layers(neighbor) > 0 {
+                self.schedule(neighbor, TickKind::Support, 1);
             }
         }
     }

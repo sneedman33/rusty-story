@@ -676,12 +676,32 @@ startup warning; the comment explains the missing subsystem.
   neighbouring pile (stopping with 75% chance), `TrySpreadTo` fire spread
   with a 50% roll when `AllowFireSpread` is on, one item per
   `burnHoursPerItem` and `SetBlock(0)` when the pile is gone. Burning piles
-  radiate heat strength 10. Not ported: coal piles (`BlockEntityCoalPile`) are
-  not block entities here, so they neither ignite from piles nor burn; the
-  pile's own `BEBehaviorBurning`, which vanilla only starts when fire spreads
+  radiate heat strength 10 and light neighbouring coal piles first. Not
+  ported: the pile's own `BEBehaviorBurning`, which vanilla only starts when fire spreads
   onto an already-burning pile, stays idle; and a burning pile does not
   `TryIgnite` an adjacent pit kiln (vanilla's `BlockEntityPitKiln` is a
   ground-storage subclass).
+- **Coal piles** — `ItemCoal` (lignite, bituminous coal, anthracite)
+  follows `ItemPileable.OnHeldInteractStart`: Shift right-click adds to a
+  clicked pile or constructs a `coalpile` (`BlockCoalPile.Construct`, two
+  items or a creative clone capped at 16), skipping the vanilla block-entity
+  exclusions, and a failed construct falls back to ground storage.
+  `BlockEntityItemPile.OnPlayerInteract`, `TryPutItem` (temperature
+  averaging) and `TryTakeItem` delegate to the pile above, start a new pile
+  on a full one and remove an empty pile. The `CoalPile` block entity
+  round-trips `inventory`, `burning`, `lastTickTotalHours`, `isCokable` and
+  `isExternallyTicked`; layers give a `layers / 8` collision box; a pile
+  rests only on a solid top or a full pile, breaks otherwise, and falls with
+  its block-entity state. Firestarters and torches ignite it with the
+  ground-storage timing; a burning pile drops nothing when broken, ignores
+  plain right-clicks, gives heat strength 10, is extinguished beside
+  `smothersFire` blocks or liquids and runs the 10 s burning tick (neighbour
+  ignition, one item per two hours, coke conversion after 12 hours inside a
+  `TestCokable` oven with heat strength 0). Not ported: `TriggerPileChanged`
+  partial collapse and `MergeWith` (both rely on falling-block entities), the
+  burning pile's entity contact damage and pathfinding traversal cost, and
+  the server-side lift of a player standing inside a growing pile (the
+  client resolves that itself).
 - **Cooking/firepits/ovens/barrels** — firepit fuel, temperature, item heating,
   direct open-fire smelting (meat and similar), cooking-pot cooking (four
   cooking slots, lowest-slot temperature, `GetMeltingDuration`, `CooksInto`,
@@ -1179,8 +1199,8 @@ two below. `/land`, `/sleep`, `/group`, `/groupinvite`, `/macro`,
   the `HeatSource` behavior's `heatStrength` (fire 10, lava 12, ember 6,
   boiling water 3), delegating to the block entity when the block has one,
   then firepit (10 burning / 0.25 smoldering), oven, forge, bloomery and pit
-  kiln strengths, and 10 for burning ground-storage piles. Coal piles are not
-  simulated as block entities, so they never radiate heat.
+  kiln strengths, and 10 for burning ground-storage piles and for burning
+  coal piles outside a coke oven.
 - **Temporal storms** — local stability uses the exact vanilla stability
   noise, the vanilla `velocity / 200` / `velocity / 800` drain/regain rates
   and the vanilla storm subtraction when a storm is active. The storm
