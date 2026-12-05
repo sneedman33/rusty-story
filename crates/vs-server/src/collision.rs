@@ -800,7 +800,23 @@ pub fn spawn_position(
         y,
         z,
         yaw: 0.0,
-        pitch: 0.0,
+        pitch: std::f32::consts::PI,
+    }
+}
+
+/// The official client clamps the first-person camera pitch to
+/// `[1.5857964, 4.697389]` radians, with `PI` horizontal. Saved and default
+/// positions written before this was understood store `0.0`, which is outside
+/// that range: the client pins the camera at the top limit and the position
+/// interpolator keeps pulling it back there.
+pub fn normalize_player_pitch(position: &mut Position) {
+    const MIN_PITCH: f32 = 1.5857964;
+    const MAX_PITCH: f32 = 4.697389;
+    if !position.pitch.is_finite()
+        || position.pitch < MIN_PITCH
+        || position.pitch > MAX_PITCH
+    {
+        position.pitch = std::f32::consts::PI;
     }
 }
 

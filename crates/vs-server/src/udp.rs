@@ -700,7 +700,9 @@ impl UdpServer {
             }
             return false;
         }
-        let tick = player.next_position_tick();
+        // Share the world tick with entity spawn frames so the client always
+        // accepts the next packet for this entity.
+        let tick = self.world.next_tick();
         let desired = position_from_packet(packet);
         if !desired.x.is_finite()
             || !desired.y.is_finite()
@@ -810,11 +812,13 @@ impl UdpServer {
             queue.push_player(player.entity_id, position, entry.clone().into());
         }
         let first_pose = player.take_initial_pose();
-        if corrected || first_pose {
-            // Vanilla sends an immediate single position back to the client
-            // whose movement was rejected, rather than waiting for the next
-            // bulk snapshot. The first pose is also what unregisters the
-            // client's local-player position interpolator.
+        if first_pose {
+            // The first server position unregisters the client's local-player
+            // position interpolator. Never echo ordinary collision
+            // corrections: the client is authoritative for its own rotation,
+            // and such a stream overwrites Pos.Pitch every tick. The yaw is
+            // recomputed from the continuous mouse value, but pitch is
+            // accumulated on Pos.Pitch, so echoing pitch locks vertical look.
             self.send_single_entry(client_id, &entry);
         }
         self.metrics.udp_positions.fetch_add(1, Ordering::Relaxed);

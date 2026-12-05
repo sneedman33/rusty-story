@@ -3478,7 +3478,7 @@ fn configured_spawn_position(state: &ServerState) -> Position {
             y: state.config.spawn_y as f64,
             z: state.config.spawn_z as f64,
             yaw: 0.0,
-            pitch: 0.0,
+            pitch: std::f32::consts::PI,
         }
     }
 }
@@ -3564,6 +3564,10 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
     let ping_tx = Arc::clone(&outbound);
     let ping_server = Arc::clone(&state);
     let ping_started = state.started;
+    // Vanilla `Ping.SetTimeoutThreshold(Config.ClientConnectionTimeout)`: the
+    // connection timeout is the no-reply limit, not a fixed 15 seconds. A
+    // client that is still loading assets cannot answer pings for a while.
+    let ping_timeout_secs = state.config.client_connection_timeout_secs;
     let ping_state = Arc::new(ClientPingState::default());
     let ping_reply_state = Arc::clone(&ping_state);
     let ping_task = tokio::spawn(async move {
@@ -3594,7 +3598,9 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
             let sent = ping_state.sent_ms.load(Ordering::Relaxed);
             let replied = ping_state.replied.load(Ordering::Relaxed);
             if sent != 0 && !replied {
-                if now_ms.saturating_sub(sent) > 15_000 {
+                let timed_out = ping_timeout_secs > 0
+                    && now_ms.saturating_sub(sent) > ping_timeout_secs.saturating_mul(1000);
+                if timed_out {
                     warn!("client {client_id} ping timeout; disconnecting");
                     let frame: Arc<[u8]> =
                         packets::frame(&packets::disconnect("Ping timeout"), true).into();
@@ -3791,6 +3797,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                         );
                     }
                 }
+                crate::collision::normalize_player_pitch(&mut spawn_position);
                 debug!("client {client_id} identified as {name} ({uid})");
 
                 let admission_role = state.role_for(&uid, &name);
@@ -7168,7 +7175,11 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     yaw: position.yaw.unwrap_or(0) as f32 / 1024.0,
                     pitch: position.pitch.unwrap_or(0) as f32 / 1024.0,
                 };
-                let tick = handle.next_position_tick();
+                // Player position packets and entity spawn frames share the
+                // world tick. A per-player counter restarted at 1 made the
+                // client reject every packet after the join teleport (whose
+                // tick came from the world clock) as stale.
+                let tick = state.world.next_tick();
                 let previous = handle.position();
                 if (pos.x - previous.x).abs() > 128.0
                     || (pos.y - previous.y).abs() > 128.0
@@ -7227,11 +7238,11 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     .position_queue
                     .push_player(handle.entity_id, pos, entry.clone().into());
                 let first_pose = handle.take_initial_pose();
-                if corrected || first_pose {
-                    // The first server position also makes the client's
-                    // interpolate-position behavior unregister itself from the
-                    // local player. Without it, that behavior lerps the camera
-                    // back toward the spawn rotation every frame.
+                if first_pose {
+                    // The first server position unregisters the client's
+                    // interpolate-position behavior from the local player.
+                    // Ordinary collision corrections are not echoed: they
+                    // would overwrite the client's camera pitch every tick.
                     state.positions.send_single_to(client_id, &entry);
                 }
 
@@ -28574,7 +28585,8 @@ pub(crate) fn queue_own_player_data(state: &ServerState, player: &PlayerHandle) 
     player.outbound.push(Outbound::Frame(frame));
 }
 
-pub(crate) fn teleport_player(state: &ServerState, player: &PlayerHandle, position: Position) {
+pub(crate) fn teleport_player(state: &ServerState, player: &PlayerHandle, mut position: Position) {
+    crate::collision::normalize_player_pitch(&mut position);
     player.set_position(position);
     state.world.set_last_position(&player.uid, position);
     player.position_version.fetch_add(1, Ordering::Relaxed);
