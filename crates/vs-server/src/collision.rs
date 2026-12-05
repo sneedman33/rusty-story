@@ -462,6 +462,11 @@ impl<'a> Collision<'a> {
             return boxes;
         }
         if let Some(block) = self.assets.and_then(|assets| assets.block(block_id)) {
+            if block.blockclass.as_deref() == Some("BlockSupportBeam") {
+                if let Some(beams) = self.world.support_beams_at((x, y, z)) {
+                    return support_beam_boxes(&beams);
+                }
+            }
             if matches!(
                 block.blockclass.as_deref(),
                 Some("BlockMicroBlock" | "BlockChisel")
@@ -833,6 +838,44 @@ mod tests {
     }
 }
 
+/// `BEBehaviorSupportBeam.GetCollisionBoxes`: a 1/3-block cube centred on
+/// each beam's start point, with axes outside the block clamped to straddle
+/// the nearest face.
+fn support_beam_boxes(beams: &[crate::support_beams::PlacedBeam]) -> Vec<CollisionBox> {
+    let size = 1.0f32 / 6.0;
+    beams
+        .iter()
+        .map(|beam| {
+            let mut c = [
+                beam.start[0] - size,
+                beam.start[1] - size,
+                beam.start[2] - size,
+                beam.start[0] + size,
+                beam.start[1] + size,
+                beam.start[2] + size,
+            ];
+            for axis in 0..3 {
+                if c[axis] < 0.0 {
+                    c[axis] = -size;
+                    c[axis + 3] = size;
+                }
+                if c[axis] > 1.0 {
+                    c[axis] = 1.0 - size;
+                    c[axis + 3] = 1.0 + size;
+                }
+            }
+            CollisionBox {
+                x1: f64::from(c[0]),
+                y1: f64::from(c[1]),
+                z1: f64::from(c[2]),
+                x2: f64::from(c[3]),
+                y2: f64::from(c[4]),
+                z2: f64::from(c[5]),
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod shape_tests {
     use super::*;
@@ -851,6 +894,24 @@ mod shape_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let world = World::load(&dir, false);
         (dir, world)
+    }
+
+    #[test]
+    fn support_beam_boxes_match_vanilla_clamping() {
+        let beam = |start: [f32; 3]| crate::support_beams::PlacedBeam {
+            start,
+            end: start,
+            block_id: 0,
+            facing: 0,
+        };
+        let boxes = super::support_beam_boxes(&[beam([0.5, 0.0, 1.0]), beam([1.25, -0.5, 0.5])]);
+        let s = 1.0 / 6.0;
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        assert!(close(boxes[0].x1, 0.5 - s) && close(boxes[0].x2, 0.5 + s));
+        assert!(close(boxes[0].y1, -s) && close(boxes[0].y2, s));
+        assert!(close(boxes[0].z1, 1.0 - s) && close(boxes[0].z2, 1.0 + s));
+        assert!(close(boxes[1].x1, 1.0 - s) && close(boxes[1].x2, 1.0 + s));
+        assert!(close(boxes[1].y1, -s) && close(boxes[1].y2, s));
     }
 
     #[test]

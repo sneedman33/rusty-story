@@ -440,8 +440,10 @@ startup warning; the comment explains the missing subsystem.
   `ceil(length)` items, drop beam items when the selected segment is broken,
   remove the block when its last beam goes, persist in the `.vcdbs` (with
   save/client block-id remapping) and stream with their
-  chunks. Server-side collision boxes for beam segments and per-beam mining
-  resistance timers are not simulated.
+  chunks. Server-side collision uses `BEBehaviorSupportBeam.GetCollisionBoxes`
+  (a 1/3-block cube at each beam start, clamped across the nearest face).
+  Per-beam `RemainingResistance` is client-side decal state in vanilla
+  (`OnGettingBroken` uses `capi`), so it has no server counterpart.
 - **Container inventories** — implemented for chests/crates/bookshelves,
   tool racks, display cases and the crafting stations: GUI open (where
   applicable), slot clicks, shift moves, flips, drops and persistence. Openable-container GUIs tunnel their slot packets
