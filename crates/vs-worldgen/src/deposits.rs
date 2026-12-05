@@ -288,6 +288,41 @@ impl DepositGenerator {
         }
     }
 
+    /// `MapRegion.OreMaps[code]` (33x33, bottom-right padding 1) for a
+    /// region, generated on demand like vanilla's region pass. `None` when
+    /// no variant (or child variant) with that code has an ore map.
+    pub fn debug_ore_map(&mut self, code: &str, region: (i32, i32)) -> Option<Vec<i32>> {
+        fn find<'v>(
+            variants: &'v [ResolvedDepositVariant],
+            code: &str,
+        ) -> Option<&'v ResolvedDepositVariant> {
+            variants.iter().find_map(|variant| {
+                if variant.code == code && variant.with_ore_map {
+                    Some(variant)
+                } else {
+                    find(&variant.children, code)
+                }
+            })
+        }
+        let variant = find(&self.variants, code)?;
+        let (scale, contrast, sub) = (
+            variant.ore_map_scale,
+            variant.ore_map_contrast,
+            variant.ore_map_sub,
+        );
+        let key = (region.0, region.1, code.to_string());
+        if !self.ore_map_cache.contains_key(&key) {
+            let map = generate_ore_map(self.seed, code, scale, contrast, sub, region.0, region.1);
+            self.ore_map_cache.insert(key.clone(), map);
+        }
+        self.ore_map_cache.get(&key).cloned()
+    }
+
+    /// `MapRegion.OreMapVerticalDistortTop` (260x260, padding 2).
+    pub fn debug_vertical_top(&mut self, region: (i32, i32)) -> Vec<i32> {
+        self.vertical_map(region).0.clone()
+    }
+
     /// Ore and vertical-distortion maps cached for one region.
     pub fn region_ore_data(
         &self,

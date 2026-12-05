@@ -451,6 +451,25 @@ impl<'a> ColumnGenerator<'a> {
         self.deposits.region_ore_data(region)
     }
 
+    /// Rock-strata maps for a region, generating them when not cached.
+    pub fn debug_strata_maps(&mut self, region_x: i32, region_z: i32) -> crate::rockstrata::RockStrataMaps {
+        let rock_strata = &self.rock_strata;
+        self.strata_maps
+            .entry((region_x, region_z))
+            .or_insert_with(|| rock_strata.generate_maps(region_x, region_z))
+            .clone()
+    }
+
+    /// See [`DepositGenerator::debug_ore_map`].
+    pub fn debug_ore_map(&mut self, code: &str, region: (i32, i32)) -> Option<Vec<i32>> {
+        self.deposits.debug_ore_map(code, region)
+    }
+
+    /// See [`DepositGenerator::debug_vertical_top`].
+    pub fn debug_vertical_top(&mut self, region: (i32, i32)) -> Vec<i32> {
+        self.deposits.debug_vertical_top(region)
+    }
+
     /// Rock-strata maps currently cached for a region, if any.
     pub fn strata_maps_for(
         &self,

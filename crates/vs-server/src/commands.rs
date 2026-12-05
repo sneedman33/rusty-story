@@ -4439,7 +4439,7 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
     }
     let Some(sub) = args.first().map(|value| value.to_ascii_lowercase()) else {
         ctx.reply(
-            "Usage: /wgen <decopass|autogen|gt|pos|structures|testvillage|pregen|del|delr|delrange|regen|regenk|regenc|regenrange>",
+            "Usage: /wgen <decopass|autogen|gt|pos|structures|testvillage|region|regions|stitchclimate|pregen|del|delr|delrange|regen|regenk|regenc|regenrange>",
         );
         return;
     };
@@ -4481,6 +4481,7 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
         "pos" => wgen_pos(ctx, rest).await,
         "structures" => wgen_structures(ctx, rest).await,
         "testvillage" => wgen_testvillage(ctx).await,
+        "region" | "regions" | "stitchclimate" => wgen_debug_map(ctx, &sub, rest).await,
         "del" | "delr" | "delrange" | "regen" | "regenk" | "regenc" | "regenrange"
         | "pregen" => wgen_range_command(ctx, &sub, rest).await,
         other => ctx.error(format!("Unknown /wgen subcommand '{other}'.")),
@@ -4620,6 +4621,84 @@ async fn wgen_structures_spawn(ctx: &mut Ctx<'_>, args: &[String]) {
 
 /// `/wgen testvillage` (vanilla `WgenCommands.OnCmdTestVillage`): up to 50
 /// random village types at the caller's chunk.
+/// Vanilla `WgenCommands.OnCmdRegion`, `OnCmdRegions*` and `OnCmdStitch`:
+/// draw region noise maps as `map-*.png` in the server's working directory.
+async fn wgen_debug_map(ctx: &mut Ctx<'_>, sub: &str, args: &[String]) {
+    use crate::worldgen::DebugMapCommand;
+    let Some(player) = ctx.current_player() else {
+        return;
+    };
+    let position = player.position();
+    let (block_x, block_z) = (position.x as i32, position.z as i32);
+    if ctx
+        .state
+        .world
+        .rain_height_at(block_x, block_z)
+        .is_none()
+    {
+        ctx.reply("Can't check here, beyond chunk boundaries!");
+        return;
+    }
+    let region_x = block_x / 512;
+    let region_z = block_z / 512;
+    let word = |index: usize| args.get(index).map(|value| value.to_ascii_lowercase());
+    let command = match sub {
+        "region" => {
+            const SUBS: [&str; 13] = [
+                "climate", "ore", "forest", "upheavel", "ocean", "oretopdistort", "patches",
+                "rockstrata", "gprov", "gprovi", "landform", "landformi", "animal",
+            ];
+            let Some(kind) = word(0).filter(|kind| SUBS.contains(&kind.as_str())) else {
+                ctx.error(format!(
+                    "Usage: /wgen region <{}> [dolerp] [orename]",
+                    SUBS.join("|")
+                ));
+                return;
+            };
+            DebugMapCommand::Region {
+                region_x,
+                region_z,
+                sub: kind,
+                lerp: args.get(1).and_then(|value| parse_bool(value)).unwrap_or(false),
+                ore: args.get(2).cloned(),
+            }
+        }
+        "regions" => {
+            let Some(kind) = word(0).filter(|kind| ["ore", "upheavel", "climate"].contains(&kind.as_str()))
+            else {
+                ctx.error("Usage: /wgen regions <ore|upheavel|climate> [radius] [orename]");
+                return;
+            };
+            let radius = match args.get(1) {
+                Some(value) => match value.parse::<i32>() {
+                    Ok(radius) => radius,
+                    Err(_) => {
+                        ctx.error(format!("'{value}' is not a valid integer."));
+                        return;
+                    }
+                },
+                None => 1,
+            };
+            DebugMapCommand::Regions {
+                region_x,
+                region_z,
+                ore: if kind == "ore" { args.get(2).cloned() } else { None },
+                kind,
+                radius,
+            }
+        }
+        _ => DebugMapCommand::Stitch { region_x, region_z },
+    };
+    match ctx.state.chunks.debug_map(command).await {
+        Ok(messages) => {
+            for message in messages {
+                ctx.reply(message);
+            }
+        }
+        Err(message) => ctx.error(message),
+    }
+}
+
 async fn wgen_testvillage(ctx: &mut Ctx<'_>) {
     let Some(player) = ctx.current_player() else {
         return;

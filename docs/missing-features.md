@@ -396,8 +396,13 @@ startup warning; the comment explains the missing subsystem.
 - **Chunk deletion/regeneration** — `/wgen` deletes `chunk`/`mapchunk`/`mapregion`
   rows from the writable save, drops the official reader caches, the process
   chunk cache and the worldgen worker's column/region caches, then regenerates
-  the requested columns through the native worker. Debug-only map bitmaps are
-  still missing. `/wgen testvillage` runs vanilla's 50 random `GenVillage`
+  the requested columns through the native worker. `/wgen region`,
+  `/wgen regions` and `/wgen stitchclimate` write vanilla's `map-*.png` debug
+  bitmaps (same pixels, stored-deflate PNG) into the working directory;
+  landform colours are random per process as in vanilla, and `region animal`
+  draws nothing because no 1.22.7 creature has a spawn map. `genmap`,
+  `testmap`, `testnoise`, `treemap`, `tree`, `treelineup`, `resolve-meta`,
+  `delrock` and `delrockc` are still missing. `/wgen testvillage` runs vanilla's 50 random `GenVillage`
   attempts at the caller's chunk against live-world copies of the surrounding
   columns and applies the changed blocks, decors and block entities; vanilla
   reads the height map and climate of whichever chunk was generated last,

@@ -531,6 +531,9 @@ fn fail_request(request: Request) {
         Request::SpawnStructure { reply, .. } => {
             let _ = reply.send(Err("World generation is not available.".to_string()));
         }
+        Request::DebugMap { reply, .. } => {
+            let _ = reply.send(Err("World generation is not available.".to_string()));
+        }
         Request::TestVillage { reply, .. } => {
             let _ = reply.send(Err("World generation is not available.".to_string()));
         }
@@ -575,6 +578,11 @@ enum Request {
         rotation: usize,
         pos: (i32, i32, i32),
         reply: oneshot::Sender<Result<StructurePaste, String>>,
+    },
+    /// `/wgen region|regions|stitchclimate`: draw region noise maps to PNG.
+    DebugMap {
+        command: DebugMapCommand,
+        reply: oneshot::Sender<Result<Vec<String>, String>>,
     },
     /// `/wgen testvillage`: up to 50 `GenVillage` attempts at a chunk.
     TestVillage {
@@ -864,6 +872,16 @@ impl WorldGenHandle {
             })
             .is_err()
         {
+            return Err("World generation is not available.".to_string());
+        }
+        rx.await
+            .unwrap_or_else(|_| Err("World generation is not available.".to_string()))
+    }
+
+    /// Run a `/wgen` debug map command; `Ok` carries the chat messages.
+    pub async fn debug_map(&self, command: DebugMapCommand) -> Result<Vec<String>, String> {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(Request::DebugMap { command, reply }).is_err() {
             return Err("World generation is not available.".to_string());
         }
         rx.await
@@ -1445,6 +1463,11 @@ impl GenWorker {
                     self.spawn_structure(index, schematic, rotation, pos)
                 }))
                 .unwrap_or_else(|_| Err("Structure placement failed.".to_string()));
+                let _ = reply.send(result);
+            }
+            Request::DebugMap { command, reply } => {
+                let result = catch_unwind(AssertUnwindSafe(|| self.debug_map(command)))
+                    .unwrap_or_else(|_| Err("Map generation failed.".to_string()));
                 let _ = reply.send(result);
             }
             Request::TestVillage {
@@ -2819,6 +2842,256 @@ impl GenWorker {
     // ------------------------------------------------------------------
     // Map regions and patch maps
     // ------------------------------------------------------------------
+
+    /// Vanilla `WgenCommands.OnCmdRegion`, `OnCmdRegions*` and `OnCmdStitch`.
+    fn debug_map(&mut self, command: DebugMapCommand) -> Result<Vec<String>, String> {
+        use crate::debugmap::{self, DrawMode};
+        let io = |error: std::io::Error| format!("Could not write map: {error}");
+        let region_chunks = REGION_BLOCKS / CHUNK_SIZE;
+        match command {
+            DebugMapCommand::Region {
+                region_x,
+                region_z,
+                sub,
+                lerp,
+                ore,
+            } => {
+                let (cx, cz) = (region_x * region_chunks, region_z * region_chunks);
+                self.ensure_regions(cx, cz, cx, cz);
+                let maps = self
+                    .region_maps
+                    .get(&(region_x, region_z))
+                    .cloned()
+                    .ok_or_else(|| "Region maps are not available.".to_string())?;
+                let mut messages = Vec::new();
+                let mut draw_region = |mode: DrawMode,
+                                       data: &[i32],
+                                       top_left: usize,
+                                       bottom_right: usize,
+                                       prefix: &str,
+                                       scale: usize|
+                 -> Result<(), String> {
+                    let size = (data.len() as f64).sqrt() as usize;
+                    let inner = size.saturating_sub(top_left + bottom_right);
+                    if lerp {
+                        let lerped = debugmap::bilerp_color_map(data, size, top_left, inner, scale);
+                        let out = inner * scale;
+                        debugmap::draw(mode, &lerped, out, out, &format!("{prefix}-{region_x}-{region_z}-l"))
+                            .map_err(io)?;
+                        messages.push(format!("Lerped {prefix} map generated."));
+                    } else {
+                        debugmap::draw(mode, data, size, size, &format!("{prefix}-{region_x}-{region_z}"))
+                            .map_err(io)?;
+                        messages.push(format!("Original {prefix} map generated."));
+                    }
+                    Ok(())
+                };
+                match sub.as_str() {
+                    "climate" => draw_region(DrawMode::Rgb, &maps.climate, 2, 2, "climate", 32)?,
+                    "ore" => {
+                        let code = ore.unwrap_or_else(|| "limonite".to_string());
+                        let Some(map) = self.generator.debug_ore_map(&code, (region_x, region_z)) else {
+                            return Err(format!("Mapregion does not contain an ore map for ore {code}"));
+                        };
+                        draw_region(DrawMode::Rgb, &map, 0, 1, &format!("ore-{code}"), 16)?;
+                    }
+                    "forest" => draw_region(DrawMode::FirstByteGrayscale, &maps.forest, 0, 1, "forest", 32)?,
+                    "upheavel" => {
+                        draw_region(DrawMode::FirstByteGrayscale, &maps.upheaval, 3, 3, "upheavel", 64)?
+                    }
+                    "ocean" => draw_region(DrawMode::FirstByteGrayscale, &maps.ocean, 5, 5, "ocean", 32)?,
+                    // Vanilla 1.22.7 has no creature type with a spawn map
+                    // code, so `AnimalSpawnMaps` is always empty.
+                    "animal" => {}
+                    "oretopdistort" => {
+                        // `GenDeposits.OnMapRegionGen` sets
+                        // `depositVerticalDistortScale = 2` before this runs.
+                        let map = self.generator.debug_vertical_top((region_x, region_z));
+                        draw_region(DrawMode::FirstByteGrayscale, &map, 2, 2, "oretopdistort", 2)?;
+                    }
+                    "patches" => {
+                        self.ensure_patch_maps(region_x, region_z);
+                        let mut patches: Vec<(String, PatchMap)> = self
+                            .patch_maps
+                            .get(&(region_x, region_z))
+                            .map(|maps| maps.iter().map(|(code, map)| (code.clone(), map.clone())).collect())
+                            .unwrap_or_default();
+                        patches.sort_by(|a, b| a.0.cmp(&b.0));
+                        for (code, map) in patches {
+                            let bottom_right = map.pad.max(1);
+                            draw_region(DrawMode::FirstByteGrayscale, &map.data, map.pad, bottom_right, &code, 32)?;
+                        }
+                        messages.push("Patch maps generated".to_string());
+                    }
+                    "rockstrata" => {
+                        let strata = self.generator.debug_strata_maps(region_x, region_z);
+                        for (index, map) in strata.maps.iter().enumerate() {
+                            draw_region(
+                                DrawMode::FirstByteGrayscale,
+                                map,
+                                strata.pad,
+                                strata.pad,
+                                &format!("rockstrata{index}"),
+                                16,
+                            )?;
+                        }
+                    }
+                    "gprov" => draw_region(DrawMode::ProvinceRgb, &maps.geo, 3, 3, "province", 64)?,
+                    "gprovi" | "landformi" => {
+                        let province = sub == "gprovi";
+                        let (data, pad, scale, blur, colors) = if province {
+                            (&maps.geo, 3usize, 64usize, 2, debugmap::province_colors())
+                        } else {
+                            (&maps.landform, 4usize, 16usize, 1, debugmap::landform_colors())
+                        };
+                        let size = (data.len() as f64).sqrt() as usize;
+                        let inner = size - 2 * pad;
+                        let out_size = (inner + pad - 1) * scale;
+                        let map = vs_worldgen::weighted_map::LerpedWeightedIndex2DMap::new(
+                            data, size, blur, pad as i32, pad as i32,
+                        );
+                        let mut out = vec![0i32; out_size * out_size];
+                        for x in 0..out_size {
+                            for z in 0..out_size {
+                                let entries = map.lerped_at(x as f32 / scale as f32, z as f32 / scale as f32);
+                                let indexed: Vec<i32> = entries
+                                    .iter()
+                                    .map(|entry| colors.get(entry.index).copied().unwrap_or(0))
+                                    .collect();
+                                let weights: Vec<f32> = entries.iter().map(|entry| entry.weight).collect();
+                                out[z * out_size + x] = debugmap::color_average(&indexed, &weights);
+                            }
+                        }
+                        if province {
+                            debugmap::draw(
+                                DrawMode::ProvinceRgb,
+                                &out,
+                                out_size,
+                                out_size,
+                                &format!("geoprovince-lerped-{region_x}-{region_z}"),
+                            )
+                            .map_err(io)?;
+                            messages.push("done".to_string());
+                        } else {
+                            debugmap::draw(
+                                DrawMode::LandformRgb,
+                                &out,
+                                out_size,
+                                out_size,
+                                &format!("landform-lerped-{region_x}-{region_z}"),
+                            )
+                            .map_err(io)?;
+                            messages.push("Landform map done".to_string());
+                        }
+                    }
+                    "landform" => draw_region(DrawMode::LandformRgb, &maps.landform, 4, 4, "landform", 16)?,
+                    other => return Err(format!("Unknown region map '{other}'.")),
+                }
+                Ok(messages)
+            }
+            DebugMapCommand::Regions {
+                region_x,
+                region_z,
+                kind,
+                radius,
+                ore,
+            } => {
+                let radius = radius.max(0);
+                let code = ore.unwrap_or_else(|| "limonite".to_string());
+                let inner = match kind.as_str() {
+                    "ore" => 32usize,
+                    _ => 16usize,
+                };
+                if kind == "ore"
+                    && self
+                        .generator
+                        .debug_ore_map(&code, (region_x, region_z))
+                        .is_none()
+                {
+                    return Ok(vec![format!("Mapregion does not contain an ore map for ore {code}")]);
+                }
+                let len = (2 * radius as usize + 1) * inner;
+                let mut out = vec![0i32; len * len];
+                for dx in -radius..=radius {
+                    for dz in -radius..=radius {
+                        let (rx, rz) = (region_x + dx, region_z + dz);
+                        let (data, pad) = match kind.as_str() {
+                            "ore" => match self.generator.debug_ore_map(&code, (rx, rz)) {
+                                Some(map) => (map, 0usize),
+                                None => {
+                                    return Ok(vec![format!(
+                                        "Mapregion does not contain an ore map for ore {code}"
+                                    )])
+                                }
+                            },
+                            other => {
+                                let (cx, cz) = (rx * region_chunks, rz * region_chunks);
+                                self.ensure_regions(cx, cz, cx, cz);
+                                let Some(maps) = self.region_maps.get(&(rx, rz)) else {
+                                    continue;
+                                };
+                                if other == "climate" {
+                                    (maps.climate.clone(), 2)
+                                } else {
+                                    (maps.upheaval.clone(), 3)
+                                }
+                            }
+                        };
+                        let size = (data.len() as f64).sqrt() as usize;
+                        let base_x = (dx + radius) as usize * inner;
+                        let base_z = (dz + radius) as usize * inner;
+                        for px in 0..inner {
+                            for pz in 0..inner {
+                                out[(pz + base_z) * len + px + base_x] =
+                                    data.get((pz + pad) * size + px + pad).copied().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+                let (name, message) = match kind.as_str() {
+                    "ore" => (
+                        format!("ore-{code}around-{region_x}-{region_z}"),
+                        format!("{code} ore map generated."),
+                    ),
+                    "climate" => (
+                        format!("climates-{region_x}-{region_z}-{radius}"),
+                        "climate map generated.".to_string(),
+                    ),
+                    _ => (
+                        format!("upheavels-{region_x}-{region_z}-{radius}"),
+                        "upheavel map generated.".to_string(),
+                    ),
+                };
+                debugmap::draw(DrawMode::Rgb, &out, len, len, &name).map_err(io)?;
+                Ok(vec![message])
+            }
+            DebugMapCommand::Stitch { region_x, region_z } => {
+                let size = 16usize;
+                let pad = 2usize;
+                let stitch = size * 3;
+                let mut out = vec![0i32; stitch * stitch];
+                for dx in -1..=1 {
+                    for dz in -1..=1 {
+                        let map = vs_worldgen::climate::generate_climate_map(
+                            &self.config.climate,
+                            region_x + dx,
+                            region_z + dz,
+                        );
+                        let map_size = size + 2 * pad;
+                        for px in 0..size {
+                            for py in 0..size {
+                                let y = (dz + 1) as usize * size + py;
+                                let x = (dx + 1) as usize * size + px;
+                                out[y * stitch + x] = map[(py + pad) * map_size + px + pad];
+                            }
+                        }
+                    }
+                }
+                debugmap::draw(DrawMode::Rgb, &out, stitch, stitch, "climated-3x3-stitch").map_err(io)?;
+                Ok(Vec::new())
+            }
+        }
+    }
 
     /// Vanilla `WgenCommands.OnCmdTestVillage`: pick a random village type up
     /// to 50 times and run `GenStructures.GenVillage` at the chunk. The
@@ -4223,6 +4496,29 @@ impl vs_worldgen::schematic::SchematicWorld for LiveSchematicWorld<'_> {
     }
 }
 
+/// A `/wgen` debug map command for the worldgen worker.
+#[derive(Debug, Clone)]
+pub enum DebugMapCommand {
+    /// `/wgen region <sub> [dolerp] [orename]`.
+    Region {
+        region_x: i32,
+        region_z: i32,
+        sub: String,
+        lerp: bool,
+        ore: Option<String>,
+    },
+    /// `/wgen regions ore|upheavel|climate [radius] [orename]`.
+    Regions {
+        region_x: i32,
+        region_z: i32,
+        kind: String,
+        radius: i32,
+        ore: Option<String>,
+    },
+    /// `/wgen stitchclimate`.
+    Stitch { region_x: i32, region_z: i32 },
+}
+
 /// A `ChunkColumn` copy of a live-world column (blocks, fluids, height
 /// maps) for running worldgen passes against the current world.
 fn live_column(
@@ -4555,6 +4851,93 @@ mod tests {
             assert!((pos.0 - 512_000).abs() < 64 && (pos.2 - 512_000).abs() < 64);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wgen_region_debug_maps_write_pngs() {
+        let Ok(assets) =
+            vs_assets::AssetRegistry::load(std::path::Path::new("../../data/serverassets.frame"))
+        else {
+            return;
+        };
+        let mut config = <Config as clap::Parser>::parse_from(["vs-server"]);
+        config.worldgen_assets =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/assets");
+        if !config.worldgen_assets.is_dir() {
+            return;
+        }
+        let assets = Arc::new(assets);
+        let registry: &'static (dyn BlockRegistry + Sync) =
+            Box::leak(Box::new(ServerBlockRegistry::new(Arc::clone(&assets))));
+        let dir = std::env::temp_dir().join(format!("vs-wgen-debugmap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let world = Arc::new(World::load(&dir, false));
+        let mut worker = GenWorker::new(
+            config,
+            registry,
+            assets,
+            None,
+            None,
+            world,
+            Arc::new(GenerationFlags::default()),
+        )
+        .expect("worker");
+        // Region 3,4 is unique to this test so parallel tests never collide.
+        let region = |sub: &str, lerp: bool, ore: Option<&str>| DebugMapCommand::Region {
+            region_x: 3,
+            region_z: 4,
+            sub: sub.to_string(),
+            lerp,
+            ore: ore.map(str::to_string),
+        };
+        let check = |name: &str, size: u32| {
+            let path = std::path::PathBuf::from(format!("map-{name}.png"));
+            let bytes = std::fs::read(&path).unwrap_or_else(|_| panic!("{name} written"));
+            std::fs::remove_file(&path).ok();
+            assert_eq!(&bytes[16..20], &size.to_be_bytes(), "{name} width");
+        };
+        assert_eq!(
+            worker.debug_map(region("climate", false, None)).unwrap(),
+            vec!["Original climate map generated.".to_string()]
+        );
+        check("climate-3-4", 20);
+        assert_eq!(
+            worker.debug_map(region("climate", true, None)).unwrap(),
+            vec!["Lerped climate map generated.".to_string()]
+        );
+        check("climate-3-4-l", 512);
+        worker.debug_map(region("landform", false, None)).unwrap();
+        check("landform-3-4", 40);
+        worker.debug_map(region("gprovi", false, None)).unwrap();
+        check("geoprovince-lerped-3-4", (8 + 3 - 1) * 64);
+        assert_eq!(
+            worker.debug_map(region("ore", false, Some("nosuchore"))),
+            Err("Mapregion does not contain an ore map for ore nosuchore".to_string())
+        );
+        worker.debug_map(region("ore", false, None)).unwrap();
+        check("ore-limonite-3-4", 33);
+        worker.debug_map(region("oretopdistort", false, None)).unwrap();
+        check("oretopdistort-3-4", 260);
+        assert_eq!(
+            worker
+                .debug_map(DebugMapCommand::Regions {
+                    region_x: 3,
+                    region_z: 4,
+                    kind: "upheavel".to_string(),
+                    radius: 1,
+                    ore: None,
+                })
+                .unwrap(),
+            vec!["upheavel map generated.".to_string()]
+        );
+        check("upheavels-3-4-1", 48);
+        worker
+            .debug_map(DebugMapCommand::Stitch {
+                region_x: 3,
+                region_z: 4,
+            })
+            .unwrap();
+        check("climated-3x3-stitch", 48);
     }
 
     #[test]

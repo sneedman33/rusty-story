@@ -39,6 +39,7 @@ mod pmp;
 mod persistence;
 mod positions;
 mod projectiles;
+mod debugmap;
 mod raytrace;
 mod repair;
 mod roles;
