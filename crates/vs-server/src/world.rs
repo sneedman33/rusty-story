@@ -2956,6 +2956,13 @@ impl World {
     /// True when native worldgen has installed at least one chunk column.
     /// A fresh generated world has no block edits yet, but the generated
     /// terrain is still authoritative for collision.
+    pub fn has_generated_column(&self, chunk_x: i32, chunk_z: i32) -> bool {
+        self.generated
+            .read()
+            .expect("generated chunk lock")
+            .contains_key(&(chunk_x, chunk_z))
+    }
+
     pub fn has_generated_columns(&self) -> bool {
         !self
             .generated
@@ -5399,6 +5406,21 @@ impl World {
         }
     }
 
+    /// Send a frame to every player that has the block's chunk loaded, as
+    /// vanilla does for block entity updates (`MarkDirty`). Block edits use
+    /// the same audience, so a client never gets a block without its entity.
+    pub fn broadcast_to_chunk(&self, pos: (i32, i32, i32), frame: Arc<[u8]>, except: Option<i32>) {
+        let chunk = chunk_key(pos);
+        for player in self.players() {
+            if Some(player.client_id) == except || !player.is_subscribed_to_chunk(chunk) {
+                continue;
+            }
+            if !player.outbound.push(Outbound::Frame(Arc::clone(&frame))) {
+                player.outbound.close();
+            }
+        }
+    }
+
     /// Send a packet to every registered player, optionally skipping one.
     ///
     /// The packet is encoded and compressed once and the resulting frame is
@@ -5436,6 +5458,29 @@ impl World {
             return;
         }
         let frame = packets::set_block_frame(pos.0, pos.1, pos.2, id, self.compress);
+        let frame: Arc<[u8]> = frame.into();
+        for player in targets {
+            if !player.outbound.push(Outbound::Frame(Arc::clone(&frame))) {
+                player.outbound.close();
+            }
+        }
+    }
+
+    /// Broadcast an `ExchangeBlock` edit: the client swaps the id but keeps
+    /// the block entity (chiseled shapes, plant stages).
+    pub fn broadcast_block_exchange(&self, pos: (i32, i32, i32), id: i32, except: Option<i32>) {
+        let chunk = chunk_key(pos);
+        let targets: Vec<Arc<PlayerHandle>> = self
+            .players()
+            .into_iter()
+            .filter(|player| {
+                Some(player.client_id) != except && player.is_subscribed_to_chunk(chunk)
+            })
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let frame = packets::exchange_block_frame(pos.0, pos.1, pos.2, id, self.compress);
         let frame: Arc<[u8]> = frame.into();
         for player in targets {
             if !player.outbound.push(Outbound::Frame(Arc::clone(&frame))) {

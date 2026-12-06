@@ -12999,9 +12999,7 @@ pub(crate) fn broadcast_station(state: &ServerState, pos: (i32, i32, i32), excep
         state.config.compress_packets(),
     )
     .into();
-    state
-        .world
-        .broadcast_around(station_position(pos), 64.0, frame, except);
+    state.world.broadcast_to_chunk(pos, frame, except);
 }
 
 pub(crate) fn ensure_station_for_block(
@@ -29490,6 +29488,20 @@ async fn send_block_overrides_in_chunks(
     if !pasted.is_empty() {
         send(tx, state, &packets::block_entities(pasted)).await?;
     }
+    // Native worldgen keeps schematic block entities in the generated column;
+    // spawners (trader camps etc.) must start ticking once their chunk loads,
+    // as vanilla BlockEntitySpawner does.
+    for &(cx, cy, cz) in chunks.iter() {
+        let Some(column) = state.world.generated_column(cx, cz) else {
+            continue;
+        };
+        for (pos, data) in &column.block_entities {
+            if pos.1.div_euclid(32) == cy {
+                crate::spawner::adopt_generated(state, *pos, data);
+                crate::fruittree::adopt_generated(state, *pos, data);
+            }
+        }
+    }
     if let Some(official) = state.world.official() {
         // Adopt saved station block entities as their chunks stream. This
         // keeps firepits/ovens/barrels/containers ticking without requiring a
@@ -29514,6 +29526,10 @@ async fn send_block_overrides_in_chunks(
                 let Some(classname) = entity.classname.as_deref() else {
                     continue;
                 };
+                if classname == "Spawner" {
+                    crate::spawner::adopt_saved(state, entity);
+                    continue;
+                }
                 if let (Some(x), Some(y), Some(z)) = (entity.pos_x, entity.pos_y, entity.pos_z) {
                     if let Some(data) = entity.data.as_deref() {
                         if let Ok((tree, _)) = crate::treeattr::decode(data) {
@@ -34617,6 +34633,54 @@ mod tests {
             1,
             "the max concurrent entity count must be enforced"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn worldgen_trader_spawner_spawns_once_and_removes_itself() {
+        use crate::treeattr::Attr;
+        let (state, dir) = real_asset_state("spawner-trader");
+        let assets = state.assets.as_ref().unwrap();
+        let spawner_id = assets
+            .block_by_code("meta-spawner")
+            .and_then(|block| block.block_id)
+            .expect("meta-spawner block");
+        let pos = (0, 100, 0);
+        state.world.set_block(pos, spawner_id);
+        // `trader/cold/hut1-agr` spawner after worldgen import.
+        let tree: crate::treeattr::Tree = vec![
+            ("maxCount".into(), Attr::Int(1)),
+            ("intervalHours".into(), Attr::Float(0.0)),
+            (
+                "entityCodes".into(),
+                Attr::StringArray(vec![
+                    "game:trader-female-agriculture-temperate".into(),
+                    "game:trader-male-agriculture-temperate".into(),
+                ]),
+            ),
+            ("x1".into(), Attr::Int(0)),
+            ("y1".into(), Attr::Int(0)),
+            ("z1".into(), Attr::Int(0)),
+            ("x2".into(), Attr::Int(1)),
+            ("y2".into(), Attr::Int(2)),
+            ("z2".into(), Attr::Int(1)),
+            ("minPlayerRange".into(), Attr::Int(0)),
+            ("maxPlayerRange".into(), Attr::Int(-1)),
+            ("spawnRangeMode".into(), Attr::Int(0)),
+            ("spawnCount".into(), Attr::Int(1)),
+            ("spawnOnlyAfterImport".into(), Attr::Bool(true)),
+            ("initialSpawnQuantity".into(), Attr::Int(0)),
+            ("groupSize".into(), Attr::Int(1)),
+            ("wasImported".into(), Attr::Bool(true)),
+            ("lastSpawnTotalHours".into(), Attr::Double(0.0)),
+            ("spawnedEntities".into(), Attr::LongArray(vec![])),
+        ];
+        crate::spawner::adopt_generated(&state, pos, &crate::treeattr::encode(&tree));
+        assert!(crate::spawner::get(&state, pos).is_some(), "spawner adopted");
+        crate::spawner::tick(&state);
+        assert_eq!(state.mobs.count(), 1, "trader spawned");
+        assert_eq!(crate::blocks::effective_block_id(&state, pos), 0, "spawner removed");
+        assert!(crate::spawner::get(&state, pos).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -41709,6 +41773,55 @@ mod tests {
         // A horizontal branch is NoChop and stops the walk.
         state.world.set_generated_column(0, 0, column(0));
         assert!(fruit_branch_no_chop(&state, &info, pos));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn worldgen_fruit_tree_branch_fast_forwards_into_a_tree() {
+        let (state, dir) = real_asset_state("fruit-tree-worldgen");
+        let assets = state.assets.as_ref().unwrap();
+        let branch = assets
+            .block_by_code("fruittree-branch")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        let pos = (10, 100, 10);
+        let mut solid = vec![Arc::from(vec![0i32; 32 * 32 * 32]); 8];
+        let mut section = vec![0i32; 32 * 32 * 32];
+        section[((pos.1 as usize % 32) * 32 + pos.2 as usize) * 32 + pos.0 as usize] = branch;
+        solid[(pos.1 / 32) as usize] = Arc::from(section);
+        let data = vs_worldgen::patches::fruit_tree_block_entity(pos.0, pos.1, pos.2, "pinkapple", 1.0);
+        state.world.set_generated_column(
+            0,
+            0,
+            crate::world::GeneratedChunkData {
+                solid,
+                fluid: vec![Arc::from(vec![0i32; 32 * 32 * 32]); 8],
+                rain_height: vec![0; 1024],
+                terrain_height: vec![0; 1024],
+                block_entities: HashMap::from([(pos, data.clone())]),
+            },
+        );
+        crate::fruittree::adopt_generated(&state, pos, &data);
+        let station = state.stations.station(pos).expect("root branch station");
+        assert_eq!(station.data().entity_class, "DynamicTreeBranch");
+        drop(station);
+        // A few station ticks catch up the backdated growth.
+        for _ in 0..20 {
+            for p in state.stations.all_positions() {
+                crate::fruittree::step(&state, p);
+            }
+        }
+        let parts = state
+            .stations
+            .all_positions()
+            .into_iter()
+            .filter(|p| {
+                state.stations.station(*p).is_some_and(|station| {
+                    station.data().entity_class.starts_with("DynamicTree")
+                })
+            })
+            .count();
+        assert!(parts > 3, "worldgen fruit tree should grow, got {parts} parts");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

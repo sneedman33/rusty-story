@@ -5477,7 +5477,7 @@ pub(crate) fn broadcast_microblock(state: &ServerState, pos: (i32, i32, i32)) {
 /// change the id and tell clients.
 pub(crate) fn exchange_microblock(state: &ServerState, pos: (i32, i32, i32), id: i32) {
     state.world.exchange_block(pos, id);
-    state.world.broadcast_block_edit(pos, id, None);
+    state.world.broadcast_block_exchange(pos, id, None);
 }
 
 /// `Block.SideIsSolid` including the `BlockMicroBlock` override, which

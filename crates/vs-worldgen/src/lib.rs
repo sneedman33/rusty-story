@@ -17,6 +17,7 @@ pub mod devastation;
 pub mod distortion;
 pub mod distributions;
 pub mod dungeonmeta;
+pub mod support_beams;
 pub mod dungeons;
 pub mod forest;
 pub mod forestfloor;

@@ -842,6 +842,29 @@ pub fn set_block_frame(x: i32, y: i32, z: i32, block_type: i32, compress: bool) 
         .expect("in-memory frame encoding cannot fail")
 }
 
+/// `Packet_ServerExchangeBlock` (id 58): swap the block id on the client
+/// while keeping its block entity, as `ServerMain.SendSetBlock(exchangeOnly)`.
+pub fn exchange_block_frame(x: i32, y: i32, z: i32, block_type: i32, compress: bool) -> Vec<u8> {
+    let mut packet = Vec::new();
+    write_varint(&mut packet, 1 << 3);
+    write_varint(&mut packet, x as u32 as u64);
+    write_varint(&mut packet, 2 << 3);
+    write_varint(&mut packet, y as u32 as u64);
+    write_varint(&mut packet, 3 << 3);
+    write_varint(&mut packet, z as u32 as u64);
+    write_varint(&mut packet, 4 << 3);
+    write_varint(&mut packet, block_type as u32 as u64);
+
+    let mut server = Vec::new();
+    write_varint(&mut server, 90 << 3);
+    write_varint(&mut server, 58); // Packet_Server.Id = ExchangeBlock
+    write_varint(&mut server, (58 << 3) | 2);
+    write_varint(&mut server, packet.len() as u64);
+    server.extend_from_slice(&packet);
+    encode_frame(&server, compress, COMPRESSION_THRESHOLD)
+        .expect("in-memory frame encoding cannot fail")
+}
+
 /// `ServerSetDecors` payload: zstd-compressed (chunk index, count, pairs).
 /// The client replaces the whole decor dictionary for that chunk.
 pub fn set_decors(chunk_index: u64, entries: &[(i32, i32)]) -> proto::Server {
@@ -1609,6 +1632,17 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(packet.id, Some(proto::server_id::ENTITY_SPAWN_POSITION));
+    }
+
+    #[test]
+    fn exchange_block_frame_uses_packet_id_58() {
+        let frame = exchange_block_frame(5, 70, 9, 1234, false);
+        let decoded = proto::Server::decode(&frame[4..]).expect("server packet");
+        assert_eq!(decoded.id, Some(58));
+        // Field 58, length-delimited, carrying X/Y/Z/BlockType.
+        let mut key = Vec::new();
+        write_varint(&mut key, (58 << 3) | 2);
+        assert!(frame.windows(key.len()).any(|w| w == key.as_slice()));
     }
 
     #[test]

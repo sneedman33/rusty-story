@@ -62,7 +62,9 @@ mod spawner;
 mod spoilage;
 mod stations;
 mod storms;
-mod support_beams;
+mod support_beams {
+    pub use vs_worldgen::support_beams::*;
+}
 mod teleporters;
 mod timeswitch;
 mod survival;
@@ -1483,6 +1485,24 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
             if dropped > 0 {
                 debug!("released {dropped} generated chunk column(s)");
                 trim_allocator();
+            }
+            // Chunks a client already holds are never requested again, so a
+            // player walking back into a released area would otherwise find
+            // air (and no spawners) there server-side.
+            if let Some(handle) = memory_state.chunks.worldgen_handle() {
+                let mut missing = Vec::new();
+                for (px, pz) in &player_chunks {
+                    for x in px - 4..=px + 4 {
+                        for z in pz - 4..=pz + 4 {
+                            if !memory_state.world.has_generated_column(x, z)
+                                && !missing.contains(&(x, z))
+                            {
+                                missing.push((x, z));
+                            }
+                        }
+                    }
+                }
+                handle.reinstall(missing);
             }
         }
     });

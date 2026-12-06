@@ -105,10 +105,6 @@ fn seconds_to_days(seconds: i64) -> f64 {
     seconds as f64 / 86_400.0
 }
 
-fn planting_hours(state: &ServerState) -> f64 {
-    state.world.total_seconds() as f64 / 3600.0
-}
-
 fn block_code(state: &ServerState, pos: (i32, i32, i32)) -> String {
     extra::block_code(state, pos)
 }
@@ -190,10 +186,12 @@ fn props_from_tree(tree: &Tree) -> Option<Props> {
         }
         None
     })?;
-    let (_, value) = dynprops.first()?;
-    let Attr::Tree(props) = value else {
-        return None;
-    };
+    // Vanilla stores only `treeType -> props` subtrees; skip any other
+    // entries older saves may carry.
+    let props = dynprops.iter().find_map(|(_, value)| match value {
+        Attr::Tree(props) => Some(props),
+        _ => None,
+    })?;
     Some(Props {
         state: tree_int(props, "rootFruitTreeState").unwrap_or(4),
         last_check: tree_double(props, "lastCheckAtTotalDays").unwrap_or(0.0),
@@ -276,11 +274,10 @@ fn write_props(tree_type: &str, props: &Props) -> Tree {
 
 fn store_props(state: &ServerState, pos: (i32, i32, i32), tree_type: &str, props: &Props) {
     extra::update_tree(state, pos, |tree| {
-        let mut map = vec![("treeType".to_string(), Attr::Str(tree_type.to_string()))];
-        map.push((
+        let map = vec![(
             tree_type.to_string(),
             Attr::Tree(write_props(tree_type, props)),
-        ));
+        )];
         tree_set(tree, "dynproprs", Attr::Tree(map));
     });
 }
@@ -472,11 +469,10 @@ fn step_root(state: &ServerState, pos: (i32, i32, i32)) -> bool {
     props.state = working;
     extra::update_tree(state, pos, |tree| {
         tree_set(tree, "lastRootTickTotalDays", Attr::Double(last));
-        let mut map = vec![("treeType".to_string(), Attr::Str(tree_type.clone()))];
-        map.push((
+        let map = vec![(
             tree_type.clone(),
             Attr::Tree(write_props(&tree_type, &props)),
-        ));
+        )];
         tree_set(tree, "dynproprs", Attr::Tree(map));
     });
     if changed {
@@ -490,256 +486,477 @@ fn step_root(state: &ServerState, pos: (i32, i32, i32)) -> bool {
 // Growth
 // ---------------------------------------------------------------------------
 
-fn set_part(
-    state: &ServerState,
-    pos: (i32, i32, i32),
-    code: &str,
-    tree_type: &str,
-    root_pos: (i32, i32, i32),
-    direction: i32,
-    part: i32,
-    part_height: i32,
-    vdrive: f32,
-    hdrive: f32,
-) -> bool {
-    let Some(id) = block_id(state, code) else {
+/// `BlockFacing.ALLFACES` order: N, E, S, W, U, D.
+const FACES: [(i32, i32, i32); 6] = [(0, 0, -1), (1, 0, 0), (0, 0, 1), (-1, 0, 0), (0, 1, 0), (0, -1, 0)];
+const FACE_UP: i32 = 4;
+
+const PART_STEM: i32 = 0;
+const PART_BRANCH: i32 = 1;
+const PART_CUTTING: i32 = 2;
+const PART_LEAVES: i32 = 3;
+
+fn offset(pos: (i32, i32, i32), face: i32, len: i32) -> (i32, i32, i32) {
+    let (dx, dy, dz) = FACES[face.clamp(0, 5) as usize];
+    (pos.0 + dx * len, pos.1 + dy * len, pos.2 + dz * len)
+}
+
+/// `Api.World.Rand` stand-in: a process-wide SplitMix64 stream.
+fn rand_f64() -> f64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEED: AtomicU64 = AtomicU64::new(0);
+    if SEED.load(Ordering::Relaxed) == 0 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x1234_5678);
+        let _ = SEED.compare_exchange(0, nanos | 1, Ordering::Relaxed, Ordering::Relaxed);
+    }
+    let mut z = SEED.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed)
+        .wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    ((z >> 11) as f64) / ((1u64 << 53) as f64)
+}
+
+/// Ids of the stem/branch/foliage blocks (`FruitTreeGrowingBranchBH.Initialize`).
+struct PartBlocks {
+    stem: i32,
+    branch: i32,
+    leaves: i32,
+}
+
+fn part_blocks(state: &ServerState) -> Option<PartBlocks> {
+    Some(PartBlocks {
+        stem: block_id(state, "fruittree-stem")?,
+        branch: block_id(state, "fruittree-branch")?,
+        leaves: block_id(state, "fruittree-foliage")?,
+    })
+}
+
+fn block_at(state: &ServerState, pos: (i32, i32, i32)) -> i32 {
+    crate::blocks::effective_block_id(state, pos)
+}
+
+/// `Block.IsReplacableBy(leavesBlock)`.
+fn replaceable_by(state: &ServerState, pos: (i32, i32, i32), by: i32) -> bool {
+    let id = block_at(state, pos);
+    if id == 0 {
+        return true;
+    }
+    let Some(assets) = state.assets.as_deref() else {
         return false;
     };
-    state.world.set_block(pos, id);
-    state.world.broadcast_block_edit(pos, id, None);
-    let _ = crate::session::ensure_station_for_block(state, pos);
-    state.stations.with_station_data(pos, |data| {
-        data.entity_class = if part == 3 {
+    let Some(block) = assets.block(id) else {
+        return false;
+    };
+    let here = block.replacable.unwrap_or(0);
+    let other = assets
+        .block(by)
+        .and_then(|block| block.replacable)
+        .unwrap_or(0);
+    let liquid = block.liquid_level.unwrap_or(0) > 0;
+    (liquid || here >= 6000) && other < here
+}
+
+fn remove_part_block(state: &ServerState, pos: (i32, i32, i32)) {
+    state.world.set_block(pos, 0);
+    state.world.broadcast_block_edit(pos, 0, None);
+    state.stations.remove(pos);
+}
+
+/// Live growth state of one branch (`BlockEntityFruitTreeBranch` +
+/// `FruitTreeGrowingBranchBH` fields).
+struct Grower {
+    pos: (i32, i32, i32),
+    root: (i32, i32, i32),
+    tree_type: String,
+    part: i32,
+    dir: i32,
+    height: i32,
+    side_growth: i32,
+    tries: i32,
+    vdrive: f32,
+    hdrive: f32,
+    last: f64,
+    changed: bool,
+}
+
+/// `FruitTreeGrowingBranchBH.TryGrowTo`.
+fn try_grow_to(
+    state: &ServerState,
+    blocks: &PartBlocks,
+    own: &mut Grower,
+    part: i32,
+    face: i32,
+    len: i32,
+    hdrive: Option<f32>,
+) -> bool {
+    let target = offset(own.pos, face, len);
+    let block = match part {
+        PART_BRANCH => blocks.branch,
+        PART_LEAVES => blocks.leaves,
+        _ => blocks.stem,
+    };
+    let here = block_at(state, target);
+    let allowed = (part == PART_LEAVES && replaceable_by(state, target, blocks.leaves))
+        || (part == PART_BRANCH && here == blocks.leaves)
+        || (part == PART_STEM && here == blocks.branch);
+    if !allowed {
+        return false;
+    }
+    let root_is_branch = state
+        .stations
+        .station(own.root)
+        .is_some_and(|station| station.data().entity_class == "DynamicTreeBranch");
+    if !root_is_branch {
+        return false;
+    }
+    if state.stations.station(target).is_some() {
+        state.stations.remove(target);
+    }
+    state.world.set_block(target, block);
+    state.world.broadcast_block_edit(target, block, None);
+    let _ = crate::session::ensure_station_for_block(state, target);
+    let (_, dy, _) = FACES[face as usize];
+    let vertical = face >= 4;
+    let child_vdrive = own.vdrive - if vertical { 1.0 } else { 0.0 };
+    let child_hdrive = hdrive.unwrap_or(own.hdrive - if vertical { 0.0 } else { 1.0 });
+    let normal = FACES[face as usize];
+    let height = own.height + dy;
+    let last = own.last;
+    let root = own.root;
+    let tree_type = own.tree_type.clone();
+    state.stations.with_station_data(target, |data| {
+        data.entity_class = if part == PART_LEAVES {
             "DynamicTreeFoliage".to_string()
         } else {
             "DynamicTreeBranch".to_string()
         };
-        let mut tree = extra::decode_tree(&data.extra);
-        tree_set(&mut tree, "treeType", Attr::Str(tree_type.to_string()));
-        tree_set(&mut tree, "rootOffX", Attr::Int(root_pos.0 - pos.0));
-        tree_set(&mut tree, "rootOffY", Attr::Int(root_pos.1 - pos.1));
-        tree_set(&mut tree, "rootOffZ", Attr::Int(root_pos.2 - pos.2));
-        tree_set(&mut tree, "growthDir", Attr::Int(direction));
+        let mut tree: Tree = Vec::new();
         tree_set(&mut tree, "partType", Attr::Int(part));
-        tree_set(&mut tree, "height", Attr::Int(part_height));
         tree_set(&mut tree, "foliageState", Attr::Int(1));
-        tree_set(&mut tree, "vdrive", Attr::Float(vdrive));
-        tree_set(&mut tree, "hdrive", Attr::Float(hdrive));
-        tree_set(
-            &mut tree,
-            "lastGrowthAttemptTotalDays",
-            Attr::Double(seconds_to_days(state.world.total_seconds())),
-        );
+        tree_set(&mut tree, "growthDir", Attr::Int(face));
+        tree_set(&mut tree, "treeType", Attr::Str(tree_type.clone()));
+        tree_set(&mut tree, "height", Attr::Int(height));
+        tree_set(&mut tree, "fruitingSide", Attr::Int(0));
+        tree_set(&mut tree, "harvested", Attr::Bool(false));
+        tree_set(&mut tree, "rootOffX", Attr::Int(root.0 - target.0));
+        tree_set(&mut tree, "rootOffY", Attr::Int(root.1 - target.1));
+        tree_set(&mut tree, "rootOffZ", Attr::Int(root.2 - target.2));
+        if part != PART_LEAVES {
+            tree_set(&mut tree, "sideGrowth", Attr::Int(0));
+            tree_set(&mut tree, "parentX", Attr::Int(normal.0));
+            tree_set(&mut tree, "parentY", Attr::Int(normal.1));
+            tree_set(&mut tree, "parentZ", Attr::Int(normal.2));
+            tree_set(&mut tree, "growTries", Attr::Int(0));
+            tree_set(&mut tree, "lastGrowthAttemptTotalDays", Attr::Double(last));
+            tree_set(&mut tree, "vdrive", Attr::Float(child_vdrive));
+            tree_set(&mut tree, "hdrive", Attr::Float(child_hdrive));
+        }
         data.extra = crate::treeattr::encode(&tree);
         data.dirty = true;
     });
-    extra::broadcast(state, pos);
+    extra::broadcast(state, target);
+    own.changed = true;
     true
 }
 
-fn replaceable(state: &ServerState, pos: (i32, i32, i32)) -> bool {
-    let id = crate::blocks::effective_block_id(state, pos);
-    if id == 0 {
-        return true;
-    }
-    state
-        .assets
-        .as_deref()
-        .and_then(|assets| assets.block(id))
-        .map(|block| block.replacable.unwrap_or(0) >= 6000)
-        .unwrap_or(false)
+/// Set the root's seasonal state for this tree type.
+fn set_root_state(state: &ServerState, root: (i32, i32, i32), tree_type: &str, value: i32) {
+    let tree = station_tree(state, root);
+    let mut props = props_from_tree(&tree).unwrap_or_else(|| type_props(state, root, tree_type));
+    props.state = value;
+    store_props(state, root, tree_type, &props);
 }
 
-fn try_grow_to(
-    state: &ServerState,
-    pos: (i32, i32, i32),
-    tree_type: &str,
-    root_pos: (i32, i32, i32),
-    part: i32,
-    direction: i32,
-    part_height: i32,
-    vdrive: f32,
-    hdrive: f32,
-) -> bool {
-    let target = match direction {
-        0 => (pos.0, pos.1, pos.2 - 1),
-        1 => (pos.0 + 1, pos.1, pos.2),
-        2 => (pos.0, pos.1, pos.2 + 1),
-        3 => (pos.0 - 1, pos.1, pos.2),
-        4 => (pos.0, pos.1 + 1, pos.2),
-        _ => (pos.0, pos.1 - 1, pos.2),
-    };
-    if !replaceable(state, target) {
-        return false;
+fn type_prop(state: &ServerState, pos: (i32, i32, i32), tree_type: &str, key: &str, default: f32) -> f32 {
+    let attributes = extra::block_attributes(state, pos);
+    let props = attributes.get("fruittreeProperties");
+    match props.and_then(|value| value.get(tree_type)) {
+        Some(value) if value.get(key).is_some() => prop_number(value, key, default),
+        _ => props
+            .and_then(|value| value.get("base"))
+            .map(|value| prop_number(value, key, default))
+            .unwrap_or(default),
     }
-    let code = match part {
-        0 => "fruittree-stem",
-        2 => "fruittree-cutting",
-        3 => "fruittree-foliage",
-        _ => "fruittree-branch",
-    };
-    set_part(
-        state,
-        target,
-        code,
-        tree_type,
-        root_pos,
-        direction,
-        part,
-        part_height,
-        vdrive,
-        hdrive,
-    )
 }
 
-fn random01(state: &ServerState, salt: i64) -> f64 {
-    let value = (state.world.total_seconds() as u64)
-        .wrapping_mul(0x9e3779b97f4a7c15)
-        .wrapping_add(salt as u64)
-        .wrapping_mul(0xbf58476d1ce4e5b9);
-    ((value >> 11) as f64) / ((1u64 << 53) as f64)
-}
-
-fn grow_part(state: &ServerState, pos: (i32, i32, i32), tree: &Tree) -> bool {
-    let Some(tree_type) = part_tree_type(tree) else {
-        return false;
-    };
-    let root_pos = part_root(tree, pos);
-    let part = part_type(tree);
-    let direction = growth_dir(tree);
-    let part_height = height(tree);
-    let vdrive = tree_float(tree, "vdrive").unwrap_or(1.0);
-    let hdrive = tree_float(tree, "hdrive").unwrap_or(1.0);
-    let mut tries = tree_int(tree, "growTries").unwrap_or(0);
-    if tries > 60 || foliage_state(tree) == 5 {
-        return false;
+/// `FruitTreeGrowingBranchBH.TryGrow`.
+fn try_grow(state: &ServerState, blocks: &PartBlocks, own: &mut Grower) {
+    if own.tree_type.is_empty() {
+        return;
     }
-    let now = seconds_to_days(state.world.total_seconds());
-    let mut last = tree_double(tree, "lastGrowthAttemptTotalDays").unwrap_or(now);
-    let root_tree = station_tree(state, root_pos);
-    let props = props_from_tree(&root_tree).unwrap_or_default();
-    let step = f64::from(props.growth_step_days.max(1.0));
-    if now - last < step {
-        return false;
-    }
-    let mut changed = false;
-    while now - last >= step && tries <= 60 {
-        let temp = current_temp(state, pos);
-        if temp >= 12.0 {
-            match part {
-                2 => {
-                    // Cutting roots or dies.
-                    let root = random01(state, (pos.0 as i64) << 22 ^ pos.2 as i64);
-                    if root <= 0.6 {
-                        if let Some(id) = block_id(state, "fruittree-branch") {
-                            state.world.exchange_block(pos, id);
-                            state.world.broadcast_block_edit(pos, id, None);
-                        }
-                        extra::update_tree(state, pos, |tree| {
-                            tree_set(tree, "partType", Attr::Int(1));
-                            tree_set(tree, "growTries", Attr::Int(tries + 4));
-                        });
-                        let _ = try_grow_to(
-                            state,
-                            pos,
-                            &tree_type,
-                            root_pos,
-                            3,
-                            direction,
-                            part_height + 1,
-                            vdrive,
-                            hdrive,
-                        );
-                        changed = true;
-                        tries += 4;
-                    } else {
-                        extra::update_tree(state, pos, |tree| {
-                            tree_set(tree, "foliageState", Attr::Int(5));
-                        });
-                        extra::broadcast(state, pos);
-                        break;
-                    }
+    match own.part {
+        PART_STEM => {
+            let up = block_at(state, offset(own.pos, FACE_UP, 1));
+            if up == 0 {
+                try_grow_to(state, blocks, own, PART_LEAVES, FACE_UP, 1, None);
+                own.tries /= 2;
+            } else if up == blocks.leaves {
+                try_grow_to(state, blocks, own, PART_BRANCH, FACE_UP, 1, None);
+            } else {
+                let mut faces = [0i32, 1, 2, 3, 4, 5];
+                for i in (1..faces.len()).rev() {
+                    let j = (rand_f64() * (i + 1) as f64) as usize;
+                    faces.swap(i, j.min(i));
                 }
-                0 => {
-                    // Stem grows leaves/branches upwards or sideways.
-                    let target = (pos.0, pos.1 + 1, pos.2);
-                    if replaceable(state, target) {
-                        changed |= try_grow_to(
-                            state,
-                            pos,
-                            &tree_type,
-                            root_pos,
-                            3,
-                            direction,
-                            part_height + 1,
-                            vdrive,
-                            hdrive,
-                        );
-                    } else {
-                        let side: i32 = 0;
-                        changed |= try_grow_to(
-                            state,
-                            pos,
-                            &tree_type,
-                            root_pos,
-                            1,
-                            side,
-                            part_height,
-                            vdrive,
-                            hdrive,
-                        );
+                for face in faces {
+                    if own.side_growth & (1 << face) == 0 {
+                        continue;
                     }
-                }
-                _ => {
-                    // Branches extend along their growth direction and form
-                    // leafy side shoots.
-                    let forward = try_grow_to(
-                        state,
-                        pos,
-                        &tree_type,
-                        root_pos,
-                        if tries % 3 == 0 { 1 } else { 3 },
-                        direction,
-                        part_height,
-                        vdrive,
-                        hdrive,
-                    );
-                    changed |= forward;
-                    for side in [0i32, 1, 2, 3] {
-                        if random01(state, (pos.0 as i64) * 31 + side as i64) < 0.25 {
-                            changed |= try_grow_to(
-                                state,
-                                pos,
-                                &tree_type,
-                                root_pos,
-                                3,
-                                side,
-                                part_height,
-                                vdrive,
-                                hdrive,
-                            );
-                        }
-                    }
-                    if part_height < 3 && tries > 20 {
-                        if let Some(id) = block_id(state, "fruittree-stem") {
-                            state.world.exchange_block(pos, id);
-                            state.world.broadcast_block_edit(pos, id, None);
-                        }
-                        extra::update_tree(state, pos, |tree| {
-                            tree_set(tree, "partType", Attr::Int(0));
-                        });
+                    let n = block_at(state, offset(own.pos, face, 1));
+                    if n == blocks.leaves {
+                        try_grow_to(state, blocks, own, PART_BRANCH, face, 1, Some(1.0));
+                    } else if n == 0 {
+                        try_grow_to(state, blocks, own, PART_LEAVES, face, 1, None);
                     }
                 }
             }
         }
-        last += step;
-        tries += 1;
+        PART_CUTTING => {
+            if own.tries < 1 {
+                return;
+            }
+            let vertical = own.dir >= 4;
+            let chance = type_prop(
+                state,
+                own.pos,
+                &own.tree_type,
+                if vertical { "cuttingRootingChance" } else { "cuttingGraftChance" },
+                if vertical { 0.6 } else { 0.25 },
+            );
+            if f64::from(chance) >= rand_f64() {
+                state.world.exchange_block(own.pos, blocks.branch);
+                state.world.broadcast_block_exchange(own.pos, blocks.branch, None);
+                own.tries += 4;
+                own.part = PART_BRANCH;
+                set_root_state(state, own.root, &own.tree_type, 0);
+                let dir = own.dir;
+                try_grow_to(state, blocks, own, PART_LEAVES, dir, 1, None);
+            } else {
+                set_root_state(state, own.root, &own.tree_type, 8);
+                extra::update_tree(state, own.pos, |tree| {
+                    tree_set(tree, "foliageState", Attr::Int(5));
+                });
+            }
+            own.changed = true;
+        }
+        PART_BRANCH => {
+            let up = block_at(state, offset(own.pos, FACE_UP, 1));
+            if own.dir == FACE_UP {
+                if own.tries > 5 && up == blocks.leaves && own.vdrive > 0.0 {
+                    try_grow_to(state, blocks, own, PART_BRANCH, FACE_UP, 1, None);
+                    try_grow_to(state, blocks, own, PART_LEAVES, FACE_UP, 2, None);
+                    return;
+                }
+                let grow_stem = own.tries > 20 && up == blocks.branch && own.height < 3;
+                let grow_thin =
+                    own.tries > 20 && up == blocks.branch && own.height >= 3 && rand_f64() < 0.05;
+                if grow_stem || grow_thin {
+                    if grow_stem {
+                        state.world.exchange_block(own.pos, blocks.stem);
+                        state.world.broadcast_block_exchange(own.pos, blocks.stem, None);
+                        own.part = PART_STEM;
+                        own.changed = true;
+                    }
+                    for face in 0..4i32 {
+                        let npos = offset(own.pos, face, 1);
+                        if block_at(state, npos) != blocks.leaves {
+                            continue;
+                        }
+                        if own.height >= 2 && rand_f64() < 0.6 && own.hdrive > 0.0 {
+                            if try_grow_to(state, blocks, own, PART_BRANCH, face, 1, None) {
+                                own.side_growth |= 1 << face;
+                                try_grow_to(state, blocks, own, PART_LEAVES, face, 2, None);
+                            }
+                            continue;
+                        }
+                        let has_branch =
+                            (0..4).any(|n| block_at(state, offset(npos, n, 1)) == blocks.branch);
+                        if !has_branch {
+                            remove_part_block(state, npos);
+                        }
+                    }
+                } else if replaceable_by(state, offset(own.pos, FACE_UP, 1), blocks.leaves) {
+                    try_grow_to(state, blocks, own, PART_LEAVES, FACE_UP, 1, None);
+                } else if own.height > 0 {
+                    let face = ((rand_f64() * 4.0) as i32).min(3);
+                    try_grow_to(state, blocks, own, PART_LEAVES, face, 1, None);
+                }
+                return;
+            }
+            if rand_f64() > 0.5 {
+                let dir = own.dir;
+                let n = block_at(state, offset(own.pos, dir, 1));
+                let part = if n == blocks.leaves && own.hdrive > 0.0 {
+                    PART_BRANCH
+                } else {
+                    PART_LEAVES
+                };
+                try_grow_to(state, blocks, own, part, dir, 1, None);
+                return;
+            }
+            let mut k = 0;
+            for face in 0..5i32 {
+                if rand_f64() < 0.4 && k < 2 {
+                    try_grow_to(state, blocks, own, PART_LEAVES, face, 1, None);
+                    k += 1;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `FruitTreeGrowingBranchBH.OnTick`.
+fn grow_part(state: &ServerState, pos: (i32, i32, i32), tree: &Tree) -> bool {
+    let root = part_root(tree, pos);
+    let root_ok = state
+        .stations
+        .station(root)
+        .is_some_and(|station| station.data().entity_class == "DynamicTreeBranch");
+    if !root_ok {
+        return false;
+    }
+    let Some(tree_type) = part_tree_type(tree) else {
+        return false;
+    };
+    let Some(blocks) = part_blocks(state) else {
+        return false;
+    };
+    let now = seconds_to_days(state.world.total_seconds());
+    let tries = tree_int(tree, "growTries").unwrap_or(0);
+    if tries > 60 || foliage_state(tree) == 5 {
+        extra::update_tree(state, pos, |tree| {
+            tree_set(tree, "lastGrowthAttemptTotalDays", Attr::Double(now));
+        });
+        return false;
+    }
+    let stored_last = tree_double(tree, "lastGrowthAttemptTotalDays").unwrap_or(0.0);
+    let stored_last = if stored_last == 0.0 { now } else { stored_last };
+    let last = stored_last.max(now - DAYS_PER_YEAR * 4.0);
+    if now - last < 0.5 {
+        return false;
+    }
+    let root_tree = station_tree(state, root);
+    let Some(props) = props_from_tree(&root_tree) else {
+        return false;
+    };
+    let step = f64::from(props.growth_step_days);
+    if step <= 0.0 {
+        return false;
+    }
+    let mut own = Grower {
+        pos,
+        root,
+        tree_type,
+        part: part_type(tree),
+        dir: growth_dir(tree),
+        height: height(tree),
+        side_growth: side_growth(tree),
+        tries,
+        vdrive: tree_float(tree, "vdrive").unwrap_or(0.0),
+        hdrive: tree_float(tree, "hdrive").unwrap_or(0.0),
+        last,
+        changed: false,
+    };
+    let start_part = own.part;
+    let start_side = own.side_growth;
+    let position = crate::world::Position {
+        x: pos.0 as f64 + 0.5,
+        y: pos.1 as f64 + 0.5,
+        z: pos.2 as f64 + 0.5,
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+    let climate = crate::climate::get(state);
+    while now - own.last > step {
+        // Vanilla samples `(int)lastGrowthAttemptTotalDays + hoursPerDay / 2`.
+        let temp = climate
+            .sample_at_days(state, position, own.last.trunc() + 12.0)
+            .temperature;
+        if temp < 12.0 {
+            own.last += step;
+            continue;
+        }
+        try_grow(state, &blocks, &mut own);
+        own.last += step;
+        own.tries += 1;
     }
     extra::update_tree(state, pos, |tree| {
-        tree_set(tree, "growTries", Attr::Int(tries));
-        tree_set(tree, "lastGrowthAttemptTotalDays", Attr::Double(last));
+        tree_set(tree, "growTries", Attr::Int(own.tries));
+        tree_set(tree, "lastGrowthAttemptTotalDays", Attr::Double(own.last));
+        tree_set(tree, "partType", Attr::Int(own.part));
+        tree_set(tree, "sideGrowth", Attr::Int(own.side_growth));
     });
-    changed
+    if own.part != start_part || own.side_growth != start_side || own.changed {
+        extra::broadcast(state, pos);
+    }
+    own.changed
+}
+
+/// `BlockEntityFruitTreeBranch.Initialize` with `FastForwardGrowth` for a
+/// worldgen tree (`BlockFruitTreeBranch.TryPlaceBlockForWorldGen`): make the
+/// root branch and backdate its growth so the next ticks grow the tree.
+pub fn adopt_generated(state: &ServerState, pos: (i32, i32, i32), data: &[u8]) {
+    if state.stations.station(pos).is_some() {
+        return;
+    }
+    let Some(blocks) = part_blocks(state) else {
+        return;
+    };
+    if block_at(state, pos) != blocks.branch {
+        return;
+    }
+    let Ok((generated, _)) = crate::treeattr::decode(data) else {
+        return;
+    };
+    let Some(tree_type) = part_tree_type(&generated) else {
+        return;
+    };
+    let Some(fast_forward) = tree_float(&generated, "fastForwardGrowth") else {
+        return;
+    };
+    let _ = crate::session::ensure_station_for_block(state, pos);
+    if state.stations.station(pos).is_none() {
+        return;
+    }
+    let now_days = seconds_to_days(state.world.total_seconds());
+    let mut props = type_props(state, pos, &tree_type);
+    props.last_change = now_days;
+    props.last_check = now_days;
+    props.vernalized_hours +=
+        rand_f64() * f64::from(props.vernalization_hours) * 2.0;
+    let vdrive = (3.0 + rand_f64() as f32) * props.root_size_mul;
+    let hdrive = props.root_size_mul;
+    let last = now_days - 20.0 - f64::from(fast_forward) * 600.0;
+    state.stations.with_station_data(pos, |data| {
+        data.entity_class = "DynamicTreeBranch".to_string();
+        let mut tree: Tree = Vec::new();
+        tree_set(&mut tree, "partType", Attr::Int(PART_BRANCH));
+        tree_set(&mut tree, "foliageState", Attr::Int(1));
+        tree_set(&mut tree, "growthDir", Attr::Int(FACE_UP));
+        tree_set(&mut tree, "treeType", Attr::Str(tree_type.clone()));
+        tree_set(&mut tree, "height", Attr::Int(0));
+        tree_set(&mut tree, "fruitingSide", Attr::Int(0));
+        tree_set(&mut tree, "harvested", Attr::Bool(false));
+        tree_set(&mut tree, "rootOffX", Attr::Int(0));
+        tree_set(&mut tree, "rootOffY", Attr::Int(0));
+        tree_set(&mut tree, "rootOffZ", Attr::Int(0));
+        tree_set(&mut tree, "sideGrowth", Attr::Int(0));
+        tree_set(&mut tree, "growTries", Attr::Int(0));
+        tree_set(&mut tree, "lastGrowthAttemptTotalDays", Attr::Double(last));
+        tree_set(&mut tree, "vdrive", Attr::Float(vdrive));
+        tree_set(&mut tree, "hdrive", Attr::Float(hdrive));
+        tree_set(&mut tree, "treePlantedTotalDays", Attr::Double(now_days));
+        tree_set(&mut tree, "lastRootTickTotalDays", Attr::Double(now_days));
+        let map = vec![(tree_type.clone(), Attr::Tree(write_props(&tree_type, &props)))];
+        tree_set(&mut tree, "dynproprs", Attr::Tree(map));
+        data.extra = crate::treeattr::encode(&tree);
+        data.dirty = true;
+    });
+    extra::broadcast(state, pos);
 }
 
 // ---------------------------------------------------------------------------
@@ -811,11 +1028,10 @@ pub fn on_placed(state: &ServerState, pos: (i32, i32, i32), held: Option<&proto:
             if part == 2 {
                 props.state = 0;
             }
-            let mut map = vec![("treeType".to_string(), Attr::Str(tree_type.clone()))];
-            map.push((
+            let map = vec![(
                 tree_type.clone(),
                 Attr::Tree(write_props(&tree_type, &props)),
-            ));
+            )];
             tree_set(tree, "dynproprs", Attr::Tree(map));
         }
     });
@@ -1007,3 +1223,4 @@ pub fn on_branch_broken(state: &ServerState, pos: (i32, i32, i32)) {
 
 #[allow(dead_code)]
 fn _unused(_: HashMap<(), ()>, _: Mutex<()>) {}
+

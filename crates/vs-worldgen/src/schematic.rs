@@ -861,6 +861,7 @@ impl BlockSchematic {
         world: &mut W,
         start: (i32, i32, i32),
         layer_blocks: Option<&HashMap<(i32, i32, i32), i32>>,
+        rock_remap: Option<(&HashMap<i32, HashMap<i32, i32>>, i32)>,
     ) {
         let layer_meta = world.block_id("meta-blocklayer").unwrap_or(0);
         for (index, data) in &self.block_entities {
@@ -877,6 +878,18 @@ impl BlockSchematic {
                     set_int(&mut tree, "posx", x);
                     set_int(&mut tree, "posy", y);
                     set_int(&mut tree, "posz", z);
+                    // `BlockSchematicStructure.resolveReplaceRemapsForBlockEntities`
+                    // + `OnPlacementBySchematic(replaceBlocks, centerrockblockid)`:
+                    // chiseled materials and decors follow the structure's
+                    // rock-type remap for the rock under its center.
+                    if let Some((remaps, center_rock)) = rock_remap {
+                        remap_microblock_rock(&mut tree, remaps, center_rock);
+                    }
+                    // `BlockEntitySpawner.OnLoadCollectibleMappings` with
+                    // `resolveImports`: worldgen-placed spawners count as
+                    // imported, so `spawnOnlyAfterImport` spawners (trader
+                    // camps, ...) start spawning.
+                    mark_spawner_imported(&mut tree);
                     // `BlockEntityMicroBlock.OnPlacementBySchematic`: replace
                     // the meta-blocklayer material with the generated block
                     // layer at this position, or drop those voxels if the
@@ -1008,7 +1021,7 @@ impl BlockSchematic {
             placed += place_schematic_block(world, (x, y, z), id, replace_mode, &meta);
         }
         self.place_decors(world, start);
-        self.place_block_entities(world, start, None);
+        self.place_block_entities(world, start, None, None);
         self.place_entities(world, start);
         placed
     }
@@ -1193,7 +1206,12 @@ impl BlockSchematic {
             }
         }
         self.place_decors(world, start);
-        self.place_block_entities(world, start, Some(&layer_blocks));
+        self.place_block_entities(
+            world,
+            start,
+            Some(&layer_blocks),
+            remaps.map(|remaps| (remaps, center_rock)),
+        );
         self.place_entities(world, start);
         placed
     }
@@ -1355,7 +1373,7 @@ impl BlockSchematic {
             placed += 1;
         }
         self.place_decors(world, opts.start);
-        self.place_block_entities(world, opts.start, None);
+        self.place_block_entities(world, opts.start, None, None);
         self.place_entities_in_chunk(world, opts.start, opts.chunk_x, opts.chunk_z);
         placed
     }
@@ -1432,7 +1450,7 @@ impl BlockSchematic {
             placed += 1;
         }
         self.place_decors(world, start);
-        self.place_block_entities(world, start, None);
+        self.place_block_entities(world, start, None, remaps.map(|remaps| (remaps, center_rock)));
         self.place_entities(world, start);
         placed
     }
@@ -1556,6 +1574,20 @@ fn rotate_block_entity_tree(
             }
             set_int_array(tree, "materials", materials);
         }
+        // `BlockEntityMicroBlock.OnLoadCollectibleMappings`: per-face decor
+        // ids are schematic-local too. They are not rotated by
+        // `OnTransformed`; ids without a mapping stay unchanged.
+        if let Some(mut decors) = get_int_array(tree, "decorIds") {
+            for decor in &mut decors {
+                if *decor == 0 {
+                    continue;
+                }
+                if let Some(id) = block_codes.get(decor).and_then(|code| block_id(code)) {
+                    *decor = id;
+                }
+            }
+            set_int_array(tree, "decorIds", decors);
+        }
         tree.retain(|(key, _)| key != "sideAlmostSolid");
         // `BlockEntityMicroBlock.ToTreeAttributes` stores rotationY in the
         // upper 10 bits, offset by 360 to keep it non-negative.
@@ -1570,9 +1602,77 @@ fn rotate_block_entity_tree(
         let next = (rotation_y + angle).rem_euclid(360);
         set_int(tree, "rotation", (next + 360) << 10);
     }
+    remap_support_beams(tree, angle, block_codes, &block_id);
     // Most IRotatable block entities in vanilla adjust only `meshAngle`.
     if let Some((_, Attr::Float(mesh_angle))) = tree.iter_mut().find(|(k, _)| k == "meshAngle") {
         *mesh_angle -= angle as f32 * std::f32::consts::PI / 180.0;
+    }
+}
+
+/// `BEBehaviorSupportBeam.OnLoadCollectibleMappings` + `OnTransformed`:
+/// beam block ids are schematic-local and must be resolved through the
+/// schematic's code table (ids without a mapping stay unchanged, as in
+/// vanilla), and beam endpoints rotate around the block centre with
+/// `RotateYDeg(-degreeRotation)`. `FacingIndex` is left as is.
+fn remap_support_beams(
+    tree: &mut Tree,
+    angle: i32,
+    block_codes: &HashMap<i32, String>,
+    block_id: &impl Fn(&str) -> Option<i32>,
+) {
+    let Some((_, Attr::ByteArray(bytes))) = tree.iter_mut().find(|(k, _)| k == "beams") else {
+        return;
+    };
+    let Some(mut beams) = crate::support_beams::decode(bytes) else {
+        return;
+    };
+    let rotate = |[x, y, z]: [f32; 3]| match angle.rem_euclid(360) {
+        90 => [1.0 - z, y, x],
+        180 => [1.0 - x, y, 1.0 - z],
+        270 => [z, y, 1.0 - x],
+        _ => [x, y, z],
+    };
+    for beam in &mut beams {
+        if let Some(id) = block_codes.get(&beam.block_id).and_then(|code| block_id(code)) {
+            beam.block_id = id;
+        }
+        beam.start = rotate(beam.start);
+        beam.end = rotate(beam.end);
+    }
+    *bytes = crate::support_beams::encode(&beams);
+}
+
+fn remap_microblock_rock(tree: &mut Tree, remaps: &HashMap<i32, HashMap<i32, i32>>, rock: i32) {
+    for key in ["materials", "decorIds"] {
+        let Some(mut ids) = get_int_array(tree, key) else {
+            continue;
+        };
+        let mut changed = false;
+        for id in &mut ids {
+            if let Some(target) = remaps.get(id).and_then(|by_rock| by_rock.get(&rock)) {
+                *id = *target;
+                changed = true;
+            }
+        }
+        if changed {
+            set_int_array(tree, key, ids);
+        }
+    }
+}
+
+fn mark_spawner_imported(tree: &mut Tree) {
+    let is_spawner = tree.iter().any(|(key, _)| key == "spawnOnlyAfterImport")
+        && tree.iter().any(|(key, _)| key == "entityCodes");
+    if !is_spawner {
+        return;
+    }
+    match tree.iter_mut().find(|(key, _)| key == "wasImported") {
+        Some((_, value)) => *value = Attr::Bool(true),
+        None => tree.push(("wasImported".to_string(), Attr::Bool(true))),
+    }
+    match tree.iter_mut().find(|(key, _)| key == "lastSpawnTotalHours") {
+        Some((_, value)) => *value = Attr::Double(0.0),
+        None => tree.push(("lastSpawnTotalHours".to_string(), Attr::Double(0.0))),
     }
 }
 
@@ -1894,6 +1994,82 @@ mod tests {
                 .join(relative),
         )
         .ok()
+    }
+
+    #[test]
+    fn support_beam_ids_map_from_schematic_codes_and_rotate() {
+        use crate::support_beams::{decode, encode, PlacedBeam};
+        let beams = [
+            PlacedBeam { start: [0.25, 0.5, 0.0], end: [0.75, 0.5, 1.0], block_id: 14328, facing: 4 },
+            PlacedBeam { start: [0.0, 0.0, 0.0], end: [1.0, 1.0, 1.0], block_id: 999, facing: 2 },
+        ];
+        let mut tree: Tree = vec![
+            ("blockCode".into(), Attr::Str("chiseledblock".into())),
+            ("beams".into(), Attr::ByteArray(encode(&beams))),
+        ];
+        let codes = HashMap::from([(14328, "game:slantedroofing-agedthatch-north-free".to_string())]);
+        let ids = |code: &str| (code == "game:slantedroofing-agedthatch-north-free").then_some(321);
+        rotate_block_entity_tree(&mut tree, 90, &codes, ids);
+        let Some((_, Attr::ByteArray(bytes))) = tree.iter().find(|(k, _)| k == "beams") else {
+            panic!("beams kept");
+        };
+        let out = decode(bytes).expect("decodes");
+        assert_eq!(out[0].block_id, 321);
+        assert_eq!(out[0].start, [1.0, 0.5, 0.25]);
+        assert_eq!(out[0].end, [0.0, 0.5, 0.75]);
+        assert_eq!(out[0].facing, 4);
+        // Unmapped ids stay unchanged, as in vanilla.
+        assert_eq!(out[1].block_id, 999);
+    }
+
+    #[test]
+    fn microblock_decor_ids_map_from_schematic_codes() {
+        let mut tree: Tree = vec![
+            ("blockCode".into(), Attr::Str("chiseledblock".into())),
+            ("materials".into(), Attr::IntArray(vec![1])),
+            ("decorIds".into(), Attr::IntArray(vec![0, 2, 0, 0, 0, 9])),
+        ];
+        let codes = HashMap::from([(1, "game:planks-oak".to_string()), (2, "game:caveart-a".to_string())]);
+        let ids = |code: &str| match code {
+            "game:planks-oak" => Some(100),
+            "game:caveart-a" => Some(200),
+            _ => None,
+        };
+        rotate_block_entity_tree(&mut tree, 0, &codes, ids);
+        assert_eq!(get_int_array(&tree, "materials"), Some(vec![100]));
+        // Unmapped ids stay unchanged, as in vanilla.
+        assert_eq!(get_int_array(&tree, "decorIds"), Some(vec![0, 200, 0, 0, 0, 9]));
+    }
+
+    #[test]
+    fn microblock_materials_follow_rock_remap() {
+        let mut tree: Tree = vec![
+            ("materials".into(), Attr::IntArray(vec![10, 11])),
+            ("decorIds".into(), Attr::IntArray(vec![10, 0, 0, 0, 0, 0])),
+        ];
+        let remaps = HashMap::from([(10, HashMap::from([(50, 20)]))]);
+        remap_microblock_rock(&mut tree, &remaps, 50);
+        assert_eq!(get_int_array(&tree, "materials"), Some(vec![20, 11]));
+        assert_eq!(get_int_array(&tree, "decorIds"), Some(vec![20, 0, 0, 0, 0, 0]));
+        let mut other: Tree = vec![("materials".into(), Attr::IntArray(vec![10]))];
+        remap_microblock_rock(&mut other, &remaps, 51);
+        assert_eq!(get_int_array(&other, "materials"), Some(vec![10]));
+    }
+
+    #[test]
+    fn placed_spawners_are_marked_imported() {
+        let mut tree: Tree = vec![
+            ("entityCodes".into(), Attr::StringArray(vec!["game:trader".into()])),
+            ("spawnOnlyAfterImport".into(), Attr::Bool(true)),
+            ("wasImported".into(), Attr::Bool(false)),
+            ("lastSpawnTotalHours".into(), Attr::Double(19739.0)),
+        ];
+        mark_spawner_imported(&mut tree);
+        assert!(tree.contains(&("wasImported".into(), Attr::Bool(true))));
+        assert!(tree.contains(&("lastSpawnTotalHours".into(), Attr::Double(0.0))));
+        let mut chest: Tree = vec![("inventory".into(), Attr::Int(0))];
+        mark_spawner_imported(&mut chest);
+        assert_eq!(chest.len(), 1);
     }
 
     #[test]

@@ -409,7 +409,7 @@ pub(crate) fn block_id_by_code(state: &ServerState, code: &str) -> Option<i32> {
 /// `IBlockAccessor.ExchangeBlock` for plant growth stages.
 pub fn exchange_block(state: &ServerState, pos: (i32, i32, i32), new_id: i32) {
     state.world.exchange_block(pos, new_id);
-    state.world.broadcast_block_edit(pos, new_id, None);
+    state.world.broadcast_block_exchange(pos, new_id, None);
     if let Some(station) = state.stations.station(pos) {
         let code = block_code(state, pos);
         let data = station.data();

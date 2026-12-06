@@ -3692,7 +3692,7 @@ fn encode_layer_separate(values: &[i32]) -> (Vec<u8>, Vec<u8>) {
     )
 }
 
-fn decode_layer(data: Option<&[u8]>) -> Result<Vec<i32>> {
+pub(crate) fn decode_layer(data: Option<&[u8]>) -> Result<Vec<i32>> {
     let mut blocks = vec![0i32; BLOCKS_PER_CHUNK];
     let Some(data) = data else {
         return Ok(blocks);

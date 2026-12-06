@@ -369,6 +369,70 @@ pub fn from_block_entity(entity: &proto::BlockEntity) -> Option<SpawnerData> {
     Some(SpawnerData::from_tree(&tree))
 }
 
+/// Start ticking a spawner saved with a chunk (worldgen structures such as
+/// trader camps, or a spawner from an earlier session) when that chunk
+/// streams. Vanilla initializes every `BlockEntitySpawner` as its chunk
+/// loads, so these tick without any player interaction. Spawners already
+/// tracked keep their live state.
+pub fn adopt_saved(state: &ServerState, entity: &proto::BlockEntity) {
+    if entity.classname.as_deref() != Some("Spawner") {
+        return;
+    }
+    let (Some(x), Some(y), Some(z)) = (entity.pos_x, entity.pos_y, entity.pos_z) else {
+        return;
+    };
+    let pos = (x, y, z);
+    let Some(data) = entity.data.as_deref() else {
+        return;
+    };
+    let Ok((tree, _)) = treeattr::decode(data) else {
+        return;
+    };
+    adopt_tree(state, pos, &tree);
+}
+
+/// Adopt a spawner placed by native worldgen. The generated column only keeps
+/// the tree, so the block at `pos` must still be a `Spawner` block (a trader
+/// spawner removes itself after its one spawn).
+pub fn adopt_generated(state: &ServerState, pos: (i32, i32, i32), data: &[u8]) {
+    if state.spawners.lock().expect("spawners lock").contains_key(&pos) {
+        return;
+    }
+    let Some(assets) = state.assets.as_ref() else {
+        return;
+    };
+    let id = crate::blocks::effective_block_id(state, pos);
+    if assets.block(id).and_then(|b| b.entity_class.as_deref()) != Some("Spawner") {
+        return;
+    }
+    let Ok((tree, _)) = treeattr::decode(data) else {
+        return;
+    };
+    adopt_tree(state, pos, &tree);
+}
+
+fn adopt_tree(state: &ServerState, pos: (i32, i32, i32), tree: &Tree) {
+    let mut spawners = state.spawners.lock().expect("spawners lock");
+    if spawners.contains_key(&pos) {
+        return;
+    }
+    let spawned = tree
+        .iter()
+        .find_map(|(key, value)| match (key.as_str(), value) {
+            ("spawnedEntities", Attr::LongArray(ids)) => Some(ids.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    spawners.insert(
+        pos,
+        SpawnerState {
+            data: SpawnerData::from_tree(tree),
+            raw: Vec::new(),
+            spawned,
+        },
+    );
+}
+
 /// Build a `Spawner` block entity for the vanilla save.
 pub fn block_entity(
     state: &ServerState,
@@ -414,6 +478,17 @@ pub fn tick(state: &ServerState) {
     let mut remove = Vec::new();
     let mut spawners = state.spawners.lock().expect("spawners lock");
     for (pos, spawner) in spawners.iter_mut() {
+        // A worldgen spawner whose generated column was released from memory
+        // is in an unloaded chunk: vanilla simply does not tick it. Keep it
+        // until the column is reinstalled instead of reading air below.
+        if state.world.edited_block(*pos).is_none()
+            && !state.world.has_generated_column(
+                pos.0.div_euclid(crate::flatworld::CHUNK_SIZE),
+                pos.2.div_euclid(crate::flatworld::CHUNK_SIZE),
+            )
+        {
+            continue;
+        }
         // The player removed the block: stop tracking it.
         let id = crate::blocks::effective_block_id(state, *pos);
         let is_spawner = state

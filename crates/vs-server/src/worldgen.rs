@@ -551,7 +551,7 @@ fn fail_request(request: Request) {
         Request::StoryLocations { reply } => {
             let _ = reply.send(Vec::new());
         }
-        Request::Prefetch { .. } | Request::Forget { .. } => {}
+        Request::Prefetch { .. } | Request::Reinstall { .. } | Request::Forget { .. } => {}
     }
 }
 
@@ -816,6 +816,9 @@ enum Request {
     /// Generate chunks ahead of the player without a reply. The encoded
     /// fields stay in the worker cache for the next streaming request.
     Prefetch { keys: Vec<ChunkKey> },
+    /// Put generated columns released by `World::retain_generated_columns`
+    /// back from the encoded cache once a player is near them again.
+    Reinstall { columns: Vec<(i32, i32)> },
     /// Drop cached columns/regions after `/wgen del` deleted save rows.
     Forget {
         columns: Vec<(i32, i32)>,
@@ -1034,6 +1037,14 @@ impl WorldGenHandle {
     /// Queue generation without waiting for the result. `chunks` on a later
     /// request will hit the worker's encoded cache. The short delay keeps an
     /// actively moving player's real chunk requests ahead of speculation.
+    /// Rebuild released generated columns from the worker's encoded cache.
+    /// Columns that are no longer cached stay absent.
+    pub fn reinstall(&self, columns: Vec<(i32, i32)>) {
+        if !columns.is_empty() {
+            let _ = self.tx.send(Request::Reinstall { columns });
+        }
+    }
+
     pub fn prefetch(&self, keys: &[ChunkKey]) {
         if keys.is_empty() {
             return;
@@ -1996,6 +2007,21 @@ impl GenWorker {
             Request::Prefetch { keys } => {
                 let _ = catch_unwind(AssertUnwindSafe(|| self.generate_chunks(&keys)));
             }
+            Request::Reinstall { columns } => {
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    let sections = (self.config.map_size_y / CHUNK_SIZE).max(0);
+                    let keys: Vec<ChunkKey> = columns
+                        .iter()
+                        .flat_map(|&(x, z)| (0..sections).map(move |cy| (x, cy, z)))
+                        .filter(|key| self.encoded.contains_key(key))
+                        .collect();
+                    let results: HashMap<ChunkKey, Arc<[u8]>> = keys
+                        .iter()
+                        .filter_map(|key| Some((*key, Arc::clone(self.encoded.get(key)?))))
+                        .collect();
+                    self.reinstall_cached_columns(&keys, &results);
+                }));
+            }
             Request::AltDimension {
                 base,
                 size,
@@ -2151,7 +2177,61 @@ impl GenWorker {
                 tile_x = x2 + 1;
             }
         }
+        self.reinstall_cached_columns(keys, &results);
         keys.iter().map(|key| results.get(key).cloned()).collect()
+    }
+
+    /// The server keeps generated columns only near players
+    /// (`World::retain_generated_columns`), but this worker serves later
+    /// requests for those chunks from its encoded cache. Without the column,
+    /// block lookups read air there and its schematic block entities
+    /// (trader spawners, ...) are never adopted when the chunk streams.
+    /// Rebuild the column from the cached wire chunks instead.
+    fn reinstall_cached_columns(&mut self, keys: &[ChunkKey], results: &HashMap<ChunkKey, Arc<[u8]>>) {
+        let mut seen = HashSet::new();
+        for key in keys {
+            if key.1 < 0 || key.1 >= crate::dimensions::DIMENSION_CHUNKS || !results.contains_key(key) {
+                continue;
+            }
+            let (x, z) = (key.0, key.2);
+            if !seen.insert((x, z)) || self.world.has_generated_column(x, z) {
+                continue;
+            }
+            let skip = self.skip_every_chunk_row > 0
+                && x.rem_euclid(self.skip_every_chunk_row + self.skip_every_chunk_row_width)
+                    < self.skip_every_chunk_row_width;
+            if skip {
+                self.world
+                    .set_generated_column(x, z, crate::world::GeneratedChunkData::default());
+            } else if let Some(data) = self.generated_column_from_cache(x, z) {
+                self.world.set_generated_column(x, z, data);
+            }
+        }
+    }
+
+    fn generated_column_from_cache(&mut self, x: i32, z: i32) -> Option<crate::world::GeneratedChunkData> {
+        use prost::Message;
+        let sections = (self.config.map_size_y / CHUNK_SIZE).max(0);
+        let mut data = crate::world::GeneratedChunkData::default();
+        for cy in 0..sections {
+            let field = self.encoded.get(&(x, cy, z))?;
+            let chunk = decode_chunk_field(field)?;
+            data.solid
+                .push(Arc::from(crate::official::decode_layer(chunk.blocks.as_deref()).ok()?));
+            data.fluid
+                .push(Arc::from(crate::official::decode_layer(chunk.liquids.as_deref()).ok()?));
+            for entity in chunk.block_entities {
+                if let (Some(px), Some(py), Some(pz), Some(bytes)) =
+                    (entity.pos_x, entity.pos_y, entity.pos_z, entity.data)
+                {
+                    data.block_entities.insert((px, py, pz), bytes);
+                }
+            }
+        }
+        let map = self.build_map_chunk(x, z)?;
+        data.rain_height = heightmap_values(map.rain_height_map.as_deref()?);
+        data.terrain_height = heightmap_values(map.terrain_height_map.as_deref()?);
+        Some(data)
     }
 
     /// `GenDevastationLayer.GenerateDim2ChunkColumn` over the whole
@@ -6318,6 +6398,32 @@ fn int_map(
     }
 }
 
+fn heightmap_values(bytes: &[u8]) -> Vec<u16> {
+    bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect()
+}
+
+/// Inverse of `packets::chunk_field`: the `ServerChunk` inside one encoded
+/// `Server.Chunks` field.
+fn decode_chunk_field(field: &[u8]) -> Option<proto::ServerChunk> {
+    use prost::Message;
+    let mut offset = 1;
+    let mut length = 0usize;
+    let mut shift = 0;
+    loop {
+        let byte = *field.get(offset)?;
+        offset += 1;
+        length |= ((byte & 0x7f) as usize) << shift;
+        if byte & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+    }
+    proto::ServerChunk::decode(field.get(offset..offset + length)?).ok()
+}
+
 fn heightmap_bytes(values: &[u16]) -> Vec<u8> {
     let mut out = Vec::with_capacity(values.len() * 2);
     for value in values {
@@ -6337,6 +6443,31 @@ fn task_intersects_chunk(task: &DungeonPlaceTask, chunk_x: i32, chunk_z: i32) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_chunk_field_decodes_back_to_column_data() {
+        let mut blocks = vec![0i32; BLOCKS_PER_CHUNK];
+        blocks[0] = 5;
+        blocks[BLOCKS_PER_CHUNK - 1] = 1234;
+        let wire = proto::ServerChunk {
+            blocks: Some(crate::official::encode_layer(&blocks)),
+            liquids: Some(crate::official::encode_layer(&vec![0; BLOCKS_PER_CHUNK])),
+            block_entities: vec![proto::BlockEntity {
+                classname: Some("Spawner".into()),
+                pos_x: Some(522788),
+                pos_y: Some(113),
+                pos_z: Some(516327),
+                data: Some(vec![1, 2, 3]),
+            }],
+            ..Default::default()
+        };
+        let field = packets::chunk_field(&wire);
+        let chunk = decode_chunk_field(&field).expect("decodes");
+        assert_eq!(crate::official::decode_layer(chunk.blocks.as_deref()).unwrap(), blocks);
+        assert_eq!(chunk.block_entities[0].pos_x, Some(522788));
+        assert_eq!(chunk.block_entities[0].data.as_deref(), Some(&[1u8, 2, 3][..]));
+        assert_eq!(heightmap_values(&heightmap_bytes(&[7, 300])), vec![7, 300]);
+    }
 
     fn png_chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
         out.extend_from_slice(&(data.len() as u32).to_be_bytes());

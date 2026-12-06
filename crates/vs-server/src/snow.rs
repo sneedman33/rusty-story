@@ -687,10 +687,11 @@ fn perform_snow_level_update(
         // `BlockMicroBlock.PerformSnowLevelUpdate` exchanges the block and
         // keeps the chiseled shape.
         state.world.exchange_block(pos, new_block);
+        state.world.broadcast_block_exchange(pos, new_block, None);
     } else {
         state.world.set_block_snow_silent(pos, new_block);
+        state.world.broadcast_block_edit(pos, new_block, None);
     }
-    state.world.broadcast_block_edit(pos, new_block, None);
 }
 
 fn first_code_part(code: &str) -> Option<&str> {

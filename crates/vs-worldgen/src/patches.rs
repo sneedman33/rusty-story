@@ -1139,6 +1139,84 @@ fn beehive_block_entity(x: i32, y: i32, z: i32, block_code: &str) -> Vec<u8> {
     out
 }
 
+/// `fruittree-branch` `attributes.worldgen` (blocktypes/plant/fruittreebranch.json):
+/// `(type, minTemp, maxTemp, minRain, maxRain)`; `chance` defaults to 1.
+const FRUIT_TREE_WORLDGEN: [(&str, f32, f32, f32, f32); 12] = [
+    ("pinkapple", -5.0, 18.0, 0.5, 1.0),
+    ("redapple", -9.0, 18.0, 0.5, 0.9),
+    ("yellowapple", 0.0, 22.0, 0.6, 1.0),
+    ("cherry", 0.0, 24.0, 0.6, 1.0),
+    ("mango", 28.0, 50.0, 0.6, 1.0),
+    ("olive", 22.0, 50.0, 0.3, 0.5),
+    ("orange", 25.0, 30.0, 0.45, 1.0),
+    ("peach", 10.0, 17.0, 0.55, 1.0),
+    ("pear", -10.0, 19.0, 0.5, 1.0),
+    ("breadfruit", 28.0, 50.0, 0.6, 1.0),
+    ("lychee", 22.0, 50.0, 0.6, 1.0),
+    ("pomegranate", 22.0, 50.0, 0.3, 0.7),
+];
+
+/// Port of `BlockFruitTreeBranch.TryPlaceBlockForWorldGen`: pick a tree type
+/// for the local climate and spawn the branch block entity with
+/// `FastForwardGrowth`, which the server grows into a full tree on load.
+fn try_place_fruit_tree(
+    world: &mut dyn PatchWorld,
+    id: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    rnd: &mut LcgRandom,
+) -> bool {
+    if world.fertility(world.get_block(x, y - 1, z)) <= 20 {
+        return false;
+    }
+    let climate = world.climate_condition(x, y, z);
+    let len = FRUIT_TREE_WORLDGEN.len();
+    let start = rnd.next_int(len as i32) as usize;
+    for i in 0..len {
+        let (tree_type, min_temp, max_temp, min_rain, max_rain) =
+            FRUIT_TREE_WORLDGEN[(i + start) % len];
+        if min_temp <= climate.temperature
+            && max_temp >= climate.temperature
+            && min_rain <= climate.rainfall
+            && max_rain >= climate.rainfall
+            && rnd.next_float() <= 1.0
+        {
+            world.set_block(x, y, z, id);
+            let fast_forward = 0.2 + 0.8 * rnd.next_float();
+            let data = fruit_tree_block_entity(x, y, z, tree_type, fast_forward);
+            world.spawn_block_entity(x, y, z, &data);
+            return true;
+        }
+    }
+    false
+}
+
+/// The `BlockEntityFruitTreeBranch` tree right after worldgen placement.
+pub fn fruit_tree_block_entity(x: i32, y: i32, z: i32, tree_type: &str, fast_forward: f32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(160);
+    write_tree_int(&mut out, "posx", x);
+    write_tree_int(&mut out, "posy", y);
+    write_tree_int(&mut out, "posz", z);
+    write_tree_int(&mut out, "partType", 1);
+    write_tree_int(&mut out, "foliageState", 1);
+    write_tree_int(&mut out, "growthDir", 4);
+    out.push(5);
+    write_tree_string(&mut out, "treeType");
+    write_tree_string(&mut out, tree_type);
+    write_tree_int(&mut out, "height", 0);
+    write_tree_int(&mut out, "sideGrowth", 0);
+    // A root branch: the client's OnBlockRemoved dereferences RootOff.
+    write_tree_int(&mut out, "rootOffX", 0);
+    write_tree_int(&mut out, "rootOffY", 0);
+    write_tree_int(&mut out, "rootOffZ", 0);
+    write_tree_int(&mut out, "growTries", 0);
+    write_tree_float(&mut out, "fastForwardGrowth", fast_forward);
+    write_tree_double(&mut out, "lastGrowthAttemptTotalDays", 0.0);
+    out.push(0);
+    out
+}
+
 fn try_place_solid_ground(world: &mut dyn PatchWorld, id: i32, x: i32, y: i32, z: i32) -> bool {
     let below = world.get_block(x, y - 1, z);
     let ok = world.can_attach_up(below);
@@ -1560,6 +1638,9 @@ pub fn try_place_worldgen(
     }
     if code.starts_with("wildbeehive-") && !code.starts_with("wildbeehive-inlog-") {
         return try_place_beehive(world, id, x, y, z);
+    }
+    if code == "fruittree-branch" {
+        return try_place_fruit_tree(world, id, x, y, z, rnd);
     }
     if is_plant_code(&code) {
         try_place_plant(world, id, x, y, z)
