@@ -390,8 +390,12 @@ startup warning; the comment explains the missing subsystem.
   `CanPlacePathwayAt`, rock search, pathway clearing).
   Use an official `.vcdbs` save or the flat world.
 - **Non-overworld dimensions** — only dimension 0 is loaded.
-- **Older chunk formats** — only the 1.22.7 version-2 chunk layer format is
-  decoded.
+- **Older chunk formats** — implemented. Chunk data version 0 (raw deflate
+  `ushort` block/light arrays with packed `lightSat`) is unpacked like
+  `ChunkData.OldStyleUnpack`/`PopulateFrom`, and versions 0 and 1 run
+  `UpdateFluids` (`ForFluidsLayer` blocks move to the liquid layer,
+  seaweed/crowfoot/reeds get their `RemapToLiquidsLayer` fluid). Saving such a
+  chunk writes it back as version 2.
 - **Chunk deletion/regeneration** — `/wgen` deletes `chunk`/`mapchunk`/`mapregion`
   rows from the writable save, drops the official reader caches, the process
   chunk cache and the worldgen worker's column/region caches, then regenerates

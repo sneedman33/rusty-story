@@ -28,3 +28,4 @@ vs-assets = { path = "../vs-assets" }
 vs-treeattr = { path = "../vs-treeattr" }
 vs-wire = { path = "../vs-wire" }
 vs-worldgen = { path = "../vs-worldgen" }
+miniz_oxide = "0.9.1"

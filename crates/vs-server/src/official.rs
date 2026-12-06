@@ -13,8 +13,11 @@
 //!
 //! Saved non-player entities and block entities are imported as well.
 //!
-//! missing feature: non-overworld dimensions, older chunk formats and modded
-//! block/item classes are not imported. See `docs/missing-features.md`.
+//! Chunks written with chunk data version 0 (deflate, flat `ushort` arrays)
+//! or 1 are upgraded like `ServerChunk.UpdateForVersion` on load.
+//!
+//! missing feature: non-overworld dimensions and modded block/item classes
+//! are not imported. See `docs/missing-features.md`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
@@ -235,6 +238,9 @@ pub struct OfficialWorld {
     item_remap: IdRemap,
     /// Local block ids that belong in the save's liquid layer.
     fluid_ids: HashSet<i32>,
+    /// `BlockChunkDataLayer.UpdateToFluidsLayer` actions for chunks saved
+    /// before chunk data version 2, keyed by local block id.
+    fluid_upgrades: HashMap<i32, FluidUpgrade>,
     /// Local block ids whose `SideSolid.SidesAndBase` is true, matching the
     /// vanilla `Block.DisplacesLiquids` check used when a solid block is set.
     full_solid_ids: HashSet<i32>,
@@ -1039,6 +1045,7 @@ impl OfficialWorld {
             has_player_data,
             block_remap,
             item_remap,
+            fluid_upgrades: assets.map(fluid_upgrades).unwrap_or_default(),
             fluid_ids: assets
                 .map(|assets| {
                     assets
@@ -1302,6 +1309,8 @@ impl OfficialWorld {
                 })
         })?;
         let mut saved = SaveChunkProto::decode(data.as_slice()).ok()?;
+        // Old-style light arrays are rewritten in the version 2 layout.
+        upgrade_old_style_chunk(&mut saved).ok()?;
         let chunk = self.chunk(key)?;
         let mut solid = chunk.solid_blocks.as_ref().to_vec();
         let mut fluids = chunk.fluid_blocks.as_ref().to_vec();
@@ -2421,7 +2430,7 @@ impl OfficialWorld {
                 })
         })?;
 
-        let saved = match SaveChunkProto::decode(data.as_slice()) {
+        let mut saved = match SaveChunkProto::decode(data.as_slice()) {
             Ok(saved) => saved,
             Err(err) => {
                 warn!(
@@ -2432,13 +2441,15 @@ impl OfficialWorld {
             }
         };
         let version = saved.saved_compression_version.unwrap_or(0);
-        if version < 2 {
+        if let Err(err) = upgrade_old_style_chunk(&mut saved) {
             warn!(
-                "official chunk {}/{}/{} uses unsupported chunk data version {version}",
+                "could not upgrade official chunk {}/{}/{} from chunk data version {version}: {err:#}",
                 key.0, key.1, key.2
             );
             return None;
         }
+        // `WorldChunk.unpackNoLock` -> `ServerChunk.UpdateForVersion`.
+        let upgraded = version < 2;
 
         let mut solid = match decode_layer(saved.blocks.as_deref()) {
             Ok(layer) => layer,
@@ -2468,7 +2479,10 @@ impl OfficialWorld {
                 *id = self.block_remap.map(*id);
             }
         }
-        let blocks_wire = if self.block_remap.identity {
+        if upgraded {
+            update_to_fluids_layer(&self.fluid_upgrades, &mut solid, &mut fluids);
+        }
+        let blocks_wire = if self.block_remap.identity && !upgraded {
             saved
                 .blocks
                 .as_ref()
@@ -2478,7 +2492,7 @@ impl OfficialWorld {
         } else {
             encode_layer(&solid)
         };
-        let liquids_wire = if self.block_remap.identity {
+        let liquids_wire = if self.block_remap.identity && !upgraded {
             saved
                 .liquids
                 .as_ref()
@@ -3496,6 +3510,159 @@ fn decode_sunlight(light: Option<&[u8]>, light_sat: Option<&[u8]>) -> Option<Vec
     Some(out)
 }
 
+/// What `BlockChunkDataLayer.UpdateToFluidsLayer` does with a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FluidUpgrade {
+    /// `Block.ForFluidsLayer`: moved out of the solid layer.
+    Move,
+    /// `Block.RemapToLiquidsLayer`: the named fluid is added under it.
+    Add(i32),
+}
+
+/// Blocks whose class is (a subclass of) `BlockForFluidsLayer`, and the
+/// `RemapToLiquidsLayer` overrides of `BlockSeaweed` and `BlockReeds`.
+fn fluid_upgrades(assets: &AssetRegistry) -> HashMap<i32, FluidUpgrade> {
+    let id_of = |code: &str| {
+        assets
+            .block_by_code(code)
+            .or_else(|| assets.block_by_code(&format!("game:{code}")))
+            .and_then(|block| block.block_id)
+    };
+    let water = id_of("water-still-7");
+    let ice = id_of("lakeice");
+    let mut out = HashMap::new();
+    for (index, block) in assets.blocks().enumerate() {
+        let id = block.block_id.unwrap_or(index as i32);
+        let class = block.blockclass.as_deref().unwrap_or("");
+        let action = match class {
+            "BlockForFluidsLayer" | "BlockWater" | "BlockWaterflowing" | "BlockWaterfall"
+            | "BlockLava" | "BlockLakeIce" => Some(FluidUpgrade::Move),
+            "BlockSeaweed" | "BlockCrowfoot" => water.map(FluidUpgrade::Add),
+            "BlockReeds" => {
+                let code = block.code.as_deref().unwrap_or("");
+                let code = code.rsplit(':').next().unwrap_or(code);
+                match code.split('-').nth(2) {
+                    Some("water") => water.map(FluidUpgrade::Add),
+                    Some("ice") => ice.map(FluidUpgrade::Add),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(action) = action {
+            out.insert(id, action);
+        }
+    }
+    out
+}
+
+/// `ChunkData.UpdateFluids` for a chunk loaded from data version 0 or 1.
+fn update_to_fluids_layer(
+    upgrades: &HashMap<i32, FluidUpgrade>,
+    solid: &mut [i32],
+    fluids: &mut [i32],
+) {
+    for (block, fluid) in solid.iter_mut().zip(fluids.iter_mut()) {
+        if *block == 0 {
+            continue;
+        }
+        match upgrades.get(block) {
+            Some(FluidUpgrade::Move) => {
+                *fluid = *block;
+                *block = 0;
+            }
+            Some(FluidUpgrade::Add(id)) => *fluid = *id,
+            None => {}
+        }
+    }
+}
+
+/// Raw deflate (`CompressionDeflate`, chunk data version 0).
+fn inflate_raw(data: &[u8]) -> Result<Vec<u8>> {
+    miniz_oxide::inflate::decompress_to_vec(data)
+        .map_err(|err| anyhow::anyhow!("inflate: {err:?}"))
+}
+
+/// `ChunkData.OldStyleUnpack` + `CreateNewDataFromOld` for chunk data
+/// version 0, re-encoded in the version 2 layer format. Version 1 chunks
+/// already use the current layer format and are left untouched (their fluid
+/// layer is rebuilt by [`update_to_fluids_layer`]).
+fn upgrade_old_style_chunk(saved: &mut SaveChunkProto) -> Result<()> {
+    if saved.saved_compression_version.unwrap_or(0) != 0 {
+        return Ok(());
+    }
+    let read_u16 = |bytes: Option<&[u8]>| -> Result<Vec<u16>> {
+        let mut out = vec![0u16; BLOCKS_PER_CHUNK];
+        if let Some(bytes) = bytes.filter(|b| !b.is_empty()) {
+            let raw = inflate_raw(bytes)?;
+            for (value, pair) in out.iter_mut().zip(raw.chunks_exact(2)) {
+                *value = u16::from_le_bytes([pair[0], pair[1]]);
+            }
+        }
+        Ok(out)
+    };
+    let old_blocks = read_u16(saved.blocks.as_deref()).context("old block array")?;
+    let old_light = read_u16(saved.light.as_deref()).context("old light array")?;
+    let mut old_light_sat = vec![0u8; BLOCKS_PER_CHUNK];
+    if let Some(bytes) = saved.light_sat.as_deref().filter(|b| !b.is_empty()) {
+        let raw = inflate_raw(bytes).context("old light saturation array")?;
+        let n = raw.len().min(BLOCKS_PER_CHUNK);
+        old_light_sat[..n].copy_from_slice(&raw[..n]);
+    }
+    // `BlockChunkDataLayer.PopulateFrom`.
+    let blocks: Vec<i32> = old_blocks
+        .iter()
+        .zip(&old_light_sat)
+        .map(|(&block, &sat)| block as i32 | (((sat as i32) & 0xFFF8) << 13))
+        .collect();
+    // `SetLight(i, oldLight | (oldLightSat & 7) << 16)`.
+    let light: Vec<i32> = old_light
+        .iter()
+        .zip(&old_light_sat)
+        .map(|(&light, &sat)| light as i32 | (((sat & 7) as i32) << 16))
+        .collect();
+    saved.blocks = Some(encode_layer(&blocks));
+    let (light_bits, light_palette) = encode_layer_separate(&light);
+    saved.light = Some(light_bits);
+    saved.light_sat = Some(light_palette);
+    saved.liquids = None;
+    // Bit layers are now in the version 1 layout; `UpdateForVersion` still
+    // has to run, which callers detect from the original version.
+    Ok(())
+}
+
+/// `ChunkDataLayer.CompressSeparate`: zstd bit planes and zstd palette.
+fn encode_layer_separate(values: &[i32]) -> (Vec<u8>, Vec<u8>) {
+    let mut palette = vec![0i32];
+    let mut indices: HashMap<i32, usize> = HashMap::from([(0, 0)]);
+    for value in values {
+        if let std::collections::hash_map::Entry::Vacant(entry) = indices.entry(*value) {
+            entry.insert(palette.len());
+            palette.push(*value);
+        }
+    }
+    if palette.len() == 1 {
+        // An all-dark layer (bitsize 0) is stored as empty arrays.
+        return (Vec::new(), Vec::new());
+    }
+    let bitsize = palette.len().next_power_of_two().trailing_zeros() as usize;
+    let mut words = vec![0u32; bitsize * 1024];
+    for (index, value) in values.iter().enumerate() {
+        let palette_index = indices[value];
+        for bit in 0..bitsize {
+            if (palette_index >> bit) & 1 != 0 {
+                words[bit * 1024 + index / 32] |= 1 << (index % 32);
+            }
+        }
+    }
+    let bits: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let palette_bytes: Vec<u8> = palette.iter().flat_map(|v| v.to_le_bytes()).collect();
+    (
+        zstd::bulk::compress(&bits, -3).expect("in-memory zstd compression cannot fail"),
+        zstd::bulk::compress(&palette_bytes, -3).expect("in-memory zstd compression cannot fail"),
+    )
+}
+
 fn decode_layer(data: Option<&[u8]>) -> Result<Vec<i32>> {
     let mut blocks = vec![0i32; BLOCKS_PER_CHUNK];
     let Some(data) = data else {
@@ -3730,11 +3897,8 @@ pub fn from_chunk_index(index: u64) -> (i32, i32, i32, i32) {
 /// Validate a saved chunk row exactly like `OfficialWorld::chunk` does, so
 /// repair/analyze mode can detect rows that would fail on load.
 pub(crate) fn validate_saved_chunk(data: &[u8]) -> Result<(), String> {
-    let saved = SaveChunkProto::decode(data).map_err(|err| err.to_string())?;
-    let version = saved.saved_compression_version.unwrap_or(0);
-    if version < 2 {
-        return Err(format!("unsupported chunk data version {version}"));
-    }
+    let mut saved = SaveChunkProto::decode(data).map_err(|err| err.to_string())?;
+    upgrade_old_style_chunk(&mut saved).map_err(|err| format!("{err:#}"))?;
     decode_layer(saved.blocks.as_deref()).map_err(|err| format!("{err:#}"))?;
     decode_layer(saved.liquids.as_deref()).map_err(|err| format!("{err:#}"))?;
     Ok(())
@@ -4842,6 +5006,45 @@ mod tests {
         let index = to_chunk_index(512_000 / 32, 3, 512_000 / 32);
         let (x, y, z, dimension) = from_chunk_index(index);
         assert_eq!((x, y, z, dimension), (16_000, 3, 16_000, 0));
+    }
+
+    #[test]
+    fn version_zero_chunks_are_unpacked_from_deflate_arrays() {
+        let deflate = |bytes: &[u8]| miniz_oxide::deflate::compress_to_vec(bytes, 6);
+        let mut blocks = vec![0u8; BLOCKS_PER_CHUNK * 2];
+        let mut light = vec![0u8; BLOCKS_PER_CHUNK * 2];
+        let mut light_sat = vec![0u8; BLOCKS_PER_CHUNK];
+        blocks[0..2].copy_from_slice(&1234u16.to_le_bytes());
+        blocks[10..12].copy_from_slice(&7u16.to_le_bytes());
+        // High block-id bits live in lightSat & 0xF8, low 3 bits are light.
+        light_sat[5] = 0x08 | 0x03;
+        light_sat[0] = 0x02;
+        light[0..2].copy_from_slice(&18u16.to_le_bytes());
+        let mut saved = SaveChunkProto {
+            blocks: Some(deflate(&blocks)),
+            light: Some(deflate(&light)),
+            light_sat: Some(deflate(&light_sat)),
+            saved_compression_version: None,
+            ..Default::default()
+        };
+        upgrade_old_style_chunk(&mut saved).unwrap();
+        let decoded = decode_layer(saved.blocks.as_deref()).unwrap();
+        assert_eq!(decoded[0], 1234);
+        assert_eq!(decoded[5], 7 | (1 << 16));
+        assert_eq!(decoded[1], 0);
+        let sunlight = decode_sunlight(saved.light.as_deref(), saved.light_sat.as_deref()).unwrap();
+        assert_eq!(sunlight[0], 18);
+        assert_eq!(sunlight[1], 0);
+    }
+
+    #[test]
+    fn old_chunk_fluids_move_into_the_liquid_layer() {
+        let upgrades = HashMap::from([(10, FluidUpgrade::Move), (20, FluidUpgrade::Add(11))]);
+        let mut solid = vec![10, 20, 30, 0];
+        let mut fluids = vec![0, 0, 0, 0];
+        update_to_fluids_layer(&upgrades, &mut solid, &mut fluids);
+        assert_eq!(solid, vec![0, 20, 30, 0]);
+        assert_eq!(fluids, vec![10, 11, 0, 0]);
     }
 
     #[test]
