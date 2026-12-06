@@ -518,8 +518,18 @@ startup warning; the comment explains the missing subsystem.
   rotation transforms both lists, a flip clears them and uncovers the block,
   a non-rain-permeable block above uncovers it, ground snow is dropped when
   the block below loses its solid top, and covered blocks melt one level per
-  game tick above 4 °C. Decor faces and other specialized block entities are
-  still partial. Support beams are simulated: the client `beamplacer` channel (21)
+  game tick above 4 °C. Block-face decor is simulated from the vanilla
+  `BlockBehaviorDecor` rules: sides, face variants, N/S-W/E orientation,
+  solid/`allowOverlays`/`canAttachToAnything` support checks, replacement of
+  the previous decor (with its drop), chunk `SetDecors` broadcasts, decor
+  drops when the parent block or face is broken, and chiseled-block
+  `decorIds` placement/removal with knife right-click. Specialized block
+  entities now include item piles (ingot/plate/plank/firewood/peat), mold and
+  scroll racks, antler mounts, tapestries, plant containers, troughs, skeps
+  and beehives (harvest timer and pickup), berry/fruiting-bush growth stages,
+  fruit presses, transient decay (eggs/carcasses), bombs with block/entity
+  explosions, torch holders and lantern glass/liner swaps. The remaining
+  specialized entities are tracked below. Support beams are simulated: the client `beamplacer` channel (21)
   drives begin/complete placement with 4x4 or Ctrl 16x16 grid snapping,
   Shift 15-degree rotation snapping and the 20-block length cap; segments
   append to `BlockSupportBeam` and chiseled block entities, consume
@@ -595,9 +605,10 @@ startup warning; the comment explains the missing subsystem.
   cave-ins with the vanilla `GetStableMostBeam` 3D segment distance and
   stable-endpoint rule. Falling cave-in blocks also use the vanilla
   `canFallSideways` direction shuffle/opposite guard and the three-step
-  `hopUpHeight` retry; the final blocked-landing item-drop path is not
-  simulated. `caveIns` defaults to the world config and is also available as
-  `VS_CAVE_INS`.
+  `hopUpHeight` retry; when the landing cell stays blocked, the entity drops
+  the block's configured drops and block-entity contents like
+  `EntityBlockFalling.DropItems`. `caveIns` defaults to the world config and
+  is also available as `VS_CAVE_INS`.
 - **Block ticks** — random ticks grow crops and saplings, dry/moisten farmland,
   freeze exposed still water and melt snow/ice, decay leaves away from logs,
   extinguish/spread fire, ignite combustible blocks next to lava, and apply
@@ -636,6 +647,17 @@ startup warning; the comment explains the missing subsystem.
   matching `creatureDiet` find nearby crops, path to them and consume one
   portion, leaving a `DeadCrop` block entity with death reason `Eaten`.
   Remaining: exact fertilizer overlay texture generation is client-side only.
+- **Remaining specialized block entities** — the steelmaking chain
+  (`BeeHiveKiln`, `Boiler`, `Condenser`, `Bellows`/`MechPoweredBellows`),
+  dynamic fruit-tree growth/fruiting (`DynamicTreeBranch`/`DynamicTreeFoliage`),
+  the locust-nest spawner, the teleporter
+  location network (`Teleporter`/`Resonator`/`TobiasTeleporter`,
+  `CorpseReturnTeleporter`), the omok table minigame, lightning-rod lightning
+  attraction and command/script blocks (`Commands`, `GuiConfigurableCommands`,
+  `Conditional`, `Ticker`, `BlockRandomizer`, `WorldgenHook`) are not
+  simulated. Their save data is still preserved and streamed to clients.
+  `BaseReturnTeleporter` activation and the item/plant/rack/bomb entities
+  listed above are simulated.
 - **Orientation variants** — logs choose their axis from the clicked face;
   stairs, beams, shelves and other variant blocks rotate from the player's
   facing. Quarter-log (`BlockLogSection`) placement follows vanilla's 2x2

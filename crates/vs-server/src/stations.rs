@@ -72,6 +72,9 @@ pub enum StationKind {
     Cheese,
     CheeseCurdsBundle,
     Shelf,
+    /// A server-simulated vanilla block entity outside the crafting-station
+    /// kinds (berry bushes, beehives, piles, teleporters, ...).
+    Extra,
 }
 
 impl StationKind {
@@ -109,6 +112,7 @@ impl StationKind {
             "Cheese" => Some(Self::Cheese),
             "CheeseCurdsBundle" => Some(Self::CheeseCurdsBundle),
             "Shelf" => Some(Self::Shelf),
+            other if crate::extra::is_extra_class(other) => Some(Self::Extra),
             _ => None,
         }
     }
@@ -147,6 +151,7 @@ impl StationKind {
             Self::Cheese => "cheese",
             Self::CheeseCurdsBundle => "curdsbundle",
             Self::Shelf => "shelf",
+            Self::Extra => "extra",
         }
     }
 
@@ -184,6 +189,7 @@ impl StationKind {
             "cheese" => Some(Self::Cheese),
             "curdsbundle" => Some(Self::CheeseCurdsBundle),
             "shelf" => Some(Self::Shelf),
+            "extra" => Some(Self::Extra),
             _ => None,
         }
     }
@@ -218,6 +224,7 @@ impl StationKind {
             Self::Crock => 6,
             Self::Pie | Self::Cheese | Self::CheeseCurdsBundle => 1,
             Self::Shelf => 8,
+            Self::Extra => 0,
         }
     }
 
@@ -254,6 +261,7 @@ impl StationKind {
             Self::Cheese => "cheese",
             Self::CheeseCurdsBundle => "curdsbundle",
             Self::Shelf => "shelf",
+            Self::Extra => "",
         }
     }
 }
@@ -540,6 +548,10 @@ pub struct StationData {
     /// coke oven. Coal piles reuse `gs_burning`/`gs_burn_start_hours` for
     /// `burning`/`burnStartTotalHours`.
     pub pile_cokable: bool,
+    /// Encoded vanilla block-entity tree for `StationKind::Extra`. Keeping
+    /// the original tree preserves unknown client fields; the simulation
+    /// edits known keys in place.
+    pub extra: Vec<u8>,
     /// Set when the station changed and needs a block-entity broadcast.
     pub dirty: bool,
 }
@@ -609,6 +621,7 @@ impl StationData {
                 StationKind::Cheese => "Cheese".to_string(),
                 StationKind::CheeseCurdsBundle => "Curd bundle".to_string(),
                 StationKind::Shelf => "Shelf".to_string(),
+                StationKind::Extra => "Block".to_string(),
             },
             columns: 4,
             entity_class: String::new(),
@@ -665,6 +678,7 @@ impl StationData {
             gs_burn_start_hours: 0.0,
             gs_burn_accum: 0.0,
             pile_cokable: false,
+            extra: Vec::new(),
             dirty: false,
         }
     }
@@ -796,6 +810,9 @@ pub struct SavedStation {
     pub pile_burn_start_hours: f64,
     #[serde(default)]
     pub pile_cokable: bool,
+    /// Encoded tree for `StationKind::Extra` block entities.
+    #[serde(default)]
+    pub extra: Vec<u8>,
     #[serde(default)]
     pub baking: Vec<BakeSlot>,
     #[serde(default)]
@@ -938,6 +955,10 @@ impl StationManager {
         };
         let mut data = StationData::new(kind, tier);
         data.facing = facing_from_code(block_code);
+        if kind == StationKind::Extra {
+            data.entity_class = classname.to_string();
+            crate::extra::configure_new(&mut data, classname, block_code);
+        }
         let station = Arc::new(Station {
             pos,
             data: Mutex::new(data),
@@ -1034,6 +1055,11 @@ impl StationManager {
             StationData::new(kind, anvil_tier(block_code))
         };
         data.facing = facing_from_code(block_code);
+        if kind == StationKind::Extra {
+            data.entity_class = classname.to_string();
+            data.extra = entity.data.clone().unwrap_or_default();
+            crate::extra::configure_adopted(&mut data, classname, block_code, &tree);
+        }
         if kind == StationKind::Mold {
             data.entity_class = classname.to_string();
             if let Some(attributes) = assets
@@ -1108,6 +1134,7 @@ impl StationManager {
             }
         }
         match kind {
+            StationKind::Extra => {}
             StationKind::Anvil => {
                 if let Some(voxels) = tree.iter().find_map(|(key, value)| {
                     if key == "voxels" {
@@ -1943,6 +1970,13 @@ impl StationManager {
                 pos.1,
                 pos.2
             ),
+            StationKind::Extra => format!(
+                "{}-{}, {}, {}",
+                station.data().entity_class,
+                pos.0,
+                pos.1,
+                pos.2
+            ),
             StationKind::ToolRack => format!("toolrack-{}, {}, {}", pos.0, pos.1, pos.2),
             StationKind::DisplayCase => {
                 format!("displaycase-{}, {}, {}", pos.0, pos.1, pos.2)
@@ -2037,6 +2071,7 @@ impl StationManager {
                     pile_burning: data.gs_burning,
                     pile_burn_start_hours: data.gs_burn_start_hours,
                     pile_cokable: data.pile_cokable,
+                    extra: data.extra.clone(),
                     baking: data.baking.clone(),
                     has_l_pounder: data.has_l_pounder,
                     has_r_pounder: data.has_r_pounder,
@@ -2112,6 +2147,11 @@ impl StationManager {
                 data.baking = entry.baking.clone();
                 data.baking.resize(4, BakeSlot::default());
                 data.inventory.resize(data.inventory.len().max(1), None);
+            } else if kind == StationKind::Extra {
+                data.extra = entry.extra.clone();
+                data.entity_class = entry.entity_class.clone();
+                let slots = crate::extra::slot_count(&entry.entity_class);
+                data.inventory.resize(slots, None);
             } else {
                 data.inventory.resize(kind.slot_count(), None);
             }
@@ -3092,7 +3132,8 @@ impl StationManager {
                 | StationKind::Pie
                 | StationKind::Cheese
                 | StationKind::CheeseCurdsBundle
-                | StationKind::Shelf => false,
+                | StationKind::Shelf
+                | StationKind::Extra => false,
             };
             if station_changed {
                 data.dirty = true;
@@ -3114,6 +3155,9 @@ impl StationManager {
     ) -> Option<proto::BlockEntity> {
         let station = self.station(pos)?;
         let data = station.data();
+        if data.kind == StationKind::Extra {
+            return crate::extra::block_entity(pos, &data, block_code);
+        }
         let classname = match data.kind {
             StationKind::Anvil => "Anvil",
             StationKind::AnvilPart => "AnvilPart",
@@ -3153,6 +3197,7 @@ impl StationManager {
             StationKind::Cheese => "Cheese",
             StationKind::CheeseCurdsBundle => "CheeseCurdsBundle",
             StationKind::Shelf => "Shelf",
+            StationKind::Extra => data.entity_class.as_str(),
         };
         let mut tree = vec![
             ("posx".to_string(), Attr::Int(pos.0)),
@@ -3161,6 +3206,7 @@ impl StationManager {
             ("blockCode".to_string(), Attr::Str(block_code.to_string())),
         ];
         match data.kind {
+            StationKind::Extra => {}
             StationKind::Anvil => {
                 tree.push((
                     "voxels".to_string(),

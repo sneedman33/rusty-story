@@ -2118,3 +2118,502 @@ pub fn decor_index3d_from_key(key: i32) -> i32 {
 pub fn decor_face_from_key(key: i32) -> i32 {
     ((key >> 24) & 0xff) % 6
 }
+
+/// Packed decor key for a face-only decor (no subposition or rotation),
+/// matching `DecorBits.FaceAndSubpositionToIndex`.
+pub fn decor_key(index3d: i32, face: i32) -> i32 {
+    let face = face.rem_euclid(6);
+    (face << 24) + index3d
+}
+
+pub const DECOR_FACE_CODES: [&str; 6] = ["north", "east", "south", "west", "up", "down"];
+const DECOR_FACE_OPPOSITE: [i32; 6] = [2, 3, 0, 1, 5, 4];
+/// `BlockFacing.HORIZONTALS_ANGLEORDER` (east, north, west, south) as indices.
+const HORIZONTALS_ANGLE_ORDER: [i32; 4] = [1, 0, 3, 2];
+/// `BlockFacing.HorizontalAngleIndex` for north, east, south, west.
+const HORIZONTAL_ANGLE_INDEX: [i32; 4] = [2, 3, 0, 1];
+
+/// Server-side copy of the `BlockBehaviorDecor` properties that affect
+/// placement (`BlockBehaviorDecor.Initialize`).
+#[derive(Debug, Clone)]
+pub struct DecorBehavior {
+    pub sides: Vec<i32>,
+    pub sided_variants: bool,
+    pub nw_orientable: bool,
+    pub thickness: f32,
+    pub removable: bool,
+    pub can_attach_to_anything: bool,
+}
+
+pub fn block_decor_behavior(
+    assets: &AssetRegistry,
+    block: &vs_proto::BlockType,
+) -> Option<DecorBehavior> {
+    let behavior = block
+        .behaviors
+        .iter()
+        .find(|behavior| behavior.code.as_deref() == Some("Decor"))?;
+    let value: serde_json::Value = behavior
+        .attributes
+        .as_deref()
+        .and_then(|attributes| serde_json::from_str(attributes).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let sides = value
+        .get("sides")
+        .and_then(serde_json::Value::as_array)
+        .map(|sides| {
+            sides
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .filter_map(|side| {
+                    DECOR_FACE_CODES
+                        .iter()
+                        .position(|code| code.starts_with(&side[..1.min(side.len())]))
+                        .map(|index| index as i32)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let _ = assets;
+    Some(DecorBehavior {
+        sides,
+        sided_variants: value
+            .get("sidedVariants")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        nw_orientable: value
+            .get("nwOrientable")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        thickness: value
+            .get("thickness")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(1.0 / 32.0) as f32,
+        removable: value
+            .get("removable")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        can_attach_to_anything: value
+            .get("canAttachToAnything")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+pub fn block_is_decor(assets: &AssetRegistry, id: i32) -> bool {
+    assets
+        .block(id)
+        .and_then(|block| block_decor_behavior(assets, block))
+        .is_some()
+}
+
+fn decor_behavior_for_id(assets: &AssetRegistry, id: i32) -> Option<DecorBehavior> {
+    let block = assets.block(id)?;
+    block_decor_behavior(assets, block)
+}
+
+fn decor_variant_id(
+    assets: &AssetRegistry,
+    id: i32,
+    face: i32,
+    yaw: f32,
+    behavior: &DecorBehavior,
+) -> Option<i32> {
+    if behavior.sided_variants {
+        let code = assets.block(id)?.code.clone()?;
+        let mut parts: Vec<&str> = code.split('-').collect();
+        *parts.last_mut()? = DECOR_FACE_CODES[DECOR_FACE_OPPOSITE[face as usize] as usize];
+        return assets
+            .block_by_code(&parts.join("-"))
+            .and_then(|block| block.block_id);
+    }
+    if behavior.nw_orientable {
+        let code = assets.block(id)?.code.clone()?;
+        let mut parts: Vec<&str> = code.split('-').collect();
+        // `Block.SuggestedHVOrientation`: east/west-facing players orient the
+        // long axis along Z ("ns"), north/south-facing players along X ("we").
+        let east_west = matches!(horizontal_facing(yaw), "east" | "west");
+        *parts.last_mut()? = if east_west { "we" } else { "ns" };
+        return assets
+            .block_by_code(&parts.join("-"))
+            .and_then(|block| block.block_id);
+    }
+    Some(id)
+}
+
+/// Microblock decor slot for a physical face, including the model rotation
+/// (`BlockEntityMicroBlock.SetDecor` / `BlockEntityChisel.Interact`).
+pub fn microblock_decor_slot(face: i32, rotation_degrees: i32) -> usize {
+    if face >= 4 {
+        return face as usize;
+    }
+    let angle = HORIZONTAL_ANGLE_INDEX[face as usize];
+    let index = (angle - rotation_degrees / 90).rem_euclid(4);
+    HORIZONTALS_ANGLE_ORDER[index as usize] as usize
+}
+
+fn decor_drop(state: &ServerState, pos: (i32, i32, i32), face: i32, decor_id: i32) {
+    if decor_id <= 0 || !state.config.item_drops {
+        return;
+    }
+    let (nx, ny, nz) = match face {
+        0 => (0.0, 0.0, -1.0),
+        1 => (1.0, 0.0, 0.0),
+        2 => (0.0, 0.0, 1.0),
+        3 => (-1.0, 0.0, 0.0),
+        4 => (0.0, 1.0, 0.0),
+        _ => (0.0, -1.0, 0.0),
+    };
+    let position = crate::world::Position {
+        x: pos.0 as f64 + 0.5 + nx * 0.75,
+        y: pos.1 as f64 + 0.5 + ny * 0.75,
+        z: pos.2 as f64 + 0.5 + nz * 0.75,
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+    let stack = vs_proto::ItemStack {
+        item_class: Some(0),
+        item_id: Some(decor_id),
+        stack_size: Some(1),
+        attributes: None,
+    };
+    let outcome = state
+        .entities
+        .spawn_item_unmerged(stack, position, (0.0, 0.05, 0.0));
+    if let Some(frame) = outcome.spawn_frame {
+        state
+            .world
+            .broadcast_around(outcome.position, 64.0, frame, None);
+    } else if let Some(frame) = outcome.update_frame {
+        state
+            .world
+            .broadcast_around(outcome.position, 64.0, frame, None);
+    }
+}
+
+fn decor_chunk(pos: (i32, i32, i32)) -> (i32, i32, i32) {
+    (
+        pos.0.div_euclid(32),
+        pos.1.div_euclid(32),
+        pos.2.div_euclid(32),
+    )
+}
+
+fn broadcast_decors(state: &ServerState, chunk: (i32, i32, i32), entries: &[(i32, i32)]) {
+    let frame: std::sync::Arc<[u8]> = crate::packets::frame(
+        &crate::packets::set_decors(
+            crate::official::to_chunk_index(chunk.0, chunk.1, chunk.2),
+            entries,
+        ),
+        state.config.compress_packets(),
+    )
+    .into();
+    let center = crate::world::Position {
+        x: chunk.0 as f64 * 32.0 + 16.0,
+        y: chunk.1 as f64 * 32.0 + 16.0,
+        z: chunk.2 as f64 * 32.0 + 16.0,
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+    state.world.broadcast_around(center, 160.0, frame, None);
+}
+
+fn block_decor_removable(assets: &AssetRegistry, id: i32) -> bool {
+    decor_behavior_for_id(assets, id).is_some_and(|decor| decor.removable)
+}
+
+fn existing_block_decor(
+    state: &ServerState,
+    pos: (i32, i32, i32),
+    face: i32,
+) -> Option<i32> {
+    let chunk = decor_chunk(pos);
+    let index3d = decor_index3d(pos);
+    state
+        .world
+        .decor_entries(chunk)
+        .into_iter()
+        .find(|(key, _)| {
+            decor_index3d_from_key(*key) == index3d && decor_face_from_key(*key) == face
+        })
+        .map(|(_, id)| id)
+}
+
+fn set_block_decor(
+    state: &ServerState,
+    pos: (i32, i32, i32),
+    face: i32,
+    decor_id: i32,
+) {
+    let chunk = decor_chunk(pos);
+    let index3d = decor_index3d(pos);
+    let key = decor_key(index3d, face);
+    let mut entries = state.world.decor_entries(chunk);
+    entries.retain(|(candidate, _)| *candidate != key);
+    if decor_id > 0 {
+        entries.push((key, decor_id));
+    }
+    state.world.set_decor_entries(chunk, entries.clone());
+    broadcast_decors(state, chunk, &entries);
+}
+
+fn clear_microblock_decor(
+    state: &ServerState,
+    pos: (i32, i32, i32),
+    face: i32,
+    drop_item: bool,
+) {
+    let Some(mut micro) = state.world.microblock_at(pos) else {
+        return;
+    };
+    let slot = microblock_decor_slot(face, micro.rotation);
+    let Some(ids) = micro.decor_ids.as_mut() else {
+        return;
+    };
+    if slot >= ids.len() {
+        return;
+    }
+    let old = ids[slot];
+    if old == 0 {
+        return;
+    }
+    ids[slot] = 0;
+    if drop_item {
+        decor_drop(state, pos, face, old);
+    }
+    state.world.set_microblock(pos, micro.clone());
+    let classname = state
+        .assets
+        .as_deref()
+        .and_then(|assets| assets.block(effective_block_id(state, pos)))
+        .and_then(|block| block.entity_class.clone())
+        .unwrap_or_else(|| "MicroBlock".to_string());
+    let entity = crate::microblock::block_entity(pos, &classname, &micro);
+    let frame: std::sync::Arc<[u8]> = crate::packets::frame(
+        &crate::packets::block_entities(vec![entity]),
+        state.config.compress_packets(),
+    )
+    .into();
+    state.world.broadcast_around(
+        crate::world::Position {
+            x: pos.0 as f64 + 0.5,
+            y: pos.1 as f64 + 0.5,
+            z: pos.2 as f64 + 0.5,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        64.0,
+        frame,
+        None,
+    );
+}
+
+/// Remove every decor attached to `pos` (regular and microblock). Returns the
+/// ids that were removed. Chunk decors drop their item, like
+/// `WorldChunk.BreakAllDecorFast`; microblock decor is part of the block
+/// entity and vanilla loses it with the shape.
+pub fn break_all_decors(state: &ServerState, pos: (i32, i32, i32)) -> Vec<i32> {
+    let chunk = decor_chunk(pos);
+    let index3d = decor_index3d(pos);
+    let entries = state.world.decor_entries(chunk);
+    let mut remaining = Vec::with_capacity(entries.len());
+    let mut removed = Vec::new();
+    for (key, id) in entries {
+        if decor_index3d_from_key(key) == index3d {
+            removed.push((decor_face_from_key(key), id));
+        } else {
+            remaining.push((key, id));
+        }
+    }
+    for (face, id) in &removed {
+        decor_drop(state, pos, *face, *id);
+    }
+    if !removed.is_empty() {
+        state.world.set_decor_entries(chunk, remaining.clone());
+        broadcast_decors(state, chunk, &remaining);
+    }
+    if state.world.microblock_at(pos).is_some() {
+        for face in 0..6 {
+            clear_microblock_decor(state, pos, face, false);
+        }
+    }
+    removed.into_iter().map(|(_, id)| id).collect()
+}
+
+/// Remove the decor on one face (packet mode 2 and the knife interaction).
+pub fn break_decor_face(state: &ServerState, pos: (i32, i32, i32), face: i32) -> Vec<i32> {
+    if state.world.microblock_at(pos).is_some() {
+        let old = state
+            .world
+            .microblock_at(pos)
+            .and_then(|micro| {
+                micro.decor_ids.as_ref().and_then(|ids| {
+                    ids.get(microblock_decor_slot(face, micro.rotation))
+                        .copied()
+                })
+            })
+            .unwrap_or(0);
+        clear_microblock_decor(state, pos, face, true);
+        return if old > 0 { vec![old] } else { Vec::new() };
+    }
+    let chunk = decor_chunk(pos);
+    let index3d = decor_index3d(pos);
+    let entries = state.world.decor_entries(chunk);
+    let mut remaining = Vec::with_capacity(entries.len());
+    let mut removed = Vec::new();
+    for (key, id) in entries {
+        if decor_index3d_from_key(key) == index3d && decor_face_from_key(key) == face {
+            removed.push((key, id));
+        } else {
+            remaining.push((key, id));
+        }
+    }
+    for (key, id) in &removed {
+        decor_drop(state, pos, decor_face_from_key(*key), *id);
+    }
+    if !removed.is_empty() {
+        state.world.set_decor_entries(chunk, remaining.clone());
+        broadcast_decors(state, chunk, &remaining);
+    }
+    removed.into_iter().map(|(_, id)| id).collect()
+}
+
+/// Result of a decor placement attempt in the block-place packet.
+pub enum DecorPlaceResult {
+    NotDecor,
+    Placed,
+    Failed(&'static str),
+}
+
+/// `BlockBehaviorDecor.TryPlaceBlock`. `pos` is the position from the block
+/// place packet (the targeted block, not the attached cell).
+#[allow(clippy::too_many_arguments)]
+pub fn try_place_decor(
+    state: &ServerState,
+    pos: (i32, i32, i32),
+    face: i32,
+    did_offset: bool,
+    yaw: f32,
+    hit: Option<(f64, f64, f64)>,
+    held_id: i32,
+    survival: bool,
+) -> DecorPlaceResult {
+    let Some(assets) = state.assets.as_deref() else {
+        return DecorPlaceResult::NotDecor;
+    };
+    let Some(behavior) = decor_behavior_for_id(assets, held_id) else {
+        return DecorPlaceResult::NotDecor;
+    };
+    let face = face.clamp(0, 5);
+    if !behavior.sides.contains(&face) {
+        return DecorPlaceResult::Failed("cannotplacedecorhere");
+    }
+    let target = if did_offset {
+        // `blockSel.Position.AddCopy(blockSel.Face.Opposite)`.
+        let (ox, oy, oz) = match face {
+            0 => (0, 0, 1),
+            1 => (-1, 0, 0),
+            2 => (0, 0, -1),
+            3 => (1, 0, 0),
+            4 => (0, -1, 0),
+            _ => (0, 1, 0),
+        };
+        (pos.0 + ox, pos.1 + oy, pos.2 + oz)
+    } else {
+        pos
+    };
+    let Some(decor_id) = decor_variant_id(assets, held_id, face, yaw, &behavior) else {
+        return DecorPlaceResult::Failed("decorvariantnotfound");
+    };
+    let attaching_id = effective_block_id(state, target);
+    if attaching_id <= 0 {
+        return DecorPlaceResult::Failed("decorrequiressolid");
+    }
+    if let Some(mut micro) = state.world.microblock_at(target) {
+        let accepts = assets
+            .block(decor_id)
+            .and_then(|block| block.attributes.as_deref())
+            .and_then(|attributes| serde_json::from_str::<serde_json::Value>(attributes).ok())
+            .and_then(|value| {
+                value
+                    .get("chiselBlockAttachable")
+                    .and_then(serde_json::Value::as_bool)
+            })
+            .unwrap_or(true);
+        if !accepts {
+            return DecorPlaceResult::Failed("decorrequiressolid");
+        }
+        let slot = microblock_decor_slot(face, micro.rotation);
+        if let Some(ids) = micro.decor_ids.as_mut() {
+            if let Some(old) = ids.get(slot).copied().filter(|id| *id > 0) {
+                if survival {
+                    decor_drop(state, target, face, old);
+                }
+            }
+        }
+        let ids = micro.decor_ids.get_or_insert_with(|| vec![0; 6]);
+        ids.resize(6, 0);
+        ids[slot] = decor_id;
+        state.world.set_microblock(target, micro.clone());
+        let classname = assets
+            .block(attaching_id)
+            .and_then(|block| block.entity_class.clone())
+            .unwrap_or_else(|| "MicroBlock".to_string());
+        let entity = crate::microblock::block_entity(target, &classname, &micro);
+        let frame: std::sync::Arc<[u8]> = crate::packets::frame(
+            &crate::packets::block_entities(vec![entity]),
+            state.config.compress_packets(),
+        )
+        .into();
+        state.world.broadcast_around(
+            crate::world::Position {
+                x: target.0 as f64 + 0.5,
+                y: target.1 as f64 + 0.5,
+                z: target.2 as f64 + 0.5,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            64.0,
+            frame,
+            None,
+        );
+        return DecorPlaceResult::Placed;
+    }
+
+    let attaching = assets.block(attaching_id);
+    let attaching_code = attaching
+        .and_then(|block| block.code.as_deref())
+        .unwrap_or_default();
+    if attaching_code.starts_with("snow") || attaching_code.contains("ice") {
+        return DecorPlaceResult::Failed("decorrequiressolid");
+    }
+    let allow_overlays = attaching
+        .and_then(|block| block.attributes.as_deref())
+        .and_then(|attributes| serde_json::from_str::<serde_json::Value>(attributes).ok())
+        .and_then(|value| {
+            value
+                .get("allowOverlays")
+                .and_then(serde_json::Value::as_bool)
+        });
+    let supported = if allow_overlays == Some(true) {
+        true
+    } else if allow_overlays == Some(false) {
+        false
+    } else if behavior.can_attach_to_anything {
+        true
+    } else {
+        crate::worldsim::side_solid(assets, attaching_id, face as usize)
+    };
+    if !supported {
+        return DecorPlaceResult::Failed("decorrequiressolid");
+    }
+    let _ = hit;
+    let old = existing_block_decor(state, target, face);
+    if survival {
+        if let Some(old) = old.filter(|id| block_decor_removable(assets, *id)) {
+            decor_drop(state, target, face, old);
+        }
+    }
+    set_block_decor(state, target, face, decor_id);
+    DecorPlaceResult::Placed
+}

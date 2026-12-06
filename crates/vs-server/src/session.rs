@@ -4272,6 +4272,13 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                 "BlockToolRack" => Some(false),
                                 "BlockShelf" | "BlockDisplayCase" => Some(true),
                                 _ => None,
+                            })
+                            .or_else(|| {
+                                state.stations.station(pos).and_then(|station| {
+                                    let data = station.data();
+                                    (data.kind == crate::stations::StationKind::Extra)
+                                        .then_some(true)
+                                })
                             });
                         let construction_drops = state.stations.station(pos).map(|station| {
                             let data = station.data();
@@ -4432,6 +4439,9 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                 .expect("elevator controls lock")
                                 .remove(&pos);
                         }
+                        // `BlockAccessorBase.SetBlock` breaks every decor on
+                        // the replaced cell (`BreakAllDecorFast`).
+                        crate::blocks::break_all_decors(&state, pos);
                         for change in crate::blocks::break_block(&state, pos) {
                             state.world.set_block(change.pos, change.id);
                             state
@@ -4533,6 +4543,61 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                 hit,
                             );
                             let face = action.on_block_face.unwrap_or(0);
+                            match crate::blocks::try_place_decor(
+                                &state,
+                                pos,
+                                face,
+                                action.did_offset.unwrap_or(0) > 0,
+                                handle.position().yaw,
+                                hit,
+                                id,
+                                game_mode == 1,
+                            ) {
+                                crate::blocks::DecorPlaceResult::Placed => {
+                                    if state.block_log.enabled() {
+                                        if let Some(code) = state
+                                            .assets
+                                            .as_deref()
+                                            .and_then(|assets| assets.block(id))
+                                            .and_then(|block| block.code.clone())
+                                        {
+                                            state.block_log.placed(
+                                                &handle.name,
+                                                &code,
+                                                None,
+                                                pos,
+                                            );
+                                        }
+                                    }
+                                    if game_mode == 1 {
+                                        consume_placement(&tx, &state, &handle).await?;
+                                    }
+                                    debug!(
+                                        "client {client_id} placed decor at {}/{}/{} face {face}",
+                                        pos.0, pos.1, pos.2
+                                    );
+                                    continue;
+                                }
+                                crate::blocks::DecorPlaceResult::Failed(code) => {
+                                    let message = match code {
+                                        "decorrequiressolid" => {
+                                            "Decor can only be placed on a solid block face."
+                                        }
+                                        "decorvariantnotfound" => {
+                                            "This decor variant is not available."
+                                        }
+                                        _ => "Cannot place decor here.",
+                                    };
+                                    send(
+                                        &tx,
+                                        &state,
+                                        &packets::chat_line(message, 0, 4),
+                                    )
+                                    .await?;
+                                    continue;
+                                }
+                                crate::blocks::DecorPlaceResult::NotDecor => {}
+                            }
                             let id = state
                                 .mechanical
                                 .placement_block_id(&state, id, pos, face)
@@ -4554,6 +4619,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                 });
                             let placed_held = handle.inventory().active_stack().cloned();
                             let previous_id = crate::blocks::effective_block_id(&state, pos);
+                            crate::blocks::break_all_decors(&state, pos);
                             for change in
                                 crate::blocks::place_block_rotated(&state, pos, id, rotation)
                             {
@@ -4746,6 +4812,11 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                     }
                                 }
                                 broadcast_station(&state, pos, Some(client_id));
+                                crate::extra::on_placed(
+                                    &state,
+                                    pos,
+                                    placed_held.as_ref(),
+                                );
                             }
                             if let Some(door) = state.world.door_state(pos) {
                                 if let Some(entity) = crate::blocks::door_block_entity(&state, door)
@@ -4773,92 +4844,19 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                         if !claim_allows(&state, &handle, pos, crate::claims::BUILD_OR_BREAK) {
                             continue;
                         }
-                        // Decor break: remove every decor on the selected
-                        // face and broadcast the new chunk decor dictionary.
+                        // Decor break: remove the decor on the selected face
+                        // (including chisel/microblock decor) and broadcast
+                        // the new chunk decor dictionary / block entity.
                         let face = action.on_block_face.unwrap_or(0).clamp(0, 5);
-                        let chunk = (
-                            pos.0.div_euclid(32),
-                            pos.1.div_euclid(32),
-                            pos.2.div_euclid(32),
-                        );
-                        let index3d = crate::blocks::decor_index3d(pos);
-                        let entries = state.world.decor_entries(chunk);
-                        let mut removed = Vec::new();
-                        let mut remaining = Vec::with_capacity(entries.len());
-                        for (key, id) in entries {
-                            if crate::blocks::decor_index3d_from_key(key) == index3d
-                                && crate::blocks::decor_face_from_key(key) == face
-                            {
-                                removed.push(id);
-                            } else {
-                                remaining.push((key, id));
-                            }
-                        }
+                        let removed =
+                            crate::blocks::break_decor_face(&state, pos, face);
                         if !removed.is_empty() {
-                            let removed_count = removed.len();
-                            state.world.set_decor_entries(chunk, remaining.clone());
-                            let frame: Arc<[u8]> = packets::frame(
-                                &packets::set_decors(
-                                    crate::official::to_chunk_index(chunk.0, chunk.1, chunk.2),
-                                    &remaining,
-                                ),
-                                state.config.compress_packets(),
-                            )
-                            .into();
-                            send_raw_frame(&tx, &frame).await?;
-                            let center = Position {
-                                x: pos.0 as f64 + 0.5,
-                                y: pos.1 as f64 + 0.5,
-                                z: pos.2 as f64 + 0.5,
-                                yaw: 0.0,
-                                pitch: 0.0,
-                            };
-                            state.world.broadcast_around(
-                                center,
-                                96.0,
-                                Arc::clone(&frame),
-                                Some(client_id),
-                            );
-                            if state.config.item_drops {
-                                let base = center;
-                                let mut salt = 0i32;
-                                for id in removed {
-                                    for stack in block_drop_stacks(&state, id) {
-                                        let count = stack.stack_size.unwrap_or(1).max(1);
-                                        for _ in 0..count {
-                                            let mut piece = stack.clone();
-                                            piece.stack_size = Some(1);
-                                            let motion = (
-                                                drop_jitter(pos, salt, 0),
-                                                drop_jitter(pos, salt, 1),
-                                                drop_jitter(pos, salt, 2),
-                                            );
-                                            salt = salt.wrapping_add(1);
-                                            let outcome = state
-                                                .entities
-                                                .spawn_item_unmerged(piece, base, motion);
-                                            if let Some(frame) = outcome.spawn_frame {
-                                                state.world.broadcast_around(
-                                                    outcome.position,
-                                                    64.0,
-                                                    frame,
-                                                    None,
-                                                );
-                                            } else if let Some(frame) = outcome.update_frame {
-                                                state.world.broadcast_around(
-                                                    outcome.position,
-                                                    64.0,
-                                                    frame,
-                                                    None,
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                             debug!(
                                 "client {client_id} broke {} decor(s) at {}/{}/{} face {face}",
-                                removed_count, pos.0, pos.1, pos.2
+                                removed.len(),
+                                pos.0,
+                                pos.1,
+                                pos.2
                             );
                         }
                     }
@@ -5318,6 +5316,27 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                 )
                                 .await?
                                 {
+                                    continue;
+                                }
+                                if try_microblock_decor_interaction(
+                                    &state,
+                                    &handle,
+                                    pos,
+                                    interaction.on_block_face,
+                                ) {
+                                    continue;
+                                }
+                                if handle.shift_key()
+                                    && crate::extra::try_place_pile(
+                                        &state,
+                                        &handle,
+                                        pos,
+                                        interaction.on_block_face,
+                                    )
+                                {
+                                    continue;
+                                }
+                                if crate::extra::try_block_special(&state, &handle, pos) {
                                     continue;
                                 }
                                 if try_station_interaction(
@@ -9164,7 +9183,8 @@ async fn grant_block_drops_scaled(
     let dead_multiplier = dead_drops.as_ref().map(|(_, mul)| *mul).unwrap_or(1.0);
     let drops = match dead_drops {
         Some((drops, _)) => drops,
-        None => block_drop_stacks_with_tool(state, block_id, held_tool(state, player)),
+        None => crate::extra::block_break_drops(state, pos)
+            .unwrap_or_else(|| block_drop_stacks_with_tool(state, block_id, held_tool(state, player))),
     };
     if drops.is_empty() {
         return Ok(());
@@ -9287,7 +9307,7 @@ async fn grant_block_drops_scaled(
     Ok(())
 }
 
-fn held_tool(state: &ServerState, player: &PlayerHandle) -> Option<i32> {
+pub(crate) fn held_tool(state: &ServerState, player: &PlayerHandle) -> Option<i32> {
     let inventory = player.inventory();
     let stack = inventory.active_stack()?;
     if stack.item_class != Some(1) {
@@ -10436,7 +10456,7 @@ fn stack_liquid_content(stack: &proto::ItemStack) -> Option<proto::ItemStack> {
     })
 }
 
-fn set_stack_liquid_content(stack: &mut proto::ItemStack, content: Option<proto::ItemStack>) {
+pub(crate) fn set_stack_liquid_content(stack: &mut proto::ItemStack, content: Option<proto::ItemStack>) {
     let mut tree = decode_stack_attributes(stack).unwrap_or_default();
     tree.retain(|(key, _)| key != "contents");
     if let Some(content) = content {
@@ -12985,6 +13005,61 @@ pub(crate) fn ensure_station_for_block(
         state.stations.ensure_block(pos, "Waterwheel", code);
         return Some(kind);
     }
+    // Grown fruiting bushes store a `Generic` entity class but still carry
+    // the `BEBehaviorFruitingBush` growth/fruiting state.
+    if code.starts_with("fruitingbush-") && !code.starts_with("fruitingbushcutting-") {
+        let kind = crate::stations::StationKind::Extra;
+        if let Some(station) = state.stations.station(pos) {
+            let mut data = station.data();
+            if data.entity_class.is_empty() || data.entity_class == "Generic" {
+                data.entity_class = "WildFruitingBush".to_string();
+                crate::extra::configure_new(&mut data, "WildFruitingBush", code);
+            }
+            drop(data);
+            return Some(kind);
+        }
+        let edited = state.world.edited_block(pos).is_some();
+        if !edited {
+            if let Some(entity) = state
+                .world
+                .official()
+                .and_then(|official| official.block_entity_at(pos))
+            {
+                if state
+                    .stations
+                    .adopt(pos, "WildFruitingBush", code, assets, &entity)
+                    .is_some()
+                {
+                    return Some(kind);
+                }
+            }
+        }
+        state
+            .stations
+            .ensure_block(pos, "WildFruitingBush", code);
+        return Some(kind);
+    }
+    if code.starts_with("smallberrybush-") || code.starts_with("bigberrybush-") {
+        let kind = crate::stations::StationKind::Extra;
+        if state.stations.station(pos).is_none() {
+            let edited = state.world.edited_block(pos).is_some();
+            if !edited {
+                if let Some(entity) = state
+                    .world
+                    .official()
+                    .and_then(|official| official.block_entity_at(pos))
+                {
+                    state
+                        .stations
+                        .adopt(pos, "BerryBush", code, assets, &entity);
+                }
+            }
+            if state.stations.station(pos).is_none() {
+                state.stations.ensure_block(pos, "BerryBush", code);
+            }
+        }
+        return Some(kind);
+    }
     if block.blockclass.as_deref() == Some("BlockCreativeRotor") {
         let kind = crate::stations::StationKind::CreativeRotor;
         if state.stations.station(pos).is_some() {
@@ -13032,6 +13107,9 @@ pub(crate) fn ensure_station_for_block(
         if data.kind != kind {
             data.kind = kind;
             data.entity_class = classname.to_string();
+            if kind == crate::stations::StationKind::Extra {
+                crate::extra::configure_new(&mut data, classname, code);
+            }
             data.direct = matches!(
                 kind,
                 crate::stations::StationKind::ToolRack | crate::stations::StationKind::DisplayCase
@@ -13039,6 +13117,10 @@ pub(crate) fn ensure_station_for_block(
             if kind.slot_count() > 0 {
                 data.inventory.resize(kind.slot_count(), None);
             }
+        }
+        if kind == crate::stations::StationKind::Extra && data.entity_class.is_empty() {
+            data.entity_class = classname.to_string();
+            crate::extra::configure_new(&mut data, classname, code);
         }
         if kind == crate::stations::StationKind::AnvilPart {
             let has_top = data.inventory.get(2).is_some_and(Option::is_some);
@@ -13105,6 +13187,7 @@ pub(crate) fn ensure_station_for_block(
                 | crate::stations::StationKind::DisplayCase
                 | crate::stations::StationKind::Clutch
                 | crate::stations::StationKind::Transmission
+                | crate::stations::StationKind::Extra
         )
     {
         state.stations.ensure_block(pos, classname, code);
@@ -13275,6 +13358,21 @@ pub(crate) fn give_station_stack(
         }
     }
     stack_size > 0
+}
+
+/// `EntityBlockFalling.DropItems`: a falling block that could not be placed
+/// drops its configured block drops at the final position.
+pub(crate) fn drop_falling_block_items(
+    state: &ServerState,
+    pos: (i32, i32, i32),
+    block_id: i32,
+) {
+    if !state.config.item_drops {
+        return;
+    }
+    for stack in block_drop_stacks(state, block_id) {
+        spawn_station_drop(state, stack, pos, true);
+    }
 }
 
 pub(crate) fn spawn_station_drop(
@@ -22398,6 +22496,35 @@ async fn try_coverable_interaction(
     Ok(true)
 }
 
+/// `BlockEntityChisel.Interact`: right-clicking a decorated chiseled block
+/// with a knife removes the decor on the selected face and drops it.
+fn try_microblock_decor_interaction(
+    state: &ServerState,
+    player: &PlayerHandle,
+    pos: (i32, i32, i32),
+    face: Option<i32>,
+) -> bool {
+    let Some(micro) = state.world.microblock_at(pos) else {
+        return false;
+    };
+    if held_tool(state, player) != Some(0) {
+        return false;
+    }
+    let Some(face) = face.map(|face| face.clamp(0, 5)) else {
+        return false;
+    };
+    let slot = crate::blocks::microblock_decor_slot(face, micro.rotation);
+    let old = micro
+        .decor_ids
+        .as_ref()
+        .and_then(|ids| ids.get(slot).copied())
+        .unwrap_or(0);
+    if old == 0 {
+        return false;
+    }
+    !crate::blocks::break_decor_face(state, pos, face).is_empty()
+}
+
 async fn try_station_interaction(
     state: &Arc<ServerState>,
     player: &PlayerHandle,
@@ -22513,6 +22640,13 @@ async fn try_station_interaction(
         }
         crate::stations::StationKind::Bucket => try_bucket_interaction(state, player, pos).await,
         crate::stations::StationKind::WateringCan => Ok(false),
+        crate::stations::StationKind::Extra => Ok(crate::extra::interact(
+            state,
+            player,
+            pos,
+            hit,
+            selection_box,
+        )),
         crate::stations::StationKind::CookedContainer => {
             Ok(try_meal_block_interaction(state, player, pos, kind))
         }
@@ -43261,4 +43395,184 @@ mod tests {
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn decor_places_on_a_face_and_breaks_drops_it() {
+        let (state, dir) = real_asset_state("decor-face");
+        let assets = state.assets.as_ref().unwrap();
+        let rock = assets
+            .block_by_code("rock-granite")
+            .and_then(|block| block.block_id)
+            .expect("granite");
+        let linen = assets
+            .block_by_code("linen-normal-down")
+            .and_then(|block| block.block_id)
+            .expect("linen decor");
+        let pos = (0, 100, 0);
+        state.world.set_block(pos, rock);
+        assert!(matches!(
+            crate::blocks::try_place_decor(&state, pos, 4, false, 0.0, None, linen, true),
+            crate::blocks::DecorPlaceResult::Placed
+        ));
+        let chunk = (0, 3, 0);
+        let entries = state.world.decor_entries(chunk);
+        assert!(entries.iter().any(|(key, id)| {
+            *id == linen
+                && crate::blocks::decor_index3d_from_key(*key)
+                    == crate::blocks::decor_index3d(pos)
+                && crate::blocks::decor_face_from_key(*key) == 4
+        }));
+        let removed = crate::blocks::break_decor_face(&state, pos, 4);
+        assert_eq!(removed, vec![linen]);
+        assert!(!state
+            .world
+            .decor_entries(chunk)
+            .iter()
+            .any(|(key, _)| crate::blocks::decor_index3d_from_key(*key)
+                == crate::blocks::decor_index3d(pos)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn decor_replaces_the_existing_face_decor() {
+        let (state, dir) = real_asset_state("decor-replace");
+        let assets = state.assets.as_ref().unwrap();
+        let rock = assets
+            .block_by_code("rock-granite")
+            .and_then(|block| block.block_id)
+            .expect("granite");
+        let wool = assets
+            .block_by_code("wool-white-down")
+            .and_then(|block| block.block_id)
+            .expect("wool decor");
+        let linen = assets
+            .block_by_code("linen-normal-down")
+            .and_then(|block| block.block_id)
+            .expect("linen decor");
+        let pos = (1, 100, 0);
+        state.world.set_block(pos, rock);
+        assert!(matches!(
+            crate::blocks::try_place_decor(&state, pos, 4, false, 0.0, None, linen, true),
+            crate::blocks::DecorPlaceResult::Placed
+        ));
+        assert!(matches!(
+            crate::blocks::try_place_decor(&state, pos, 4, false, 0.0, None, wool, true),
+            crate::blocks::DecorPlaceResult::Placed
+        ));
+        let entries = state.world.decor_entries((0, 3, 0));
+        let matching: Vec<i32> = entries
+            .into_iter()
+            .filter(|(key, _)| {
+                crate::blocks::decor_index3d_from_key(*key)
+                    == crate::blocks::decor_index3d(pos)
+                    && crate::blocks::decor_face_from_key(*key) == 4
+            })
+            .map(|(_, id)| id)
+            .collect();
+        assert_eq!(matching, vec![wool]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn item_pile_constructs_with_the_held_stack_and_takes_it_back() {
+        let (state, dir) = real_asset_state("item-pile");
+        let assets = state.assets.as_ref().unwrap();
+        let rock = assets
+            .block_by_code("rock-granite")
+            .and_then(|block| block.block_id)
+            .expect("granite");
+        let ingot = assets
+            .item_by_code("ingot-copper")
+            .and_then(|item| item.item_id)
+            .expect("copper ingot");
+        let base = (0, 100, 0);
+        state.world.set_block(base, rock);
+        let player = test_player_handle(&state, 1, 1, "Piler", "piler-uid");
+        player.with_inventory(|inventory| {
+            inventory.hotbar[0] = Some(proto::ItemStack {
+                item_class: Some(1),
+                item_id: Some(ingot),
+                stack_size: Some(8),
+                attributes: None,
+            });
+            inventory.active_slot = 0;
+        });
+        assert!(crate::extra::try_place_pile(
+            &state,
+            &player,
+            base,
+            Some(4)
+        ));
+        let pile_pos = (0, 101, 0);
+        let id = crate::blocks::effective_block_id(&state, pile_pos);
+        assert_ne!(id, 0, "the pile block should be placed");
+        let station = state.stations.station(pile_pos).expect("pile station");
+        assert_eq!(station.data().entity_class, "IngotPile");
+        assert_eq!(
+            station.data().inventory[0]
+                .as_ref()
+                .and_then(|stack| stack.stack_size),
+            Some(1)
+        );
+        player.with_inventory(|inventory| inventory.hotbar[0] = None);
+        assert!(crate::extra::interact(
+            &state,
+            &player,
+            pile_pos,
+            None,
+            None
+        ));
+        assert_eq!(
+            crate::blocks::effective_block_id(&state, pile_pos),
+            0,
+            "taking the last ingot removes the pile"
+        );
+        assert!(
+            state
+                .entities
+                .item_count()
+                > 0
+                || player
+                    .inventory()
+                    .hotbar
+                    .iter()
+                    .flatten()
+                    .any(|stack| stack.item_id == Some(ingot)),
+            "the taken ingot should go to the player or the ground"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn transient_egg_decays_to_air() {
+        let (state, dir) = real_asset_state("transient-egg");
+        let assets = state.assets.as_ref().unwrap();
+        let egg = assets
+            .block_by_code("egg-chicken-1")
+            .and_then(|block| block.block_id)
+            .expect("egg block");
+        let pos = (0, 100, 0);
+        state.world.set_block(pos, egg);
+        assert!(crate::session::ensure_station_for_block(&state, pos).is_some());
+        crate::extra::update_tree(&state, pos, |tree| {
+            tree.iter_mut().for_each(|(key, value)| {
+                if key == "transitionHoursLeft" {
+                    *value = crate::treeattr::Attr::Double(0.0);
+                }
+            });
+            if !tree.iter().any(|(key, _)| key == "transitionHoursLeft") {
+                tree.push((
+                    "transitionHoursLeft".to_string(),
+                    crate::treeattr::Attr::Double(0.0),
+                ));
+            }
+        });
+        crate::extra::step(&state, 0.1);
+        assert_eq!(
+            crate::blocks::effective_block_id(&state, pos),
+            0,
+            "the egg should convert to air after its timer"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
 }

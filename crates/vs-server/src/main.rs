@@ -44,6 +44,7 @@ mod projectiles;
 mod debugmap;
 mod devastation;
 mod dimensions;
+mod extra;
 mod raytrace;
 mod relight;
 mod repair;
@@ -1939,6 +1940,9 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
             for landing in step.pile_landings {
                 crate::session::land_falling_coal_pile(&generic_state, landing);
             }
+            for (pos, block_id) in step.falling_drops {
+                crate::session::drop_falling_block_items(&generic_state, pos, block_id);
+            }
             for (pos, damage) in step.impacts {
                 for player in generic_state.world.players() {
                     if !player.alive.load(std::sync::atomic::Ordering::Acquire) {
@@ -2025,6 +2029,7 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
             let mut changed = station_state
                 .stations
                 .step(&station_state.world, assets, 0.1);
+            changed.extend(crate::extra::step(&station_state, 0.1));
             changed.extend(
                 station_state
                     .stations

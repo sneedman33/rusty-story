@@ -398,6 +398,9 @@ pub struct GenericStep {
     /// Falling coal piles that landed (`OnFallOnto` merge, placement or
     /// dropped contents).
     pub pile_landings: Vec<PileLanding>,
+    /// `EntityBlockFalling.DropItems` when the landing cell is blocked: the
+    /// dropped block id at the final position.
+    pub falling_drops: Vec<((i32, i32, i32), i32)>,
 }
 
 /// The coal pile block entity tree a falling pile carries
@@ -2471,6 +2474,7 @@ impl GenericEntityManager {
             block_edits: Vec::new(),
             impacts: Vec::new(),
             pile_landings: Vec::new(),
+            falling_drops: Vec::new(),
         };
         let entities: Vec<Arc<GenericEntity>> = self
             .entities
@@ -2754,6 +2758,7 @@ impl GenericEntityManager {
                     }
                 }
                 let mut placed_pos = None;
+                let mut falling_block_id = None;
                 if let (Some(block_code), Some(assets)) =
                     (entity.block_code.as_deref(), self.assets.as_deref())
                 {
@@ -2762,6 +2767,7 @@ impl GenericEntityManager {
                         .and_then(|block| block.block_id)
                         .filter(|id| *id > 0)
                     {
+                        falling_block_id = Some(block_id);
                         let pos = (
                             next.x.floor() as i32,
                             next.y.floor() as i32,
@@ -2800,6 +2806,9 @@ impl GenericEntityManager {
                     }
                 }
                 if placed_pos.is_none() {
+                    if let Some(block_id) = falling_block_id {
+                        result.falling_drops.push((falling_pos, block_id));
+                    }
                     if let Some(pile) = pile {
                         result.pile_landings.push(PileLanding {
                             pos: falling_pos,
