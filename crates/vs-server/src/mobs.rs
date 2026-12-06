@@ -3057,6 +3057,48 @@ impl MobManager {
         }
     }
 
+    /// `ModSystemDevastationEffects.DevaLocationPresent/Past` for the erel's
+    /// dimension; worlds without a devastation story location fall back to
+    /// the erel's spawn point.
+    fn erel_tower(&self, position: Position, home: Position) -> Position {
+        let dimension = crate::dimensions::dimension_of_y(position.y);
+        match self.world.deva_location(dimension) {
+            Some((x, y, z)) => Position { x, y, z, yaw: 0.0, pitch: 0.0 },
+            None => home,
+        }
+    }
+
+    /// `EntityErel.ChangeDimension` side effects followed by
+    /// `Timeswitch.ChangeEntityDimensionOnClient`.
+    fn erel_change_dimension(&self, entity_id: i64, from: crate::ai::geom::Vec3d, dimension: i32) {
+        let old = crate::dimensions::dimension_of_y(from.y);
+        if old != dimension {
+            // `spawnTeleportParticles(Pos)`: `Pos.Y` is dimension-less, the
+            // second burst is shifted into the old dimension.
+            let local = crate::dimensions::local_y(from.y);
+            for y in [local, local + old as f64 * crate::dimensions::DIMENSION_HEIGHT] {
+                let at = Position { x: from.x, y, z: from.z, yaw: 0.0, pitch: 0.0 };
+                let data = crate::timeswitch::teleport_particles(
+                    from.x,
+                    y,
+                    from.z,
+                    crate::timeswitch::EREL_TELEPORT_PARTICLES,
+                );
+                let frame = packets::frame(&packets::spawn_particles("simple", data), self.compress);
+                self.world.broadcast_around(at, 128.0, frame.into(), None);
+                let sound = packets::sound("sounds/effect/timeswitch", from.x, y, from.z, 1.0, 128.0, 1.0, 0);
+                let frame = packets::frame(&sound, self.compress);
+                self.world.broadcast_around(at, 128.0, frame.into(), None);
+            }
+        }
+        let packet = packets::custom_packet(
+            crate::timeswitch::CHANNEL_ID,
+            1,
+            crate::timeswitch::encode_dimension_switch(entity_id, dimension),
+        );
+        self.world.broadcast(&packet, None);
+    }
+
     fn play_sound_path(&self, path: &str, position: Position, range: f32) {
         let path = if path.starts_with("sounds/") {
             path.to_string()
@@ -3183,7 +3225,12 @@ impl MobManager {
             .set_task_enabled("flydiveattack", at_boss_fight_area);
         ai.tasks
             .set_task_enabled("firefeathersattack", at_boss_fight_area);
-        let distance_sq = dx * dx + (position.y - home.y).powi(2) + dz * dz;
+        // `distanceToTower()`: `Pos.DistanceTo(loc)` (internal Y) against the
+        // present or past devastation location for the erel's dimension.
+        let tower = self.erel_tower(position, home);
+        let distance_sq = (position.x - tower.x).powi(2)
+            + (position.y - tower.y).powi(2)
+            + (position.z - tower.z).powi(2);
         if distance_sq > 600.0 * 600.0 {
             for code in [
                 "flyswoopattack",
@@ -3194,7 +3241,8 @@ impl MobManager {
                 ai.pending_stop_codes.push(code.to_string());
             }
         }
-        let show_healthbar = position.y > home.y + 70.0;
+        // `Pos.InternalY > loc.Y + 70`.
+        let show_healthbar = position.y > tower.y + 70.0;
         if show_healthbar != runtime.behavior.show_healthbar {
             runtime.behavior.show_healthbar = show_healthbar;
             changed = true;
@@ -3284,7 +3332,7 @@ impl MobManager {
             // point is protected (the erel is only killable through its
             // scripted story fight).
             let position = mob.position();
-            let tower = runtime.home;
+            let tower = self.erel_tower(position, runtime.home);
             let dist_sq = (position.x - tower.x).powi(2)
                 + (position.y - tower.y).powi(2)
                 + (position.z - tower.z).powi(2);
@@ -5600,6 +5648,20 @@ impl MobManager {
             .iter()
             .flatten()
             .any(|stack| predicate(&stack.into()))
+    }
+
+    /// The rideable creature this client is mounted on, if any.
+    pub fn mounted_by_client(&self, client_id: i32) -> Option<i64> {
+        self.mobs
+            .read()
+            .expect("mobs lock")
+            .values()
+            .find(|mob| {
+                mob.runtime
+                    .try_lock()
+                    .is_ok_and(|runtime| runtime.behavior.mounted_by == Some(client_id))
+            })
+            .map(|mob| mob.entity_id)
     }
 
     /// `EntityBehaviorRideable`/`Seatable`: mount a tamed animal.

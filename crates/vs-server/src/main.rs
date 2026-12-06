@@ -42,6 +42,7 @@ mod persistence;
 mod positions;
 mod projectiles;
 mod debugmap;
+mod dimensions;
 mod raytrace;
 mod relight;
 mod repair;
@@ -56,6 +57,7 @@ mod spoilage;
 mod stations;
 mod storms;
 mod support_beams;
+mod timeswitch;
 mod survival;
 mod trading;
 mod treeattr {
@@ -950,6 +952,21 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
     }
     if let Some(handle) = worldgen_handle {
         state.chunks.set_worldgen(handle);
+    }
+    if !config.replay_world {
+        // `Timeswitch.StartServerSide`/`OnSaveGameLoaded` and the worldgen
+        // `SetPos` at the devastation area, then `PlayerEntryCheck` every
+        // 500 ms.
+        state.timeswitch.init(&state).await;
+        let timeswitch_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(500));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                timeswitch_state.timeswitch.tick(&timeswitch_state).await;
+            }
+        });
     }
     if config.flat_world && !config.replay_world {
         // Vanilla registers `GenMaps` for superflat too: flat worlds get real

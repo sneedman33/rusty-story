@@ -16,8 +16,12 @@
 //! Chunks written with chunk data version 0 (deflate, flat `ushort` arrays)
 //! or 1 are upgraded like `ServerChunk.UpdateForVersion` on load.
 //!
-//! missing feature: non-overworld dimensions and modded block/item classes
-//! are not imported. See `docs/missing-features.md`.
+//! Chunks of every dimension are loaded under their internal chunk Y
+//! (`cy + dimension * 1024`); entities of the normal world and the
+//! timeswitch past keep their internal Y.
+//!
+//! missing feature: mini-dimension (WorldEdit/vehicle) entities and modded
+//! block/item classes are not imported. See `docs/missing-features.md`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
@@ -84,6 +88,8 @@ pub struct StoryLocationInfo {
     pub rock_block_code: Option<String>,
     pub did_generate: bool,
     pub skip_generation_flags: HashMap<i32, i32>,
+    /// `StoryStructureLocation.DidGenerateAdditional` (timeswitch past).
+    pub did_generate_additional: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -998,8 +1004,10 @@ impl OfficialWorld {
         for row in rows {
             let index = row.context("read official chunk key")? as u64;
             let (cx, cy, cz, dimension) = from_chunk_index(index);
+            // Other dimensions (the timeswitch past, mini-dimensions) share
+            // the chunk table and are keyed by internal chunk Y.
+            chunk_keys.insert((cx, cy + dimension * 1024, cz));
             if dimension == 0 {
-                chunk_keys.insert((cx, cy, cz));
                 chunk_columns.insert((cx, cz));
             }
         }
@@ -1145,6 +1153,24 @@ impl OfficialWorld {
             .contains(&(chunk_x, chunk_z))
     }
 
+    /// Make chunks written by the timeswitch generator visible to
+    /// `has_chunk`/`chunk_fields`. Dimension-0 keys also mark their column.
+    pub fn register_chunk_keys(&self, keys: impl IntoIterator<Item = ChunkKey>) {
+        let mut chunk_keys = self.chunk_keys.write().expect("official chunk keys lock");
+        let mut chunk_columns = self
+            .chunk_columns
+            .write()
+            .expect("official chunk columns lock");
+        let mut cache = self.chunks.write().expect("official chunk cache lock");
+        for key in keys {
+            chunk_keys.insert(key);
+            cache.entries.remove(&key);
+            if (0..crate::dimensions::DIMENSION_CHUNKS).contains(&key.1) {
+                chunk_columns.insert((key.0, key.2));
+            }
+        }
+    }
+
     /// Forget deleted columns after `/wgen del` removed their save rows.
     pub fn forget_columns(&self, columns: &[(i32, i32)]) {
         let deleted: HashSet<(i32, i32)> = columns.iter().copied().collect();
@@ -1271,10 +1297,7 @@ impl OfficialWorld {
                 let data: Vec<u8> = row.get(1)?;
                 if let Ok(saved) = SaveChunkProto::decode(data.as_slice()) {
                     if !saved.entities.is_empty() {
-                        let (x, y, z, dimension) = from_chunk_index(position as u64);
-                        if dimension == 0 {
-                            keys.insert((x, y, z));
-                        }
+                        keys.insert(internal_chunk_key(position as u64));
                     }
                 }
             }
@@ -2110,6 +2133,7 @@ impl OfficialWorld {
                     rock_block_code: location.rock_block_code.filter(|code| !code.is_empty()),
                     did_generate: location.did_generate.unwrap_or(false),
                     skip_generation_flags: location.skip_generation_flags,
+                    did_generate_additional: location.did_generate_additional.unwrap_or(false),
                 })
             })
             .collect()
@@ -3098,10 +3122,11 @@ fn decode_imported_entity(world: &OfficialWorld, data: &[u8]) -> Option<Imported
         None
     };
     world.remap_tree(&mut watched);
-    let dimension = (raw_y as i32).div_euclid(32_768);
-    if dimension != 0 {
-        // The Rust server only loads the overworld; do not import entities
-        // from other dimensions at a clamped overworld height.
+    // The saved Y is `InternalY`; the server keeps entity positions in the
+    // same internal coordinates. Mini-dimension entities (WorldEdit
+    // previews, vehicle sub-worlds) have no host on this server.
+    let dimension = crate::dimensions::dimension_of_y(raw_y);
+    if dimension != crate::dimensions::NORMAL_WORLD && dimension != crate::dimensions::ALT_WORLD {
         return None;
     }
     let y = raw_y;
@@ -3879,10 +3904,26 @@ fn remap_layer(layer: Option<&[u8]>, inverse: &[i32]) -> Vec<u8> {
     out
 }
 
+/// Vanilla `ChunkPos.ToChunkIndex(x, y, z, dim)` for an internal chunk Y
+/// (`cy + dimension * 1024`, the layout the server keys chunks by).
 pub fn to_chunk_index(x: i32, y: i32, z: i32) -> u64 {
-    ((x as i64 as u64) & 0x3f_ffff)
+    let dimension = y.div_euclid(1024);
+    let local_y = y.rem_euclid(1024);
+    let mut index = ((x as i64 as u64) & 0x3f_ffff)
         | (((z as i64 as u64) & 0x3f_ffff) << 27)
-        | (((y as u64) & 0x1ff) << 54)
+        | (((local_y as u64) & 0x3ff) << 54);
+    if dimension != 0 {
+        index |= ((dimension as u64) & 31) << 22;
+        index |= ((dimension as u64) & 992) << 44;
+    }
+    index
+}
+
+/// The internal chunk key (`cy + dimension * 1024`) a saved chunk row is
+/// stored under.
+pub fn internal_chunk_key(index: u64) -> (i32, i32, i32) {
+    let (x, y, z, dimension) = from_chunk_index(index);
+    (x, y + dimension * 1024, z)
 }
 
 pub fn from_chunk_index(index: u64) -> (i32, i32, i32, i32) {
@@ -5006,6 +5047,13 @@ mod tests {
         let index = to_chunk_index(512_000 / 32, 3, 512_000 / 32);
         let (x, y, z, dimension) = from_chunk_index(index);
         assert_eq!((x, y, z, dimension), (16_000, 3, 16_000, 0));
+        // Dimension 2 (the timeswitch past) at internal chunk Y 2048 + 5.
+        let index = to_chunk_index(16_000, 2048 + 5, 16_001);
+        assert_eq!(from_chunk_index(index), (16_000, 5, 16_001, 2));
+        assert_eq!(index & (31 << 22), 2 << 22);
+        assert_eq!(internal_chunk_key(index), (16_000, 2053, 16_001));
+        let index = to_chunk_index(1, 33 * 1024 + 7, 1);
+        assert_eq!(from_chunk_index(index), (1, 7, 1, 33));
     }
 
     #[test]

@@ -7,7 +7,25 @@
 use crate::ai::geom::{angle_rad_distance, Vec3d};
 use crate::ai::pathfind::Callbacks;
 use crate::ai::{Distribution, NatFloat};
-use crate::ai::task::{AiAction, AiTask, Cfg, Cx, Targetable, TaskBase};
+use crate::ai::task::{project_to_dimension, AiAction, AiTask, Cfg, Cx, Targetable, TaskBase};
+use crate::dimensions::{dimension_of_y, local_y, DIMENSION_BLOCKS};
+
+/// `entity.Pos.Dimension`.
+fn dimension(cx: &Cx<'_, '_>) -> i32 {
+    dimension_of_y(cx.me.phys.pos.y)
+}
+
+/// `EntityPos.XYZ`: the dimension-less position vanilla does its maths on.
+fn local(pos: Vec3d) -> Vec3d {
+    Vec3d::new(pos.x, local_y(pos.y), pos.z)
+}
+
+/// `EntityErel.ChangeDimension(dim)` + `ChangeEntityDimensionOnClient`.
+fn change_dimension(cx: &mut Cx<'_, '_>, dim: i32) {
+    let from = cx.me.phys.pos;
+    cx.me.phys.pos = project_to_dimension(from, dim);
+    cx.w.emit(cx.me.id, AiAction::ChangeDimension { from, dimension: dim });
+}
 
 /// `AiTaskFlyWander`.
 pub struct FlyWander {
@@ -58,7 +76,10 @@ impl FlyWander {
             terrain += 1;
             tries -= 1;
         }
-        self.desired_y = f64::from(terrain) + f64::from(self.height);
+        // Vanilla compares this with the dimension-less `Pos.Y`; the body
+        // keeps internal Y.
+        self.desired_y = f64::from(terrain) + f64::from(self.height)
+            + f64::from(DIMENSION_BLOCKS * dimension(cx));
     }
 
     /// Shared with `AiTaskFlyLeave`.
@@ -174,11 +195,15 @@ impl FlyCircle {
         let pos = cx.me.phys.pos;
         let mut terrain = cx.w.env.terrain_height(pos.x as i32, pos.z as i32);
         let mut tries = 10;
-        while tries > 0 && cx.w.ba.block(pos.x as i32, terrain, pos.z as i32, crate::ai::blocks::Layer::FluidOrSolid).is_liquid {
+        // `dim = 32768 * entity.Pos.Dimension` on the liquid probe.
+        let dim = DIMENSION_BLOCKS * dimension(cx);
+        while tries > 0 && cx.w.ba.block(pos.x as i32, terrain + dim, pos.z as i32, crate::ai::blocks::Layer::FluidOrSolid).is_liquid {
             terrain += 1;
             tries -= 1;
         }
-        self.desired_y = f64::from(terrain) + f64::from(self.height);
+        // `desiredYPos` is compared with the dimension-less `Pos.Y`; the
+        // body keeps internal Y, so the target height carries the offset.
+        self.desired_y = f64::from(terrain) + f64::from(self.height) + f64::from(dim);
     }
 
     pub fn set_center(&mut self, center: Vec3d) {
@@ -222,6 +247,10 @@ impl AiTask for FlyCircle {
 
     fn continue_execute(&mut self, cx: &mut Cx<'_, '_>, dt: f32) -> bool {
         if !self.base.is_in_valid_day_time_hours(cx, false) {
+            return false;
+        }
+        // `(int)CenterPos.Y / 32768 != entity.Pos.Dimension`.
+        if (self.center.y as i32) / DIMENSION_BLOCKS != dimension(cx) {
             return false;
         }
         if cx.me.phys.on_ground || cx.w.rng.next_double() < 0.03 {
@@ -335,6 +364,7 @@ impl AiTask for FlyCircleIfEntity {
         let dx = target.pos.x - center.x;
         let dz = target.pos.z - center.z;
         dx * dx + dz * dz <= f64::from(self.seeking_range_hor * self.seeking_range_hor)
+            && dimension_of_y(target.pos.y) == dimension(cx)
     }
 }
 
@@ -391,9 +421,11 @@ pub struct FlyCircleTarget {
 
 impl FlyCircleTarget {
     pub fn new(base: TaskBase, c: &Cfg<'_>) -> Self {
+        let mut t = Targetable::new(c, false);
+        t.dimension_corrected = true;
         Self {
             circle: FlyCircle::new(base, c),
-            t: Targetable::new(c, false),
+            t,
             seeking_range_hor: c.f32("seekingRangeHor", 25.0),
             seeking_range_ver: c.f32("seekingRangeVer", 25.0),
             cooldown_ms: i64::from(c.i32("cooldownMs", 1000)),
@@ -411,17 +443,22 @@ impl FlyCircleTarget {
             .ahead((sel.x_size() / 2.0) as f64, 0.0, cx.me.phys.yaw);
         let range = self.seeking_range_hor;
         let cxr: &Cx<'_, '_> = cx;
-        self.t.target_entity = cxr.w.nearest_entity_around(
-            pos,
-            range,
-            self.seeking_range_ver,
-            |view| {
+        let find = |pos: Vec3d| {
+            cxr.w.nearest_entity_around(pos, range, self.seeking_range_ver, |view| {
                 self.t.is_targetable(cxr, view, range, true)
                     && self
                         .t
                         .has_direct_contact(cxr, view, range, self.seeking_range_ver)
-            },
-        );
+            })
+        };
+        let mut found = find(pos);
+        if found.is_none() {
+            // `pos.Y += dimensionOffset(CurrentDimension, OtherDimension)`.
+            let current = dimension(cxr);
+            let other = if current != 0 { 0 } else { crate::dimensions::ALT_WORLD };
+            found = find(pos.offset(0.0, f64::from((other - current) * DIMENSION_BLOCKS), 0.0));
+        }
+        self.t.target_entity = found;
     }
 }
 
@@ -455,6 +492,10 @@ impl AiTask for FlyCircleTarget {
     }
 
     fn start_execute(&mut self, cx: &mut Cx<'_, '_>) {
+        // `timeSwitchToNormalWorld()`.
+        if dimension(cx) != 0 {
+            change_dimension(cx, 0);
+        }
         let center = self
             .t
             .target_entity
@@ -462,7 +503,8 @@ impl AiTask for FlyCircleTarget {
             .map(|target| target.pos);
         self.circle.start_execute(cx);
         if let Some(center) = center {
-            self.circle.set_center(center);
+            // `CenterPos.Y += dimensionOffset(TargetDimension, CurrentDimension)`.
+            self.circle.set_center(project_to_dimension(center, dimension(cx)));
         }
     }
 
@@ -470,7 +512,8 @@ impl AiTask for FlyCircleTarget {
         let Some(target) = self.t.target_entity.and_then(|id| cx.w.view(id).cloned()) else {
             return false;
         };
-        self.circle.set_center(target.pos);
+        self.circle
+            .set_center(project_to_dimension(target.pos, dimension(cx)));
         self.circle.continue_execute(cx, dt)
     }
 }
@@ -864,6 +907,25 @@ impl FlySwoopAttack {
             .pos
             .offset(0.0, target.selection_box.y2 as f64, 0.0)
     }
+
+    /// `getSwoopPath`: vanilla sets `Dimension = 0` on a copy of the
+    /// target's position and on `entity.Pos` itself (not a copy), so
+    /// computing a path also moves the erel into the normal world.
+    fn path(
+        &self,
+        cx: &mut Cx<'_, '_>,
+        target: &crate::ai::task::EntityView,
+        simplified_out: bool,
+    ) -> Vec<Vec3d> {
+        cx.me.phys.pos = project_to_dimension(cx.me.phys.pos, 0);
+        swoop_path(
+            cx.me.phys.pos,
+            self.begin_attack_pos,
+            project_to_dimension(Self::target_pos(target), 0),
+            self.path_length,
+            simplified_out,
+        )
+    }
 }
 
 impl AiTask for FlySwoopAttack {
@@ -925,7 +987,7 @@ impl AiTask for FlySwoopAttack {
         let Some(target) = self.t.target_entity.and_then(|id| cx.w.view(id).cloned()) else {
             return false;
         };
-        if cx.me.phys.pos.y - target.pos.y <= f64::from(self.min_vertical_distance)
+        if local_y(cx.me.phys.pos.y) - local_y(target.pos.y) <= f64::from(self.min_vertical_distance)
             || cx
                 .me
                 .phys
@@ -937,13 +999,7 @@ impl AiTask for FlySwoopAttack {
             return false;
         }
         self.begin_attack_pos = cx.me.phys.pos;
-        let path = swoop_path(
-            cx.me.phys.pos,
-            self.begin_attack_pos,
-            Self::target_pos(&target),
-            self.path_length,
-            false,
-        );
+        let path = self.path(cx, &target, false);
         path_clear(cx, &path)
     }
 
@@ -953,13 +1009,7 @@ impl AiTask for FlySwoopAttack {
             return;
         };
         self.begin_attack_pos = cx.me.phys.pos;
-        self.swoop_path = swoop_path(
-            cx.me.phys.pos,
-            self.begin_attack_pos,
-            Self::target_pos(&target),
-            self.path_length,
-            true,
-        );
+        self.swoop_path = self.path(cx, &target, true);
         cx.me.traverser.follow_route(
             &mut cx.me.phys,
             &mut cx.w.rng,
@@ -987,14 +1037,9 @@ impl AiTask for FlySwoopAttack {
         };
         if self.path_refresh_accum > 1.0
             && self.path_stop_refresh_accum < 5.0
+            && dimension_of_y(target.pos.y) == dimension(cx)
         {
-            let path = swoop_path(
-                cx.me.phys.pos,
-                self.begin_attack_pos,
-                Self::target_pos(&target),
-                self.path_length,
-                true,
-            );
+            let path = self.path(cx, &target, true);
             if path_clear(cx, &path) {
                 self.swoop_path = path.clone();
                 cx.me.traverser.follow_route(
@@ -1009,7 +1054,8 @@ impl AiTask for FlySwoopAttack {
             }
             self.path_refresh_accum = 0.0;
         }
-        let distance = cx.me.phys.pos.distance_to(target.pos);
+        // `distanceToTarget()` uses the dimension-less `Pos.Y`.
+        let distance = local(cx.me.phys.pos).distance_to(local(target.pos));
         if distance > f64::from(self.seeking_range_hor.max(self.seeking_range_ver) * 2.0) {
             return false;
         }
@@ -1182,7 +1228,7 @@ impl AiTask for FlyDiveAttack {
         let Some(target) = self.t.target_entity.and_then(|id| cx.w.view(id).cloned()) else {
             return false;
         };
-        cx.me.phys.pos.y - target.pos.y > 9.0
+        local_y(cx.me.phys.pos.y) - local_y(target.pos.y) > 9.0
             && cx
                 .me
                 .phys
@@ -1194,7 +1240,9 @@ impl AiTask for FlyDiveAttack {
 
     fn start_execute(&mut self, cx: &mut Cx<'_, '_>) {
         if let Some(target) = self.t.target_entity.and_then(|id| cx.w.view(id).cloned()) {
-            self.target_pos = target.pos;
+            // `targetPos.SetFrom(targetEntity.Pos)` keeps the dimension-less
+            // Y, which vanilla compares with the erel's own `Pos.Y`.
+            self.target_pos = project_to_dimension(target.pos, dimension(cx));
         }
         self.diving = false;
         self.impacted = false;
@@ -1210,7 +1258,10 @@ impl AiTask for FlyDiveAttack {
         let Some(target) = self.t.target_entity.and_then(|id| cx.w.view(id).cloned()) else {
             return false;
         };
-        self.target_pos = target.pos;
+        // `updateTargetPosition`: only while in the same dimension.
+        if dimension_of_y(target.pos.y) == dimension(cx) {
+            self.target_pos = target.pos;
+        }
         if self.impacted {
             self.impact_seconds += dt;
             cx.me.phys.motion = Vec3d::ZERO;

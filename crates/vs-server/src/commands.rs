@@ -698,6 +698,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         privilege: Some("controlserver"),
     },
     CommandSpec {
+        name: "timeswitch",
+        aliases: &[],
+        usage: "/timeswitch <toggle|start|setpos|copy|relight>",
+        description: "Timeswitch and dimensions switching commands",
+        privilege: Some("controlserver"),
+    },
+    CommandSpec {
         name: "waypoint",
         aliases: &[],
         usage: "/waypoint <deathwp|add|addp|addat|addati|modify|remove|list>",
@@ -952,6 +959,7 @@ async fn dispatch(ctx: &mut Ctx<'_>, line: &str) -> CommandOutcome {
         "macro" => cmd_macro(ctx, rest).await,
         "npc" => cmd_npc(ctx, rest),
         "npcs" => cmd_npcs(ctx, rest),
+        "timeswitch" => cmd_timeswitch(ctx, rest).await,
         "waypoint" => cmd_waypoint(ctx, rest).await,
         "tpwp" => cmd_tpwp(ctx, rest).await,
         "land" => cmd_land(ctx, rest),
@@ -7933,6 +7941,52 @@ fn cmd_npc(ctx: &mut Ctx<'_>, args: &[String]) {
 }
 
 /// `NpcControl` `/npcs`.
+/// Vanilla `CmdTimeswitch`. `toggle` only needs `chat`; the client hotkey
+/// and the timeswitch skill item send `/timeswitch toggle`.
+async fn cmd_timeswitch(ctx: &mut Ctx<'_>, args: &[String]) {
+    let sub = args.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    let required = if sub == "toggle" { "chat" } else { "controlserver" };
+    if !ctx.require(required) {
+        return;
+    }
+    let state = Arc::clone(ctx.state);
+    let timeswitch = Arc::clone(&state.timeswitch);
+    match sub.as_str() {
+        "toggle" => {
+            let Some(player) = ctx.handle.clone() else {
+                return ctx.error("The toggle command must be called by a currently active player");
+            };
+            timeswitch.activate_server(&state, &player, false);
+        }
+        "start" => {
+            let player = ctx.handle.clone();
+            timeswitch.on_start_command(&state, player.as_ref()).await;
+        }
+        "setpos" => match parse_coords(ctx, args, 1) {
+            Ok((x, _, z)) => timeswitch.set_pos(x.floor() as i32, z.floor() as i32),
+            Err(err) => ctx.error(err),
+        },
+        "copy" => {
+            if args.get(1).map(String::as_str) != Some("confirm") {
+                return ctx.error(
+                    "The copy command will destroy existing blocks in the timeswitch dimension. To confirm, type: /timeswitch copy confirm",
+                );
+            }
+            let player = ctx.handle.clone();
+            timeswitch
+                .rebuild(&state, player.as_ref(), crate::worldgen::AltDimensionMode::Copy)
+                .await;
+        }
+        "relight" => {
+            let player = ctx.handle.clone();
+            timeswitch
+                .rebuild(&state, player.as_ref(), crate::worldgen::AltDimensionMode::Relight)
+                .await;
+        }
+        _ => ctx.error("Usage: /timeswitch <toggle|start|setpos|copy|relight>"),
+    }
+}
+
 fn cmd_npcs(ctx: &mut Ctx<'_>, args: &[String]) {
     if !ctx.require("controlserver") {
         return;

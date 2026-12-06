@@ -911,7 +911,25 @@ impl PlayerHandle {
         }
     }
 
-    pub fn set_position(&self, position: Position) {
+    /// `EntityPos.Dimension`: positions are stored as vanilla `InternalY`
+    /// (`Y + Dimension * 32768`).
+    pub fn dimension(&self) -> i32 {
+        crate::dimensions::dimension_of_y(f64::from_bits(self.y.load(Ordering::Relaxed)))
+    }
+
+    /// Offset to add to a dimension-less client Y.
+    pub fn dimension_offset(&self) -> f64 {
+        self.dimension() as f64 * crate::dimensions::DIMENSION_HEIGHT
+    }
+
+    /// Store a position. A Y below the first dimension boundary is a
+    /// dimension-less `EntityPos.Y` (client packets, `/tp`, `SetPos`) and keeps
+    /// the current dimension, like `EntityPos.SetPos`; an internal Y selects
+    /// its own dimension.
+    pub fn set_position(&self, mut position: Position) {
+        if position.y < crate::dimensions::DIMENSION_HEIGHT {
+            position.y += self.dimension_offset();
+        }
         self.x.store(position.x.to_bits(), Ordering::Relaxed);
         self.y.store(position.y.to_bits(), Ordering::Relaxed);
         self.z.store(position.z.to_bits(), Ordering::Relaxed);
@@ -924,6 +942,15 @@ impl PlayerHandle {
             .store(position.yaw.to_bits(), Ordering::Relaxed);
         self.head_pitch
             .store(position.pitch.to_bits(), Ordering::Relaxed);
+    }
+
+    /// `EntityPlayer.ChangeDimension`: move to the same X/Y/Z in another
+    /// dimension.
+    pub fn change_dimension(&self, dimension: i32) {
+        let y = f64::from_bits(self.y.load(Ordering::Relaxed));
+        let local = crate::dimensions::local_y(y);
+        let internal = local + dimension as f64 * crate::dimensions::DIMENSION_HEIGHT;
+        self.y.store(internal.to_bits(), Ordering::Relaxed);
     }
 
     pub fn set_rotation(
@@ -2345,9 +2372,27 @@ pub struct World {
     /// `--new-world`: never migrate legacy JSON sidecars, even if present.
     fresh: bool,
     compress: bool,
+    /// `ModSystemDevastationEffects.DevaLocationPresent`: the devastation
+    /// area's `CenterPos` (`DevaLocationPast` is the same in dimension 2).
+    deva_location: RwLock<Option<(f64, f64, f64)>>,
 }
 
 impl World {
+    /// Set by `GenDevastationLayer.initWorldGen` from the story location.
+    pub fn set_deva_location(&self, center: Option<(f64, f64, f64)>) {
+        *self.deva_location.write().expect("deva location lock") = center;
+    }
+
+    /// `DevaLocationPresent` (dimension 0) or `DevaLocationPast`.
+    pub fn deva_location(&self, dimension: i32) -> Option<(f64, f64, f64)> {
+        self.deva_location
+            .read()
+            .expect("deva location lock")
+            .map(|(x, y, z)| {
+                let past = if dimension == 0 { 0.0 } else { crate::dimensions::ALT_WORLD as f64 };
+                (x, y + past * crate::dimensions::DIMENSION_HEIGHT, z)
+            })
+    }
     /// Load a world directory. Missing state starts a new world at the
     /// captured official time. The writable `.vcdbs` is canonical; a legacy
     /// `world.json` is read once and migrated on the next save.
@@ -2374,6 +2419,7 @@ impl World {
 
     fn load_inner(dir: &Path, path: PathBuf, compress: bool, fresh: bool) -> Self {
         let world = Self {
+            deva_location: RwLock::new(None),
             players: RwLock::new(HashMap::new()),
             players_by_entity: RwLock::new(HashMap::new()),
             connections: RwLock::new(HashMap::new()),

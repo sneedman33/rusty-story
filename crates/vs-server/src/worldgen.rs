@@ -540,8 +540,33 @@ fn fail_request(request: Request) {
         Request::TestTree { reply, .. } => {
             let _ = reply.send(Err("World generation is not available.".to_string()));
         }
+        Request::AltDimension { reply, .. } => {
+            let _ = reply.send(Vec::new());
+        }
+        Request::StoryLocations { reply } => {
+            let _ = reply.send(Vec::new());
+        }
         Request::Prefetch { .. } | Request::Forget { .. } => {}
     }
+}
+
+/// What an `AltDimension` request does to the timeswitch past.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AltDimensionMode {
+    /// `Timeswitch.AttemptGeneration`: terrain plus the `-past` schematic.
+    Generate,
+    /// `CopyBlocksToAltDimension`: copy the present above `SeaLevel - 8`.
+    Copy,
+    /// `RelightAltDimension`: rebuild light from the existing past blocks.
+    Relight,
+}
+
+/// Code, `CenterPos` and `Location.Start` of a story structure.
+#[derive(Debug, Clone)]
+pub struct StoryLocationSummary {
+    pub code: String,
+    pub center: (i32, i32, i32),
+    pub start: (i32, i32, i32),
 }
 
 enum Request {
@@ -600,6 +625,24 @@ enum Request {
         pos: (i32, i32, i32),
         lineup: bool,
         reply: oneshot::Sender<Result<StructurePaste, String>>,
+    },
+    /// `GenDevastationLayer.GenerateDim2ChunkColumn` for every timeswitch
+    /// column plus `Timeswitch.AttemptGeneration`'s past schematic. Replies
+    /// with the internal (dimension 2) chunk keys that were generated.
+    AltDimension {
+        base: (i32, i32),
+        size: i32,
+        story_code: String,
+        start: (i32, i32, i32),
+        /// `/timeswitch copy`: copy the dimension-0 blocks instead of
+        /// generating the past terrain and schematic.
+        mode: AltDimensionMode,
+        reply: oneshot::Sender<Vec<ChunkKey>>,
+    },
+    /// `GenStoryStructures.storyStructureInstances`: code, center and
+    /// `Location` of every story structure the worker resolved.
+    StoryLocations {
+        reply: oneshot::Sender<Vec<StoryLocationSummary>>,
     },
     /// Generate chunks ahead of the player without a reply. The encoded
     /// fields stay in the worker cache for the next streaming request.
@@ -854,6 +897,43 @@ impl WorldGenHandle {
         let _ = self.tx.send(Request::Forget { columns, regions });
     }
 
+    /// Build the timeswitch past (dimension 2) around `base`. The encoded
+    /// chunks stay in the worker cache and are written to the save.
+    pub async fn generate_alt_dimension(
+        &self,
+        base: (i32, i32),
+        size: i32,
+        story_code: String,
+        start: (i32, i32, i32),
+        mode: AltDimensionMode,
+    ) -> Vec<ChunkKey> {
+        let (reply, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Request::AltDimension {
+                base,
+                size,
+                story_code,
+                start,
+                mode,
+                reply,
+            })
+            .is_err()
+        {
+            return Vec::new();
+        }
+        rx.await.unwrap_or_default()
+    }
+
+    /// Story structure locations resolved by the worldgen worker.
+    pub async fn story_locations(&self) -> Vec<StoryLocationSummary> {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(Request::StoryLocations { reply }).is_err() {
+            return Vec::new();
+        }
+        rx.await.unwrap_or_default()
+    }
+
     pub async fn structures_at(&self, pos: (i32, i32, i32)) -> Vec<String> {
         let (reply, rx) = oneshot::channel();
         if self.tx.send(Request::StructuresAt { pos, reply }).is_err() {
@@ -977,6 +1057,8 @@ impl WorldGenHandle {
 
 pub(crate) struct GenWorker {
     config: GeneratorConfig,
+    /// Extracted asset root (`Config.worldgen_assets`).
+    assets_root: PathBuf,
     registry: &'static (dyn BlockRegistry + Sync),
     assets: Arc<vs_assets::AssetRegistry>,
     official: Option<Arc<crate::official::OfficialWorld>>,
@@ -1386,6 +1468,7 @@ impl GenWorker {
 
         Ok(Self {
             config: generator_config,
+            assets_root: assets_root.clone(),
             registry,
             assets,
             official,
@@ -1498,6 +1581,29 @@ impl GenWorker {
             Request::Prefetch { keys } => {
                 let _ = catch_unwind(AssertUnwindSafe(|| self.generate_chunks(&keys)));
             }
+            Request::AltDimension {
+                base,
+                size,
+                story_code,
+                start,
+                mode,
+                reply,
+            } => {
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    match mode {
+                        AltDimensionMode::Generate => {
+                            self.generate_alt_dimension(base, size, &story_code, start)
+                        }
+                        AltDimensionMode::Copy => self.copy_to_alt_dimension(base, size, false),
+                        AltDimensionMode::Relight => self.copy_to_alt_dimension(base, size, true),
+                    }
+                }))
+                .unwrap_or_else(|_| {
+                    tracing::error!("worldgen worker panicked while generating the timeswitch past");
+                    Vec::new()
+                });
+                let _ = reply.send(result);
+            }
             Request::Structures { reply } => {
                 let list = (0..self.structures.structure_codes().len())
                     .filter_map(|index| self.structures.structure_info(index))
@@ -1542,6 +1648,18 @@ impl GenWorker {
                     .unwrap_or_else(|_| Err("Tree generation failed.".to_string()));
                 let _ = reply.send(result);
             }
+            Request::StoryLocations { reply } => {
+                let locations = self
+                    .story_locations
+                    .iter()
+                    .map(|location| StoryLocationSummary {
+                        code: location.code.clone(),
+                        center: location.center,
+                        start: location.location.0,
+                    })
+                    .collect();
+                let _ = reply.send(locations);
+            }
             Request::StructuresAt { pos, reply } => {
                 let codes = self
                     .generated_structures
@@ -1583,6 +1701,10 @@ impl GenWorker {
         for key in keys {
             if let Some(field) = self.encoded.get(key) {
                 results.insert(*key, Arc::clone(field));
+            } else if key.1 >= crate::dimensions::DIMENSION_CHUNKS || key.1 < 0 {
+                // Other dimensions are never produced by terrain generation;
+                // only `generate_alt_dimension` fills them.
+                continue;
             } else if !missing.contains(key) {
                 missing.push(*key);
             }
@@ -1614,6 +1736,277 @@ impl GenWorker {
             }
         }
         keys.iter().map(|key| results.get(key).cloned()).collect()
+    }
+
+    /// `GenDevastationLayer.GenerateDim2ChunkColumn` over the whole
+    /// `(2 * size + 1)^2` timeswitch area, then `Timeswitch.PlaceSchematic`
+    /// of `story/<code>-past` at the story location start (dimension 2,
+    /// `ReplaceAllNoAir` plus decors), sunlight, encoding and persistence.
+    fn generate_alt_dimension(
+        &mut self,
+        base: (i32, i32),
+        size: i32,
+        story_code: &str,
+        start: (i32, i32, i32),
+    ) -> Vec<ChunkKey> {
+        use crate::dimensions::{generate_dim2_column, Dim2TerrainIds};
+        if size <= 0 {
+            return Vec::new();
+        }
+        let registry = self.registry;
+        let map_size_y = self.config.map_size_y;
+        let ids = Dim2TerrainIds {
+            mantle: registry.id("mantle").unwrap_or(0),
+            rock: registry.id("rock-granite").unwrap_or(0),
+            soil: registry.id("soil-medium-none").unwrap_or(0),
+            topsoil: registry.id("soil-medium-normal").unwrap_or(0),
+            grass_medium: registry.id("tallgrass-medium-free").unwrap_or(0),
+            grass_tall: registry.id("tallgrass-tall-free").unwrap_or(0),
+        };
+        let item_assets = Arc::clone(&self.assets);
+        let mut world = ColumnWorld::new(registry, map_size_y, self.config.sea_level)
+            .with_item_lookup(Arc::new(move |code: &str| {
+                item_assets.item_by_code(code).and_then(|item| item.item_id)
+            }));
+        let mut columns = Vec::new();
+        for cx in base.0 - size..=base.0 + size {
+            for cz in base.1 - size..=base.1 + size {
+                // Vanilla passes the dimension-0 `WorldGenTerrainHeightMap`
+                // of the chunk being generated.
+                let heightmap_bytes = self
+                    .official
+                    .as_ref()
+                    .and_then(|official| official.map_chunk(cx, cz))
+                    .and_then(|map| map.terrain_height_map)
+                    .or_else(|| self.map_chunk(cx, cz).and_then(|map| map.terrain_height_map));
+                let Some(bytes) = heightmap_bytes else {
+                    continue;
+                };
+                let heightmap: Vec<u16> = bytes
+                    .chunks_exact(2)
+                    .map(|raw| u16::from_le_bytes([raw[0], raw[1]]))
+                    .collect();
+                let mut column = ChunkColumn::new(map_size_y);
+                generate_dim2_column(&mut column, cx, cz, &heightmap, ids);
+                world.columns.insert(
+                    (cx, cz),
+                    vs_worldgen::generator::GeneratedColumn {
+                        y_max: column.rain_height.iter().copied().max().unwrap_or(0) as i32,
+                        column,
+                        hot_springs: Vec::new(),
+                        grass_rnd: LcgRandom::new(0),
+                    },
+                );
+                columns.push((cx, cz));
+            }
+        }
+        if columns.is_empty() {
+            return Vec::new();
+        }
+        let pattern = format!("story/{story_code}-past");
+        let remaps = vs_worldgen::structures::load_schematic_remaps(&self.assets_root);
+        match vs_worldgen::structures::load_structure_schematics_with(
+            &self.assets_root,
+            &pattern,
+            |code| registry.id(code).is_some_and(|id| registry.for_fluid_layer(id)),
+        ) {
+            Ok(loaded) if !loaded.is_empty() => {
+                let (_, mut schematic) = loaded.into_iter().next().expect("non-empty");
+                schematic.remap_legacy_codes(&remaps, registry);
+                schematic.place(
+                    &mut world,
+                    start,
+                    vs_worldgen::schematic::REPLACE_ALL_NO_AIR,
+                );
+            }
+            _ => tracing::warn!("timeswitch: schematic {pattern} not found"),
+        }
+        self.finish_alt_dimension(&world, &columns, base)
+    }
+
+    /// `Timeswitch.CopyBlocksToAltDimension`: copy the dimension-0 blocks
+    /// of the inner `(2 * size - 1)^2` columns from
+    /// `max(0, (SeaLevel - 8) / 32 * 32)` up into dimension 2
+    /// (`EnumReplaceMode.ReplaceAll`), keeping the past below that height,
+    /// then relight and persist like the generator.
+    fn copy_to_alt_dimension(
+        &mut self,
+        base: (i32, i32),
+        size: i32,
+        relight_only: bool,
+    ) -> Vec<ChunkKey> {
+        use crate::dimensions::{ALT_WORLD, DIMENSION_CHUNKS};
+        if size <= 0 {
+            return Vec::new();
+        }
+        let registry = self.registry;
+        let map_size_y = self.config.map_size_y;
+        let start_y = if relight_only {
+            i32::MAX
+        } else {
+            ((self.config.sea_level - 8) / 32 * 32).max(0)
+        };
+        let y_count = (map_size_y / CHUNK_SIZE).max(1);
+        let mut world = ColumnWorld::new(registry, map_size_y, self.config.sea_level);
+        let mut columns = Vec::new();
+        for cx in base.0 - size + 1..base.0 + size {
+            for cz in base.1 - size + 1..base.1 + size {
+                let mut column = ChunkColumn::new(map_size_y);
+                for cy in 0..y_count {
+                    let copy_from_present = cy * CHUNK_SIZE >= start_y;
+                    let source_cy = if copy_from_present {
+                        cy
+                    } else {
+                        cy + ALT_WORLD * DIMENSION_CHUNKS
+                    };
+                    let key = (cx, source_cy, cz);
+                    let layers = self
+                        .official
+                        .as_ref()
+                        .and_then(|official| official.chunk_block_layers(key));
+                    let solid = layers
+                        .as_ref()
+                        .map(|(solid, _)| Arc::clone(solid))
+                        .or_else(|| self.world.official_chunk_blocks(key));
+                    let edits = self.world.block_edits_in_chunk(key);
+                    let fluid_edits = self.world.liquid_edits_in_chunk(key);
+                    for ly in 0..CHUNK_SIZE {
+                        let y = cy * CHUNK_SIZE + ly;
+                        for lz in 0..32 {
+                            for lx in 0..32 {
+                                let local = ((ly * 32 + lz) * 32 + lx) as usize;
+                                let world_pos = (
+                                    cx * 32 + lx,
+                                    source_cy * CHUNK_SIZE + ly,
+                                    cz * 32 + lz,
+                                );
+                                let id = edits.get(&world_pos).copied().unwrap_or_else(|| {
+                                    solid
+                                        .as_ref()
+                                        .and_then(|blocks| blocks.get(local).copied())
+                                        .unwrap_or(0)
+                                });
+                                let fluid = fluid_edits.get(&world_pos).copied().unwrap_or_else(|| {
+                                    layers
+                                        .as_ref()
+                                        .and_then(|(_, fluid)| fluid.get(local).copied())
+                                        .unwrap_or(0)
+                                });
+                                let index = ChunkColumn::index(y, lx, lz);
+                                column.solid[index] = id;
+                                column.fluid[index] = fluid;
+                            }
+                        }
+                    }
+                }
+                for lz in 0..32 {
+                    for lx in 0..32 {
+                        let top = (0..map_size_y)
+                            .rev()
+                            .find(|&y| column.solid[ChunkColumn::index(y, lx, lz)] != 0)
+                            .unwrap_or(0);
+                        let index = (lz * 32 + lx) as usize;
+                        column.rain_height[index] = top as u16;
+                        column.terrain_height[index] = top as u16;
+                    }
+                }
+                world.columns.insert(
+                    (cx, cz),
+                    vs_worldgen::generator::GeneratedColumn {
+                        y_max: column.rain_height.iter().copied().max().unwrap_or(0) as i32,
+                        column,
+                        hot_springs: Vec::new(),
+                        grass_rnd: LcgRandom::new(0),
+                    },
+                );
+                columns.push((cx, cz));
+            }
+        }
+        self.finish_alt_dimension(&world, &columns, base)
+    }
+
+    /// Relight, encode, cache and persist dimension-2 columns.
+    fn finish_alt_dimension(
+        &mut self,
+        world: &ColumnWorld,
+        columns: &[(i32, i32)],
+        base: (i32, i32),
+    ) -> Vec<ChunkKey> {
+        use crate::dimensions::{ALT_WORLD, DIMENSION_CHUNKS};
+        let registry = self.registry;
+        let map_size_y = self.config.map_size_y;
+        let light = Self::compute_sunlight_region(
+            &world.columns,
+            &HashMap::new(),
+            registry,
+            map_size_y,
+            columns,
+        );
+        let y_count = (map_size_y / CHUNK_SIZE).max(1);
+        let offset = ALT_WORLD * DIMENSION_CHUNKS;
+        let block_offset = ALT_WORLD * crate::dimensions::DIMENSION_BLOCKS;
+        let mut unknown = HashSet::new();
+        let mut meta = HashSet::new();
+        let mut seen = vec![0u32; self.assets.max_block_id().max(0) as usize + 1];
+        let mut stamp = 0u32;
+        let mut save_rows = Vec::new();
+        let mut generated = Vec::new();
+        for (cx, cz) in columns {
+            let Some(column) = world.columns.get(&(*cx, *cz)) else {
+                continue;
+            };
+            let column_light = light.get(&(*cx, *cz)).map(Vec::as_slice);
+            for cy in 0..y_count {
+                stamp = stamp.wrapping_add(1).max(1);
+                let mut wire = Self::encode_chunk(
+                    &self.assets,
+                    (*cx, cy, *cz),
+                    &column.column,
+                    column_light,
+                    0,
+                    0,
+                    &mut unknown,
+                    &mut meta,
+                    &mut seen,
+                    stamp,
+                );
+                let key = (*cx, cy + offset, *cz);
+                wire.y = Some(key.1);
+                for entity in &mut wire.block_entities {
+                    entity.pos_y = entity.pos_y.map(|y| y + block_offset);
+                }
+                if let (Some(official), Some(_)) = (&self.official, &self.vanilla_save) {
+                    if let Some(data) = official.generated_chunk_save_bytes(key, &wire) {
+                        save_rows.push((key, data));
+                    }
+                }
+                let field: Arc<[u8]> = Arc::from(packets::chunk_field(&wire));
+                self.cache_encoded(key, field);
+                generated.push(key);
+            }
+        }
+        let schematic_entities: usize =
+            world.columns.values().map(|column| column.column.entities.len()).sum();
+        if schematic_entities > 0 {
+            tracing::debug!(
+                "timeswitch: {schematic_entities} schematic entities in the past are not spawned"
+            );
+        }
+        if let Some(save) = &self.vanilla_save {
+            if let Err(err) = save.write_generated_chunks(&save_rows) {
+                tracing::warn!("timeswitch could not persist past chunks: {err:#}");
+            }
+        }
+        if let Some(official) = &self.official {
+            official.register_chunk_keys(generated.iter().copied());
+        }
+        tracing::info!(
+            "timeswitch: generated {} dimension 2 chunks around chunk {}/{}",
+            generated.len(),
+            base.0,
+            base.1
+        );
+        generated
     }
 
     fn apply_saved_region_maps(

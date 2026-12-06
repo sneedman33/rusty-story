@@ -508,7 +508,7 @@ impl<'a> BlockAccess<'a> {
     }
 
     pub fn block_id(&self, x: i32, y: i32, z: i32, layer: Layer) -> i32 {
-        if y < 0 || y >= self.map_height {
+        if !self.is_valid_pos(x, y, z) {
             return 0;
         }
         let (solid, fluid) = self.layers(x, y, z);
@@ -587,15 +587,16 @@ impl<'a> BlockAccess<'a> {
     }
 
     /// `IBlockAccessor.IsValidPos`.
+    /// Y is the internal Y: every dimension repeats `[0, MapSizeY)`.
     pub fn is_valid_pos(&self, _x: i32, y: i32, _z: i32) -> bool {
-        y >= 0 && y < self.map_height
+        y >= 0 && y % crate::dimensions::DIMENSION_BLOCKS < self.map_height
     }
 
     /// `IBlockAccessor.IsNotTraversable` → `WorldMap.IsMovementRestrictedPos`:
     /// true outside the loaded/valid world.
     pub fn is_not_traversable(&self, x: f64, y: f64, z: f64) -> bool {
         let _ = (x, z);
-        y < 0.0 || y >= self.map_height as f64
+        y < 0.0 || y % crate::dimensions::DIMENSION_HEIGHT >= self.map_height as f64
     }
 
     /// `Block.GetTraversalCost(pos, creatureType)` including the overrides.

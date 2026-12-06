@@ -389,7 +389,30 @@ startup warning; the comment explains the missing subsystem.
   attached-to-cave branch is also ported (pathway grouping,
   `CanPlacePathwayAt`, rock search, pathway clearing).
   Use an official `.vcdbs` save or the flat world.
-- **Non-overworld dimensions** — only dimension 0 is loaded.
+- **Non-overworld dimensions** — implemented for the timeswitch past
+  (dimension 2). Chunks of every dimension are keyed by internal chunk Y
+  (`cy + dimension * 1024`), block access and lighting use vanilla
+  `InternalY`, and entity position packets strip the dimension. The
+  `Timeswitch` mod system is ported: `timeswitchPos` moddata, the
+  `devastationarea` story location as the past's centre (`SetPos`,
+  `SetupDim2TowerGeneration`), `GenerateDim2ChunkColumn` terrain (dim-0
+  heightmap + 9 with rock/soil/grass), the story schematic copied into the
+  past once, `CopyBlocksToAltDimension`/`RelightAltDimension`, the
+  "Past Dimension" land claim, `ForceSendChunkColumns`, the
+  `PlayerEntryCheck` tick, `ActivateTimeSwitchServer` with every vanilla
+  failure reason, `RaiseToTerrainSurface`, teleport particles/sounds, the
+  `TimeSwitchState`/`DimensionSwitchForEntity` packets on the `timeswitch`
+  channel and `/timeswitch toggle|start|setpos|copy|relight`. Saved entities
+  of the past keep their dimension. Not ported: the devastation soil
+  rewrite of `GenDevastationLayer` inside the past, entities stored in the
+  devastation schematic, client-side devastation effects (server-side
+  climate attenuation is out of scope), and writing `DidGenerateAdditional`
+  back into the save's story-structure moddata (a past already present in
+  the save is detected from its centre chunk instead). The ground check
+  before a switch uses the server's last known player position rather than
+  client `OnGround`. Mini-dimensions (dimension 1) belong to WorldEdit
+  previews and vehicles, neither of which exist on this server; their
+  chunks load like any other dimension but their entities are skipped.
 - **Older chunk formats** — implemented. Chunk data version 0 (raw deflate
   `ushort` block/light arrays with packed `lightSat`) is unpacked like
   `ChunkData.OldStyleUnpack`/`PopulateFrom`, and versions 0 and 1 run
@@ -1031,8 +1054,18 @@ startup warning; the comment explains the missing subsystem.
   hides the health bar below spawn height + 70, halves damage outside 100
   blocks and stops attacks beyond 600 blocks; the actual devastation tower
   marker is not available in this save format, so the erel's spawn point is
-  used as the tower position. Dimension switching between present and past is
-  still missing. The eidolon slam sends the vanilla `screenshake` channel
+  used as the tower position when the save has no `devastationarea` story
+  location (otherwise `DevaLocationPresent`/`DevaLocationPast` by the erel's
+  dimension, as vanilla). Dimension handling is ported: `flycircle` stops
+  when its centre leaves the erel's dimension and flies at the dimension's
+  height, `flycircleifentity` requires the same dimension,
+  `flycircletarget` also searches the other dimension, measures targets
+  moved into its own dimension and returns the erel to the present
+  (`ChangeDimension(0)` with its teleport particles/sounds and the
+  `DimensionSwitchForEntity` packet), `flyswoopattack` computes paths in
+  dimension 0 (moving the erel there like vanilla) and refreshes only in
+  the target's dimension, and `flydiveattack` tracks only same-dimension
+  targets. The swoop/dive time-switch fields are unused in 1.22.7. The eidolon slam sends the vanilla `screenshake` channel
   packet (`ShakeScreen(pos, 1, 16)` falloff, 0.05 cut-off).
 - **Mob animation trees** — movement/attack animations come from the active
   AI task (Walk/Canter/Run/attack-withwindup), with metadata speed overrides,
@@ -1157,7 +1190,8 @@ startup warning; the comment explains the missing subsystem.
   resumes from the saved `TotalGameSeconds`, so no game time passes while the
   server is offline and restored mobs/items/projectiles have nothing to catch
   up on.
-- **Other dimensions** — only the overworld is loaded.
+- **Other dimensions** — the timeswitch past is implemented (see
+  "Non-overworld dimensions" above); mini-dimensions are not applicable.
 - **Modded assets** — unsupported.
 
 ## Networking, scaling and operations

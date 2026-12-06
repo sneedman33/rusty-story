@@ -461,6 +461,16 @@ pub fn entity_spawn_position_frame(
     frame
 }
 
+/// Fixed-point (`* 16384`) internal Y without its dimension offset.
+pub fn strip_dimension_scaled(y: i64) -> i64 {
+    const DIMENSION_SCALED: i64 = 32_768 * 16_384;
+    if y >= DIMENSION_SCALED {
+        y.rem_euclid(DIMENSION_SCALED)
+    } else {
+        y
+    }
+}
+
 /// Wrap a pre-encoded `EntityPosition` payload in a `Server{Id=80}` frame.
 pub fn entity_position_payload_frame(payload: &[u8]) -> Vec<u8> {
     let mut server = Vec::with_capacity(16 + payload.len());
@@ -503,6 +513,10 @@ fn position_payload(
     controls: i32,
     extra: &PositionExtra,
 ) -> Vec<u8> {
+    // `ServerPackets.getEntityPositionPacket` writes `EntityPos.Y`, which
+    // excludes the dimension; positions are kept internally as vanilla's
+    // `InternalY` (`Y + Dimension * 32768`).
+    let y = strip_dimension_scaled(y);
     fn write_int32(out: &mut Vec<u8>, key: u64, value: i32) {
         if value != 0 {
             write_varint(out, key);

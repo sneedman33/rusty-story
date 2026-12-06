@@ -260,6 +260,10 @@ pub enum AiAction {
     },
     /// Cube particles at an eating position (cosmetic).
     EatParticles { pos: Vec3d, item: i64 },
+    /// `EntityErel.ChangeDimension(dim)` already applied to the body: the
+    /// teleport particles/sounds at `from` (when the dimension changed) and
+    /// `Timeswitch.ChangeEntityDimensionOnClient`.
+    ChangeDimension { from: Vec3d, dimension: i32 },
     /// `ScreenshakeToClientModSystem.ShakeScreen(pos, strength, range)`.
     ScreenShake {
         pos: Vec3d,
@@ -1700,6 +1704,15 @@ impl TaskManager {
     }
 }
 
+/// `EntityPos.Dimension = dim` on a copy: the same local Y in `dim`.
+pub fn project_to_dimension(pos: Vec3d, dim: i32) -> Vec3d {
+    Vec3d::new(
+        pos.x,
+        crate::dimensions::local_y(pos.y) + dim as f64 * crate::dimensions::DIMENSION_HEIGHT,
+        pos.z,
+    )
+}
+
 /// `AiTaskBaseTargetable` shared state and helpers.
 #[derive(Debug, Clone)]
 pub struct Targetable {
@@ -1721,6 +1734,10 @@ pub struct Targetable {
     pub taming_generations: f32,
     pub target_only_interactable: bool,
     pub step_height: f32,
+    /// `AiTaskFlyCircleTarget` overrides `CanSensePlayer` and
+    /// `hasDirectContact` to measure against the target moved into this
+    /// entity's dimension (`correctedToDimensionPos`).
+    pub dimension_corrected: bool,
 }
 
 /// `ComplexTagCondition<TagSetFast>` reduced to the forms used by vanilla
@@ -1814,6 +1831,7 @@ impl Targetable {
             taming_generations: c.f32("tamingGenerations", 10.0),
             target_only_interactable: c.bool("targetOnlyInteractableEntities", !default_flee_style),
             step_height: 0.6,
+            dimension_corrected: false,
         }
     }
 
@@ -1912,6 +1930,15 @@ impl Targetable {
         false
     }
 
+    /// The target position used for sensing: unchanged, or moved into this
+    /// entity's dimension when `dimension_corrected` is set.
+    pub fn sensed_pos(&self, cx: &Cx<'_, '_>, pos: Vec3d) -> Vec3d {
+        if !self.dimension_corrected {
+            return pos;
+        }
+        project_to_dimension(pos, crate::dimensions::dimension_of_y(cx.me.phys.pos.y))
+    }
+
     /// `CanSense`.
     pub fn can_sense(&self, cx: &Cx<'_, '_>, e: &EntityView, range: f64, aggressive: bool) -> bool {
         if e.id == cx.me.id || (self.target_only_interactable && !e.interactable) {
@@ -1961,7 +1988,7 @@ impl Targetable {
         if *sneaking && e.on_ground {
             range_mul *= 0.6;
         }
-        let dist = cx.me.phys.pos.distance_to(e.pos);
+        let dist = cx.me.phys.pos.distance_to(self.sensed_pos(cx, e.pos));
         (range_mul == 1.0 || dist < range * range_mul as f64) && !*invulnerable_mode && *playing
     }
 
@@ -1973,7 +2000,8 @@ impl Targetable {
         min_dist: f32,
         min_ver_dist: f32,
     ) -> bool {
-        let tb = Cuboidd::from_rel(&target.selection_box, target.pos);
+        let target_pos = self.sensed_pos(cx, target.pos);
+        let tb = Cuboidd::from_rel(&target.selection_box, target_pos);
         let sel = cx.me.cfg.selection_box;
         let p = cx
             .me
@@ -1987,7 +2015,7 @@ impl Targetable {
             return false;
         }
         let mut from = cx.me.phys.pos.offset(0.0, 1.0 / 32.0, 0.0);
-        let mut to = target.pos.offset(0.0, 1.0 / 32.0, 0.0);
+        let mut to = target_pos.offset(0.0, 1.0 / 32.0, 0.0);
         if !cx.ray_hits_block(from, to) {
             return true;
         }

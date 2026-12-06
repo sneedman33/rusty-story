@@ -322,10 +322,8 @@ fn decode_beam_place_packet(data: &[u8]) -> Option<BeamPlacePacketData> {
         if internal_y < 0 {
             return None;
         }
-        let dimension = internal_y / 32768;
-        if dimension != 0 {
-            return None;
-        }
+        // `BlockPos.InternalY`: other dimensions are stacked above the
+        // overworld and are addressed by internal Y everywhere on the server.
         Some((x, internal_y, z))
     }
     fn vec3d(data: &[u8]) -> Option<(f64, f64, f64)> {
@@ -2937,6 +2935,8 @@ pub struct ServerState {
     pub weather: Arc<crate::weather::WeatherSystem>,
     /// Vanilla temporal storm schedule and glitch strength.
     pub storms: Arc<crate::storms::StormSystem>,
+    /// Vanilla `Timeswitch`: the past dimension.
+    pub timeswitch: Arc<crate::timeswitch::Timeswitch>,
     /// Vanilla `VariablesModSystem` (`dialogueData`).
     pub variables: Arc<crate::variables::VariablesSystem>,
     /// Vanilla temporal rift activity, rifts and client packets.
@@ -3211,6 +3211,7 @@ impl ServerState {
             mechanical,
             weather,
             storms,
+            timeswitch: Arc::new(crate::timeswitch::Timeswitch::new()),
             variables,
             rifts,
             auctions,
@@ -7054,6 +7055,18 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 // available.
                 state.storms.send_to(&state, &handle);
                 state.rifts.send_join_packets(&state, &handle);
+                // `Timeswitch.OnPlayerJoin`: a player who logged out in the
+                // past needs its chunks before it can see anything.
+                {
+                    let join_state = Arc::clone(&state);
+                    let join_handle = Arc::clone(&handle);
+                    tokio::spawn(async move {
+                        join_state
+                            .timeswitch
+                            .on_player_join(&join_state, &join_handle)
+                            .await;
+                    });
+                }
                 state
                     .variables
                     .send_join_packet(state.config.compress_packets(), &handle);
@@ -7185,7 +7198,8 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 handle.set_mount_controls(position.mount_controls.unwrap_or(0));
                 let pos = Position {
                     x: position.x.unwrap_or(0) as f64 / 16_384.0,
-                    y: position.y.unwrap_or(0) as f64 / 16_384.0,
+                    // `EntityPos.Y` plus the player's dimension (`InternalY`).
+                    y: position.y.unwrap_or(0) as f64 / 16_384.0 + handle.dimension_offset(),
                     z: position.z.unwrap_or(0) as f64 / 16_384.0,
                     yaw: position.yaw.unwrap_or(0) as f32 / 1024.0,
                     pitch: position.pitch.unwrap_or(0) as f32 / 1024.0,
@@ -19190,7 +19204,7 @@ fn try_cheese_block_interaction(
     true
 }
 
-fn item_stack_by_code(state: &ServerState, code: &str, size: i32) -> Option<proto::ItemStack> {
+pub(crate) fn item_stack_by_code(state: &ServerState, code: &str, size: i32) -> Option<proto::ItemStack> {
     let assets = state.assets.as_deref()?;
     if let Some(item) = assets.item_by_code(code) {
         return Some(proto::ItemStack {
@@ -29501,6 +29515,85 @@ pub(crate) async fn stream_world_at(
     Ok(())
 }
 
+/// `WorldManager.ForceSendChunkColumn` for other-dimension chunks: send the
+/// given chunk columns (internal chunk Y `dimension * 1024 + cy`) to one
+/// player regardless of the streaming radius. Already-sent chunks are resent
+/// when `resend` is set (after `/timeswitch copy` or `relight`).
+pub(crate) async fn force_send_dimension_columns(
+    state: &ServerState,
+    player: &Arc<PlayerHandle>,
+    columns: &[(i32, i32)],
+    dimension: i32,
+    resend: bool,
+) -> Result<()> {
+    let official = state.world.official();
+    let y_count = official
+        .as_ref()
+        .map(|world| world.chunk_y_count())
+        .unwrap_or_else(|| (state.config.map_size_y / 32).max(1));
+    let offset = dimension * crate::dimensions::DIMENSION_CHUNKS;
+    let mut stream = player.chunk_stream.lock().await;
+    let keys: Vec<(i32, i32, i32)> = columns
+        .iter()
+        .flat_map(|(x, z)| (0..y_count).map(move |y| (*x, y + offset, *z)))
+        .filter(|key| resend || !stream.sent_chunks.contains(key))
+        .collect();
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let mut fields: Vec<Option<Arc<[u8]>>> = vec![None; keys.len()];
+    if let Some(official) = &official {
+        let present: Vec<(usize, (i32, i32, i32))> = keys
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, key)| official.has_chunk(*key))
+            .collect();
+        let loaded = official
+            .chunk_fields(&present.iter().map(|(_, key)| *key).collect::<Vec<_>>())
+            .await;
+        for ((index, _), field) in present.into_iter().zip(loaded) {
+            fields[index] = field;
+        }
+    }
+    let missing: Vec<(usize, (i32, i32, i32))> = keys
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(index, _)| fields[*index].is_none())
+        .collect();
+    if !missing.is_empty() {
+        if let Some(handle) = state.chunks.worldgen_handle() {
+            let wanted: Vec<(i32, i32, i32)> = missing.iter().map(|(_, key)| *key).collect();
+            let generated = tokio::task::spawn_blocking(move || handle.chunks(&wanted))
+                .await
+                .unwrap_or_default();
+            for ((index, _), field) in missing.into_iter().zip(generated) {
+                fields[index] = field;
+            }
+        }
+    }
+    let mut sent_now = HashSet::new();
+    let mut batch_keys = Vec::new();
+    let mut batch_fields = Vec::new();
+    for (key, field) in keys.into_iter().zip(fields) {
+        let Some(field) = field else { continue };
+        stream.sent_chunks.insert(key);
+        sent_now.insert(key);
+        batch_keys.push(key);
+        batch_fields.push(field);
+    }
+    for (keys, fields) in batch_keys.chunks(32).zip(batch_fields.chunks(32)) {
+        let frame = state
+            .chunks
+            .batch_frame(keys, fields, state.config.compress_packets());
+        send_raw_frame(&player.outbound, &frame).await?;
+    }
+    player.subscribe_chunks(sent_now.iter().copied());
+    send_block_overrides_in_chunks(&player.outbound, state, &sent_now).await?;
+    Ok(())
+}
+
 /// Chunk centre used for streaming: advanced half a chunk in the direction of
 /// travel so generation starts before the player reaches the border.
 pub(crate) fn stream_center(player: &PlayerHandle) -> (i32, i32) {
@@ -29647,9 +29740,17 @@ async fn send_flat_world_at(
         })
         .filter(|key| has_chunk(*key))
         .collect();
+    // Other-dimension columns arrive through `ForceSendChunkColumn`
+    // (timeswitch) and stay loaded until the player leaves their X/Z range.
     let unload_chunks: Vec<_> = sent_chunks
         .iter()
-        .filter(|key| !new_chunk_keys.contains(key))
+        .filter(|key| {
+            if key.1 >= crate::dimensions::DIMENSION_CHUNKS {
+                (key.0 - center.0).abs() > radius || (key.2 - center.1).abs() > radius
+            } else {
+                !new_chunk_keys.contains(key)
+            }
+        })
         .copied()
         .collect();
     if !unload_chunks.is_empty() {

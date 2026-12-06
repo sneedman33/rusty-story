@@ -195,13 +195,11 @@ impl LightStore {
                 break;
             };
             let (x, y, z) = task.pos;
-            // `WorldMap.IsValidPos`.
-            if x < 0
-                || y < 0
-                || z < 0
-                || x >= config.map_size_x
-                || y >= config.map_size_y
-                || z >= config.map_size_z
+            // `WorldMap.IsValidPos`: Y is the internal Y, and positions past
+            // the map edge are only valid in other dimensions.
+            if (x | y | z) < 0
+                || ((x >= config.map_size_x || z >= config.map_size_z)
+                    && y < crate::dimensions::DIMENSION_BLOCKS)
             {
                 continue;
             }

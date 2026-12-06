@@ -703,7 +703,7 @@ impl UdpServer {
         // Share the world tick with entity spawn frames so the client always
         // accepts the next packet for this entity.
         let tick = self.world.next_tick();
-        let desired = position_from_packet(packet);
+        let mut desired = position_from_packet(packet);
         if !desired.x.is_finite()
             || !desired.y.is_finite()
             || !desired.z.is_finite()
@@ -711,6 +711,8 @@ impl UdpServer {
         {
             return false;
         }
+        // The client sends `EntityPos.Y`; the server keeps `InternalY`.
+        desired.y += player.dimension_offset();
 
         let controls = packet.controls.unwrap_or(0);
         player.set_shift_key(controls & 0x8000 != 0);

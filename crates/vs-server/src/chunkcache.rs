@@ -77,6 +77,11 @@ impl ChunkCache {
             .cloned()
     }
 
+    /// The native worldgen worker, when one is running.
+    pub fn worldgen_handle(&self) -> Option<Arc<WorldGenHandle>> {
+        self.worldgen.lock().expect("worldgen handle lock").clone()
+    }
+
     pub fn set_worldgen(&self, handle: Arc<WorldGenHandle>) {
         handle.set_decoration(self.decoration.load(Ordering::Relaxed));
         handle.set_vegetation(self.vegetation.load(Ordering::Relaxed));

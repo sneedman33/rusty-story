@@ -2377,6 +2377,9 @@ impl MobManager {
                     });
                 }
                 AiAction::EatParticles { .. } => {}
+                AiAction::ChangeDimension { from, dimension } => {
+                    self.erel_change_dimension(mob.entity_id, from, dimension)
+                }
                 AiAction::ScreenShake {
                     pos,
                     strength,
