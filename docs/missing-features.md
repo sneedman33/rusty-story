@@ -237,16 +237,15 @@ startup warning; the comment explains the missing subsystem.
   matches the official server exactly at all three decor positions/faces.
   Worldgen now carries each schematic's raw block-entity tree data at the
   packed block position; `monument-s1`'s 8 block entities match the official
-  server's saved positions exactly. Schematic entity payloads are also carried
-  with their structure start position. Live block-entity/entity spawning and
-  serialization still belong to the server wiring step. Entrance rotation
-  (`EntranceRotation != -1`) and custom non-randomizer block layer handlers
-  remain unimplemented; those structures are currently skipped or only
-  partially resolved rather than approximated. The block randomizer in
-  vanilla uses `api.World.Rand` (process-seeded) to pick its option; the port
-  picks the layer-block option deterministically, which is correct for the
-  common soil-filler case but cannot reproduce arbitrary vanilla randomizer
-  choices.
+  server's saved positions exactly. Schematic entity payloads are converted to
+  the client sync layout, moved into world space, assigned stable ids, streamed
+  with their chunk and written into generated `.vcdbs` rows. Entrance-rotation
+  structures use `FindClearEntranceRotation`. The only vanilla blocks that set
+  `CustomBlockLayerHandler` are the microblock/randomizer classes, and both
+  are resolved here. The block randomizer in vanilla uses `api.World.Rand`
+  (process-seeded) to pick its option; the port uses a position-seeded
+  deterministic draw, which is reproducible for a given save but cannot match
+  a different vanilla process's random choice.
   `GenHotSprings` is ported in `generator.rs`: `GenCaves` records the same
   `hotspringlocations` moddata (center and horizontal radius) and the pass
   applies the same surface checks, `prepareHotSpringBase` clearing,
@@ -276,9 +275,11 @@ startup warning; the comment explains the missing subsystem.
   from `devastationcracks.png` and the sea-level-seeded noises, terrain/rain
   heightmap updates and devastation growth. Vanilla rolls the growth with
   the process-seeded `api.World.Rand`; the port uses a per-column
-  `System.Random`. `SuppressSmoothing` exists but has nothing to hook into,
-  because chunk-border smoothing (`RequiresChunkBorderSmoothing`, used by
-  regenerated chunks) is not ported. `DevaLocation` is sent on the
+  `System.Random`. `SuppressSmoothing` exists but has nothing to hook into:
+  vanilla only enables chunk-border smoothing when
+  `savegame.CreatedWorldGenVersion != 3`, and every 1.22.7-created world is
+  version 3, so a 1.22.7 server never applies it. Regenerating chunks in a
+  pre-version-3 save remains unsupported. `DevaLocation` is sent on the
   `devastation` channel on join. Story-location structure lists
   (`worldgen/story/<code>/structures.json`) replace the global list inside
   a blocking story location, with `StoryLocationMaxAmount`,
@@ -329,17 +330,28 @@ startup warning; the comment explains the missing subsystem.
   vanilla's `Dictionary<BlockPos, DepositVariant>`, using the vanilla
   child-deposit surface chance formula, and keying child deposit placement by
   the parent's resolved **ore** blocks (`ChildDepositGenerator.ResolveAdd`)
-  rather than by the host rock. Trees, shrubs, patches, rivulets and stalag
-  skip filters are still to be wired into their individual generators.
+  rather than by the host rock. Story `SkipGenerationCategories` now gate
+  trees, shrubs, patches, ponds, rivulets, hot springs, caves and structures;
+  stalag patches use the same patch category filter.
 - Climate, ocean and upheaval wobble noise now evaluates vanilla's
   single-precision `1f / scale` base frequency before widening to double.
   This fixed a one-cell climate-map difference at region `985/997` and makes
   the base climate maps of all sampled regions identical to the official
   save. Story schematic generation and tiled dungeons are ported and run in
-  the live worker. The remaining known worldgen gaps are a rare
-  cave/ore-content vug rejection difference in fresh regions, a small
-  loose-stone/vegetation patch residual, story-grass fixture replay and the
-  `looseboulders` pass.
+  the live worker. Runtime asset patches under `assets/*/patches` are applied
+  to `blocklayers.json`, `deposits.json`, `blockpatches.json`,
+  `structures.json` and `villages.json`, so non-default
+  `globalDepositSpawnRate`, `surfaceCopperDeposits`, `surfaceTinDeposits`,
+  `loreContent`, `globalForestation`, `globalPrecipitation` and `snowAccum`
+  values match a vanilla world. Schematic entity payloads are decoded,
+  re-positioned into world space, assigned stable worldgen ids, streamed in
+  the chunk `Entities` lists and written back in generated `.vcdbs` rows.
+  Entrance-rotation structures use vanilla `FindClearEntranceRotation`.
+  The remaining known worldgen gaps are a rare cave/ore-content vug
+  rejection difference in fresh regions, a small loose-stone/vegetation
+  patch residual, and story-grass fixture replay (the implementation is
+  present; the exact `GenBlockLayers.rnd` continuation from an official
+  process is not recoverable from its save).
   Existing map regions are now treated as authoritative. `SavedMapRegion`
   decoding reads the landform, climate, forest, bush, biome, beach, upheaval,
   ocean, rock-strata, ore, vertical-distortion and block-patch maps plus the

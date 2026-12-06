@@ -1683,6 +1683,109 @@ fn surface_common_checks(
     Some(PlacementResult { location, code })
 }
 
+/// Vanilla `WorldGenStructure.FindClearEntranceRotation`: rotate the chosen
+/// schematic so its entrance faces the lowest surrounding terrain.
+fn find_clear_entrance_rotation(
+    world: &ColumnWorld<'_>,
+    schematics: &[BlockSchematic],
+    pos: (i32, i32, i32),
+) -> usize {
+    if schematics.len() < 2 {
+        return 0;
+    }
+    let clamp_rot = |value: i32| (value / 90).clamp(0, 3);
+    let first = &schematics[0];
+    let entrance_rot = clamp_rot(first.entrance_rotation);
+    let min_x = pos.0 - 2;
+    let max_x = pos.0 + first.size_x + 2;
+    let min_z = pos.2 - 2;
+    let max_z = pos.2 + first.size_z + 2;
+    let mut weighted_height_w = 1i32;
+    let mut weighted_height_e = 1i32;
+    let mut weighted_height_n = 1i32;
+    let mut weighted_height_s = 1i32;
+    match entrance_rot {
+        1 | 3 => {
+            for z in min_z..=max_z {
+                weighted_height_w += i32::from(world.terrain_height(min_x, z));
+            }
+            for z in min_z..=max_z {
+                weighted_height_e += i32::from(world.terrain_height(max_x, z));
+            }
+        }
+        _ => {
+            for x in min_x..=max_x {
+                weighted_height_n += i32::from(world.terrain_height(x, min_z));
+            }
+            for x in min_x..=max_x {
+                weighted_height_s += i32::from(world.terrain_height(x, max_z));
+            }
+        }
+    }
+
+    let second = &schematics[1];
+    let entrance_rot2 = clamp_rot(second.entrance_rotation);
+    let min_x = pos.0 - 2;
+    let max_x = pos.0 + second.size_x + 2;
+    let min_z = pos.2 - 2;
+    let max_z = pos.2 + second.size_z + 2;
+    let mut weighted_height_w2 = 1i32;
+    let mut weighted_height_e2 = 1i32;
+    let mut weighted_height_n2 = 1i32;
+    let mut weighted_height_s2 = 1i32;
+    match entrance_rot2 {
+        1 | 3 => {
+            for z in min_z..=max_z {
+                weighted_height_w2 += i32::from(world.terrain_height(min_x, z));
+            }
+            for z in min_z..=max_z {
+                weighted_height_e2 += i32::from(world.terrain_height(max_x, z));
+            }
+        }
+        _ => {
+            for x in min_x..=max_x {
+                weighted_height_n2 += i32::from(world.terrain_height(x, min_z));
+            }
+            for x in min_x..=max_x {
+                weighted_height_s2 += i32::from(world.terrain_height(x, max_z));
+            }
+        }
+    }
+
+    let low_side = if entrance_rot == 1 || entrance_rot == 3 {
+        if weighted_height_e < weighted_height_w {
+            if weighted_height_n2 >= weighted_height_s2 {
+                if weighted_height_e < weighted_height_s2 { 1 } else { 2 }
+            } else if weighted_height_e < weighted_height_n2 {
+                1
+            } else {
+                0
+            }
+        } else if weighted_height_n2 >= weighted_height_s2 {
+            if weighted_height_w < weighted_height_s2 { 3 } else { 2 }
+        } else if weighted_height_w < weighted_height_n2 {
+            3
+        } else {
+            0
+        }
+    } else if weighted_height_n < weighted_height_s {
+        if weighted_height_e2 >= weighted_height_w2 {
+            if weighted_height_n >= weighted_height_w2 { 3 } else { 0 }
+        } else if weighted_height_n >= weighted_height_e2 {
+            1
+        } else {
+            0
+        }
+    } else if weighted_height_e2 >= weighted_height_w2 {
+        if weighted_height_s >= weighted_height_w2 { 3 } else { 0 }
+    } else if weighted_height_s >= weighted_height_e2 {
+        1
+    } else {
+        2
+    };
+    ((4 + low_side - entrance_rot).rem_euclid(4)) as usize
+}
+
 fn try_generate_at_surface(
     world: &mut ColumnWorld<'_>,
     struc: &mut PreparedStructure,
@@ -1693,11 +1796,14 @@ fn try_generate_at_surface(
 ) -> Option<PlacementResult> {
     let num = struc.rng.next_int(struc.schematics.len() as i32) as usize;
     let orient = struc.rng.next_int(4) as usize;
-    let schematic = &struc.schematics[num][orient];
-    if schematic.entrance_rotation != -1 {
-        return None;
-    }
-    let mut start = add_y(start, schematic.offset_y);
+    let chosen = &struc.schematics[num][orient];
+    let mut start = add_y(start, chosen.offset_y);
+    let schematic = if chosen.entrance_rotation != -1 {
+        let orient = find_clear_entrance_rotation(world, &struc.schematics[num], start);
+        &struc.schematics[num][orient]
+    } else {
+        chosen
+    };
     let wdthalf = (schematic.size_x as f32 / 2.0).ceil() as i32;
     let lenhalf = (schematic.size_z as f32 / 2.0).ceil() as i32;
     let wdt = schematic.size_x;
@@ -1747,11 +1853,14 @@ fn try_generate_ruin_at_surface(
 ) -> Option<PlacementResult> {
     let num = struc.rng.next_int(struc.schematics.len() as i32) as usize;
     let orient = struc.rng.next_int(4) as usize;
-    let schematic = &struc.schematics[num][orient];
-    if schematic.entrance_rotation != -1 {
-        return None;
-    }
-    let mut start = add_y(start, schematic.offset_y);
+    let chosen = &struc.schematics[num][orient];
+    let mut start = add_y(start, chosen.offset_y);
+    let schematic = if chosen.entrance_rotation != -1 {
+        let orient = find_clear_entrance_rotation(world, &struc.schematics[num], start);
+        &struc.schematics[num][orient]
+    } else {
+        chosen
+    };
     let wdthalf = (schematic.size_x as f32 / 2.0).ceil() as i32;
     let lenhalf = (schematic.size_z as f32 / 2.0).ceil() as i32;
     let wdt = schematic.size_x;
@@ -1804,11 +1913,14 @@ fn try_generate_in_shallow_water(
 ) -> Option<PlacementResult> {
     let num = struc.rng.next_int(struc.schematics.len() as i32) as usize;
     let orient = struc.rng.next_int(4) as usize;
-    let schematic = &struc.schematics[num][orient];
-    if schematic.entrance_rotation != -1 {
-        return None;
-    }
-    let mut start = add_y(start, schematic.offset_y);
+    let chosen = &struc.schematics[num][orient];
+    let mut start = add_y(start, chosen.offset_y);
+    let schematic = if chosen.entrance_rotation != -1 {
+        let orient = find_clear_entrance_rotation(world, &struc.schematics[num], start);
+        &struc.schematics[num][orient]
+    } else {
+        chosen
+    };
     let wdthalf = (schematic.size_x as f32 / 2.0).ceil() as i32;
     let lenhalf = (schematic.size_z as f32 / 2.0).ceil() as i32;
     let wdt = schematic.size_x;
@@ -1901,7 +2013,14 @@ impl SchematicWorld for ColumnWorld<'_> {
     }
 
     fn add_schematic_entity(&mut self, start: (i32, i32, i32), data: &str) {
-        if let Some(column) = self.column_mut(start.0.div_euclid(32), start.2.div_euclid(32)) {
+        let position = crate::generator::schematic_entity_position(data);
+        let (x, z) = position
+            .map(|(x, _, z)| (
+                start.0 + x.floor() as i32,
+                start.2 + z.floor() as i32,
+            ))
+            .unwrap_or((start.0, start.2));
+        if let Some(column) = self.column_mut(x.div_euclid(32), z.div_euclid(32)) {
             column.add_entity(start, data);
         }
     }

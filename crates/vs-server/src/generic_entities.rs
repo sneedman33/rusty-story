@@ -3249,7 +3249,7 @@ fn set_tree_bool(tree: &mut Tree, key: &str, value: bool) {
 }
 
 /// Read a .NET BinaryWriter 7-bit encoded string/array length.
-fn read_7bit(data: &[u8], offset: &mut usize) -> Option<usize> {
+pub(crate) fn read_7bit(data: &[u8], offset: &mut usize) -> Option<usize> {
     let mut value = 0usize;
     let mut shift = 0;
     loop {
@@ -3267,7 +3267,7 @@ fn read_7bit(data: &[u8], offset: &mut usize) -> Option<usize> {
 }
 
 /// Locate `(tree_offset, tree_len)` in a raw `EntitiesSerialized` blob.
-fn raw_tree_offsets(raw: &[u8]) -> Option<(usize, usize)> {
+pub(crate) fn raw_tree_offsets(raw: &[u8]) -> Option<(usize, usize)> {
     let mut offset = 0usize;
     for _ in 0..2 {
         let len = read_7bit(raw, &mut offset)?;
@@ -3298,7 +3298,7 @@ fn patch_raw_entity_id(raw: &mut [u8], tree_offset: usize, entity_id: i64) {
 /// after the anim tree. Sending the save layout makes the client read past
 /// the end of the blob (`EndOfStreamException` in `Entity.FromBytes`).
 /// `attributes` optionally replaces the watched-attribute tree.
-fn raw_client_data(
+pub(crate) fn raw_client_data(
     raw: &[u8],
     data_offset: usize,
     tree_offset: usize,

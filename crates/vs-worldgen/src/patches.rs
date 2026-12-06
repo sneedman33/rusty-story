@@ -449,8 +449,33 @@ impl BlockPatchConfig {
         rock_types: &[(String, i32)],
         rnd: &mut LcgRandom,
     ) -> Self {
+        Self::from_json(
+            crate::data::block_patches_json(),
+            registry,
+            rock_types,
+            rnd,
+        )
+    }
+
+    /// Build the resolved patch set from a (possibly JSON-patched) merged
+    /// `worldgen/blockpatches.json` document.
+    pub fn from_json(
+        text: &str,
+        registry: &dyn BlockRegistry,
+        rock_types: &[(String, i32)],
+        rnd: &mut LcgRandom,
+    ) -> Self {
         let json: BlockPatchConfigJson =
-            serde_json::from_str(include_str!("../data/blockpatches.json")).expect("blockpatches");
+            serde_json::from_str(text).expect("blockpatches");
+        Self::from_value(json, registry, rock_types, rnd)
+    }
+
+    pub fn from_value(
+        json: BlockPatchConfigJson,
+        registry: &dyn BlockRegistry,
+        rock_types: &[(String, i32)],
+        rnd: &mut LcgRandom,
+    ) -> Self {
         let mut patches = Vec::with_capacity(json.patches.len());
         for patch in &json.patches {
             patches.push(BlockPatch::resolve(patch, registry, rock_types, rnd));

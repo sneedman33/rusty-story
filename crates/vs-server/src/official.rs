@@ -1538,6 +1538,7 @@ impl OfficialWorld {
         &self,
         _key: ChunkKey,
         wire: &proto::ServerChunk,
+        entities: &[Vec<u8>],
     ) -> Option<Vec<u8>> {
         // The bit planes do not change when only the palette values are
         // translated, so remap the (small) palette and reuse the compressed
@@ -1577,8 +1578,8 @@ impl OfficialWorld {
             blocks: Some(blocks_wire),
             light: wire.light.clone(),
             light_sat: wire.light_sat.clone(),
-            entities_count: Some(0),
-            entities: Vec::new(),
+            entities_count: Some(entities.len() as u32),
+            entities: entities.to_vec(),
             block_entities_count: Some(block_entities.len() as u32),
             block_entities,
             moddata: Vec::new(),

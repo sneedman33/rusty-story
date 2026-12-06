@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 pub struct PatchCondition {
     pub when: String,
     #[serde(default)]
-    pub is_value: Option<String>,
+    pub is_value: Option<Value>,
     #[serde(default)]
     pub use_value: bool,
 }
@@ -51,15 +51,37 @@ impl JsonPatch {
         };
         let configured = world_config.get(&condition.when)?;
         if condition.use_value {
-            return Some(configured.clone());
+            // Vanilla `WorldConfiguration` stores every value as a string.
+            // Newtonsoft coerces "1.6"/"true" when the target field is typed;
+            // serde_json needs the same coercion before typed deserialization.
+            return Some(coerce_config_value(configured));
         }
         if let Some(expected) = &condition.is_value {
             let actual = value_to_string(configured);
-            if !actual.eq_ignore_ascii_case(expected) {
+            if !actual.eq_ignore_ascii_case(&value_to_string(expected)) {
                 return None;
             }
         }
         self.value.clone()
+    }
+}
+
+fn coerce_config_value(value: &Value) -> Value {
+    let Value::String(text) = value else {
+        return value.clone();
+    };
+    if let Ok(integer) = text.parse::<i64>() {
+        return Value::Number(integer.into());
+    }
+    if let Ok(number) = text.parse::<f64>() {
+        if let Some(number) = serde_json::Number::from_f64(number) {
+            return Value::Number(number);
+        }
+    }
+    match text.to_ascii_lowercase().as_str() {
+        "true" => Value::Bool(true),
+        "false" => Value::Bool(false),
+        _ => value.clone(),
     }
 }
 

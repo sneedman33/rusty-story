@@ -203,6 +203,7 @@ pub struct ColumnGenerator<'a> {
     region_maps: HashMap<(i32, i32), RegionMaps>,
     strata_maps: HashMap<(i32, i32), crate::rockstrata::RockStrataMaps>,
     patch_config: BlockPatchConfig,
+    forest_mod: f32,
     forest_floor: ForestFloorSystem,
     tree_supplier: TreeSupplier,
     rock_types: Vec<(String, i32)>,
@@ -301,6 +302,7 @@ impl<'a> ColumnGenerator<'a> {
             region_maps,
             strata_maps,
             patch_config,
+            forest_mod: 0.0,
             forest_floor,
             tree_supplier,
             rock_types,
@@ -431,6 +433,20 @@ impl<'a> ColumnGenerator<'a> {
     /// Block-patch configuration resolved by this generator.
     pub fn patch_config(&self) -> &BlockPatchConfig {
         &self.patch_config
+    }
+
+    /// `GenVegetationAndPatches.forestMod` (`globalForestation`).
+    pub fn set_forest_mod(&mut self, forest_mod: f32) {
+        self.forest_mod = forest_mod;
+    }
+
+    /// Replace the resolved block-patch set after runtime JSON patches (for
+    /// example `loreContent=false`) changed the merged configuration.
+    pub fn set_patch_config(&mut self, patch_config: BlockPatchConfig) {
+        self.forest_floor.under_tree_patches = patch_config.under_tree_patches.clone();
+        self.forest_floor.on_tree_patches = patch_config.on_tree_patches.clone();
+        self.forest_floor.chance_multiplier = patch_config.chance_multiplier.clone();
+        self.patch_config = patch_config;
     }
 
     pub fn region_maps(&self) -> &RegionMaps {
@@ -581,6 +597,35 @@ pub struct ColumnWorld<'a> {
     /// Structure schematic item-code resolver. Set by the server asset layer;
     /// worldgen tests can leave it empty.
     pub item_lookup: Option<std::sync::Arc<dyn Fn(&str) -> Option<i32> + Send + Sync>>,
+}
+
+pub(crate) fn schematic_entity_position(data: &str) -> Option<(f64, f64, f64)> {
+    let decoded = crate::dungeonmeta::decode_ascii85(data).ok()?;
+    let mut offset = 0usize;
+    for _ in 0..2 {
+        let mut length = 0usize;
+        let mut shift = 0;
+        loop {
+            let byte = *decoded.get(offset)?;
+            offset += 1;
+            length |= usize::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                break;
+            }
+            shift += 7;
+            if shift > 28 {
+                return None;
+            }
+        }
+        offset = offset.checked_add(length)?;
+    }
+    offset = offset.checked_add(8)?;
+    let (_, tree_len) = vs_treeattr::decode(decoded.get(offset..)?).ok()?;
+    offset = offset.checked_add(tree_len)?;
+    let x = f64::from_le_bytes(decoded.get(offset..offset + 8)?.try_into().ok()?);
+    let y = f64::from_le_bytes(decoded.get(offset + 8..offset + 16)?.try_into().ok()?);
+    let z = f64::from_le_bytes(decoded.get(offset + 16..offset + 24)?.try_into().ok()?);
+    Some((x, y, z))
 }
 
 impl<'a> ColumnWorld<'a> {
@@ -1154,7 +1199,7 @@ impl ColumnGenerator<'_> {
             false,
             &self.patch_config,
             world,
-            0.0,
+            self.forest_mod,
             climate_map,
             forest_map,
             shrub_map,
@@ -1174,7 +1219,7 @@ impl ColumnGenerator<'_> {
             world,
             chunk_x * 32,
             chunk_z * 32,
-            0.0,
+            self.forest_mod,
             Some(&self.story_locations),
         );
         let center = world.vegetation_column(chunk_x, chunk_z).cloned();
@@ -1189,7 +1234,7 @@ impl ColumnGenerator<'_> {
                 &self.tree_supplier,
                 self.registry,
                 &mut rnd,
-                0.0,
+                self.forest_mod,
                 world,
                 chunk_x * 32,
                 chunk_z * 32,
@@ -1204,7 +1249,7 @@ impl ColumnGenerator<'_> {
             true,
             &self.patch_config,
             world,
-            0.0,
+            self.forest_mod,
             climate_map,
             forest_map,
             shrub_map,

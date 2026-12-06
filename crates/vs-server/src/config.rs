@@ -1,8 +1,27 @@
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use serde::Deserialize;
+
+/// The `WorldConfig.WorldConfiguration` object from the server config file,
+/// used to apply vanilla `patches/*.json` to worldgen assets. Vanilla stores
+/// these values as strings; JSON patches copy them into typed fields.
+static WORLD_CONFIGURATION: OnceLock<serde_json::Map<String, serde_json::Value>> = OnceLock::new();
+
+/// `WorldConfig.WorldConfiguration` for runtime asset patches.
+pub fn world_configuration() -> serde_json::Map<String, serde_json::Value> {
+    WORLD_CONFIGURATION.get().cloned().unwrap_or_default()
+}
+
+fn set_world_configuration(value: Option<&serde_json::Value>) {
+    let map = value
+        .and_then(serde_json::Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let _ = WORLD_CONFIGURATION.set(map);
+}
 
 /// Format a TCP/UDP bind address. Vanilla binds `IPv6Any` with dual mode when
 /// the configured address is the wildcard `0.0.0.0`, so IPv4 and IPv6 clients
@@ -414,6 +433,14 @@ pub struct Config {
     #[arg(long, env = "VS_GLOBAL_TEMPERATURE", default_value_t = 1.0)]
     pub global_temperature: f32,
 
+    /// Global precipitation multiplier.
+    #[arg(long, env = "VS_GLOBAL_PRECIPITATION", default_value_t = 1.0)]
+    pub global_precipitation: f32,
+
+    /// Vanilla `snowAccum`: generate the worldgen snow layer.
+    #[arg(long, env = "VS_SNOW_ACCUM", default_value_t = true, action = clap::ArgAction::Set)]
+    pub snow_accum: bool,
+
     /// Geologic activity multiplier.
     #[arg(long, env = "VS_GEOLOGIC_ACTIVITY", default_value_t = 0.05)]
     pub geologic_activity: f32,
@@ -720,6 +747,9 @@ pub fn apply_file() -> Result<LoadedConfig> {
         .with_context(|| format!("read config file {}", path.display()))?;
     let file: FileConfig = serde_json::from_str(&text)
         .with_context(|| format!("parse config file {}", path.display()))?;
+    if let Some(world) = &file.world_config {
+        set_world_configuration(world.world_configuration.as_ref());
+    }
 
     let mut applied = 0usize;
     let mut warnings = Vec::new();
@@ -984,6 +1014,11 @@ pub fn apply_file() -> Result<LoadedConfig> {
         "VS_GLOBAL_TEMPERATURE",
         &file.global_temperature,
     ));
+    applied += usize::from(apply_value(
+        "VS_GLOBAL_PRECIPITATION",
+        &file.global_precipitation,
+    ));
+    applied += usize::from(apply_value("VS_SNOW_ACCUM", &file.snow_accum));
     applied += usize::from(apply_value("VS_GEOLOGIC_ACTIVITY", &file.geologic_activity));
     applied += usize::from(apply_value(
         "VS_GLOBAL_FORESTATION",
@@ -1334,6 +1369,8 @@ fn apply_world_configuration(
                 | "landformScale"
                 | "polarEquatorDistance"
                 | "globalTemperature"
+                | "globalPrecipitation"
+                | "snowAccum"
                 | "startingClimate"
                 | "globalForestation"
         );
@@ -1364,6 +1401,12 @@ fn apply_world_configuration(
                 .map(|value| ("VS_POLAR_EQUATOR_DISTANCE", (value as i32).to_string())),
             "globalTemperature" if file.global_temperature.is_none() => {
                 json_f32(value).map(|value| ("VS_GLOBAL_TEMPERATURE", value.to_string()))
+            }
+            "globalPrecipitation" if file.global_precipitation.is_none() => {
+                json_f32(value).map(|value| ("VS_GLOBAL_PRECIPITATION", value.to_string()))
+            }
+            "snowAccum" if file.snow_accum.is_none() => {
+                json_bool(value).map(|value| ("VS_SNOW_ACCUM", value.to_string()))
             }
             "globalForestation" if file.global_forestation.is_none() => {
                 json_f32(value).map(|value| ("VS_GLOBAL_FORESTATION", value.to_string()))
@@ -1576,6 +1619,8 @@ struct FileConfig {
     polar_equator_distance: Option<i32>,
     #[serde(default)]
     global_temperature: Option<f32>,
+    global_precipitation: Option<f32>,
+    snow_accum: Option<bool>,
     #[serde(default)]
     geologic_activity: Option<f32>,
     #[serde(default)]

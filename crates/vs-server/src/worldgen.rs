@@ -20,6 +20,7 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
+use serde_json::Value;
 use tokio::sync::oneshot;
 use vs_proto as proto;
 
@@ -30,9 +31,13 @@ use vs_worldgen::dungeons::{
     load_tiled_dungeon_config, DungeonLocation, DungeonPlaceTask, DungeonRegionState,
     TiledDungeonConfig,
 };
+use vs_worldgen::blocklayers::BlockLayerConfigJson;
+use vs_worldgen::deposits::DepositsFile;
 use vs_worldgen::generator::{
     ColumnGenerator, ColumnWorld, GeneratorBlockIds, GeneratorConfig, PatchMap, RegionMaps,
 };
+use vs_worldgen::jsonpatch::JsonPatch;
+use vs_worldgen::patches::BlockPatchConfig;
 use vs_worldgen::landforms::Landforms;
 use vs_worldgen::noise::{DotNetRandom, LcgRandom};
 use vs_worldgen::ponds::PondSystem;
@@ -603,15 +608,33 @@ fn devastation_layer(
 
 /// `World.Config.GetAsString("loreContent", "true").ToBool(true)`.
 fn lore_content(official: Option<&crate::official::OfficialWorld>) -> bool {
-    let Some(bytes) = official.map(|world| world.world_config().to_vec()) else {
-        return true;
-    };
-    let Ok((tree, _)) = crate::treeattr::decode(&bytes) else {
-        return true;
-    };
-    match tree.iter().find(|(name, _)| name == "loreContent").map(|(_, value)| value) {
-        Some(crate::treeattr::Attr::Bool(value)) => *value,
-        Some(crate::treeattr::Attr::Str(value)) => to_bool(value, true),
+    if let Some(official) = official {
+        let bytes = official.world_config().to_vec();
+        if let Ok((tree, _)) = crate::treeattr::decode(&bytes) {
+            let tree = match tree
+                .iter()
+                .find(|(name, _)| name == "worldConfiguration")
+                .map(|(_, value)| value)
+            {
+                Some(crate::treeattr::Attr::Tree(inner)) => inner.clone(),
+                _ => tree,
+            };
+            if let Some(value) = tree
+                .iter()
+                .find(|(name, _)| name == "loreContent")
+                .map(|(_, value)| value)
+            {
+                return match value {
+                    crate::treeattr::Attr::Bool(value) => *value,
+                    crate::treeattr::Attr::Str(value) => to_bool(value, true),
+                    _ => true,
+                };
+            }
+        }
+    }
+    match crate::config::world_configuration().get("loreContent") {
+        Some(serde_json::Value::Bool(value)) => *value,
+        Some(serde_json::Value::String(value)) => to_bool(value, true),
         _ => true,
     }
 }
@@ -1242,6 +1265,7 @@ pub(crate) struct GenWorker {
     snow_block_id: i32,
     snow_max_temp: i32,
     snow_transition: i32,
+    snow_accum: bool,
     skip_every_chunk_row: i32,
     skip_every_chunk_row_width: i32,
     meta: SchematicMetaBlocks,
@@ -1282,6 +1306,105 @@ pub(crate) struct GenWorker {
     noise_debug: bool,
 }
 
+struct SchematicEntity {
+    entity_id: i64,
+    code: String,
+    class_name: String,
+    position: (f64, f64, f64),
+    save: Vec<u8>,
+    client: Vec<u8>,
+}
+
+fn dotnet_string(data: &[u8], offset: &mut usize) -> Option<String> {
+    let length = crate::generic_entities::read_7bit(data, offset)?;
+    let end = offset.checked_add(length)?;
+    let value = data.get(*offset..end)?;
+    *offset = end;
+    Some(String::from_utf8_lossy(value).to_string())
+}
+
+fn worldgen_entity_id(seed: i64, start: (i32, i32, i32), index: usize) -> i64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |value: u64| {
+        hash ^= value;
+        hash = hash.wrapping_mul(0x1000_0000_01b3);
+    };
+    mix(seed as u64);
+    mix(start.0 as u32 as u64);
+    mix(start.1 as u32 as u64);
+    mix(start.2 as u32 as u64);
+    mix(index as u64);
+    5_000_000_000 + (hash & 0x7fff_ffff) as i64
+}
+
+/// Decode a schematic entity blob, move it to its world position and build
+/// both the client sync payload and the save row.
+fn prepare_schematic_entity(
+    data: &str,
+    start: (i32, i32, i32),
+    seed: i64,
+    index: usize,
+) -> Option<SchematicEntity> {
+    let decoded = vs_worldgen::dungeonmeta::decode_ascii85(data).ok()?;
+    let mut offset = 0usize;
+    let class_name = dotnet_string(&decoded, &mut offset)?;
+    let _version = dotnet_string(&decoded, &mut offset)?;
+    let data_offset = offset;
+    let (tree_offset, tree_len) = crate::generic_entities::raw_tree_offsets(&decoded)?;
+    let position_offset = tree_offset.checked_add(tree_len)?;
+    let x = f64::from_le_bytes(decoded.get(position_offset..position_offset + 8)?.try_into().ok()?);
+    let y = f64::from_le_bytes(decoded.get(position_offset + 8..position_offset + 16)?.try_into().ok()?);
+    let z = f64::from_le_bytes(decoded.get(position_offset + 16..position_offset + 24)?.try_into().ok()?);
+    let world_position = (
+        f64::from(start.0) + x,
+        f64::from(start.1) + y,
+        f64::from(start.2) + z,
+    );
+    if !world_position.0.is_finite() || !world_position.1.is_finite() || !world_position.2.is_finite() {
+        return None;
+    }
+    let entity_id = worldgen_entity_id(seed, start, index);
+    let mut raw = decoded;
+    // Patch EntityId.
+    if data_offset + 8 > raw.len() {
+        return None;
+    }
+    raw[data_offset..data_offset + 8].copy_from_slice(&entity_id.to_le_bytes());
+    // Patch EntityPos.X/Y/Z (InternalY stays in dimension 0).
+    raw[position_offset..position_offset + 8].copy_from_slice(&world_position.0.to_le_bytes());
+    raw[position_offset + 8..position_offset + 16].copy_from_slice(&world_position.1.to_le_bytes());
+    raw[position_offset + 16..position_offset + 24].copy_from_slice(&world_position.2.to_le_bytes());
+    // Patch PositionBeforeFalling.
+    let falling = position_offset.checked_add(64)?;
+    if falling + 24 > raw.len() {
+        return None;
+    }
+    raw[falling..falling + 8].copy_from_slice(&world_position.0.to_le_bytes());
+    raw[falling + 8..falling + 16].copy_from_slice(&world_position.1.to_le_bytes());
+    raw[falling + 16..falling + 24].copy_from_slice(&world_position.2.to_le_bytes());
+    // Code string follows EntityPos and PositionBeforeFalling.
+    let mut code_offset = falling + 24;
+    let code = dotnet_string(&raw, &mut code_offset)?;
+    if code.is_empty() {
+        return None;
+    }
+    let client = crate::generic_entities::raw_client_data(
+        &raw,
+        data_offset,
+        tree_offset,
+        tree_len,
+        None,
+    )?;
+    Some(SchematicEntity {
+        entity_id,
+        code,
+        class_name,
+        position: world_position,
+        save: raw,
+        client,
+    })
+}
+
 impl GenWorker {
     fn new(
         config: Config,
@@ -1304,9 +1427,25 @@ impl GenWorker {
         let map_size_y = config.map_size_y;
         let map_size_z = config.map_size_z;
 
-        let block_layers = vs_worldgen::data::block_layers();
+        let patches = load_json_patches(&assets_root);
+        let world_config = world_config_map(official.as_ref());
+        let block_layers: BlockLayerConfigJson = serde_json::from_value(patched_json(
+            vs_worldgen::data::block_layers_json(),
+            "blocklayers",
+            "worldgen/blocklayers",
+            &patches,
+            &world_config,
+        ))
+        .context("parse patched blocklayers.json")?;
         let rock_strata = vs_worldgen::data::rock_strata();
-        let deposits = vs_worldgen::data::deposits();
+        let deposits: DepositsFile = serde_json::from_value(patched_json(
+            vs_worldgen::data::deposits_json(),
+            "variants",
+            "worldgen/deposits/",
+            &patches,
+            &world_config,
+        ))
+        .context("parse patched deposits.json")?;
 
         let mut climate = ClimateConfig::realistic(
             seed,
@@ -1315,6 +1454,7 @@ impl GenWorker {
             &config.starting_climate,
         );
         climate.global_temperature = config.global_temperature;
+        climate.global_precipitation = config.global_precipitation;
         climate.geologic_activity = config.geologic_activity;
 
         let id = |code: &str| {
@@ -1348,6 +1488,18 @@ impl GenWorker {
             },
         };
 
+        let configured_bool = |key: &str, default: bool| match world_config.get(key) {
+            Some(serde_json::Value::Bool(value)) => *value,
+            Some(serde_json::Value::String(value)) => to_bool(value, default),
+            _ => default,
+        };
+        let configured_f32 = |key: &str, default: f32| match world_config.get(key) {
+            Some(serde_json::Value::Number(value)) => value.as_f64().unwrap_or(default as f64) as f32,
+            Some(serde_json::Value::String(value)) => value.parse().unwrap_or(default),
+            _ => default,
+        };
+        let global_forestation = configured_f32("globalForestation", config.global_forestation);
+        let snow_accum = configured_bool("snowAccum", config.snow_accum);
         let mut generator = ColumnGenerator::new(
             generator_config.clone(),
             registry,
@@ -1355,9 +1507,28 @@ impl GenWorker {
             &rock_strata,
             &deposits,
         );
+        let block_patch_config = {
+            let patch_json = patched_json(
+                vs_worldgen::data::block_patches_json(),
+                "patches",
+                "worldgen/blockpatches/",
+                &patches,
+                &world_config,
+            );
+            let config: vs_worldgen::patches::BlockPatchConfigJson =
+                serde_json::from_value(patch_json).context("parse patched blockpatches.json")?;
+            let mut rnd = LcgRandom::new(seed - 87_698);
+            BlockPatchConfig::from_value(config, registry, generator.rock_types(), &mut rnd)
+        };
+        generator.set_patch_config(block_patch_config.clone());
+        generator.set_forest_mod(global_forestation);
 
-        let story_config = load_json5::<WorldGenStoryStructuresConfigJson>(
+        let story_config = load_patched_json5::<WorldGenStoryStructuresConfigJson>(
             &assets_root.join("survival/worldgen/storystructures.json"),
+            "structures",
+            "worldgen/storystructures",
+            &patches,
+            &world_config,
         )
         .ok();
         let story_locations = if let Some(official) = &official {
@@ -1469,6 +1640,8 @@ impl GenWorker {
             );
             extra.set_story_locations(story_locations.clone());
             extra.set_devastation(devastation.clone());
+            extra.set_patch_config(block_patch_config.clone());
+            extra.set_forest_mod(global_forestation);
             base_generators.push(extra);
         }
         let mut deposit_generators = Vec::with_capacity(deposit_threads);
@@ -1491,8 +1664,12 @@ impl GenWorker {
             _ => (Vec::new(), Vec::new()),
         };
 
-        let structures_config = load_json5::<WorldGenStructuresConfigJson>(
+        let structures_config = load_patched_json5::<WorldGenStructuresConfigJson>(
             &assets_root.join("survival/worldgen/structures.json"),
+            "structures",
+            "worldgen/structures",
+            &patches,
+            &world_config,
         )
         .context("load worldgen structures.json")?;
         let mut structures = StructureGen::new(
@@ -1516,7 +1693,13 @@ impl GenWorker {
                     if !path.exists() {
                         continue;
                     }
-                    match load_json5::<WorldGenStructuresConfigJson>(&path) {
+                    match load_patched_json5::<WorldGenStructuresConfigJson>(
+                        &path,
+                        "structures",
+                        "worldgen/story",
+                        &patches,
+                        &world_config,
+                    ) {
                         Ok(config) => structures.add_story_structures(
                             &story.code,
                             config,
@@ -1535,8 +1718,12 @@ impl GenWorker {
                 structures.set_devastation_soil(&devastation.soil_ids());
             }
         }
-        let villages_config = load_json5::<WorldGenVillagesConfigJson>(
+        let villages_config = load_patched_json5::<WorldGenVillagesConfigJson>(
             &assets_root.join("survival/worldgen/villages.json"),
+            "villages",
+            "worldgen/villages",
+            &patches,
+            &world_config,
         )
         .context("load worldgen villages.json")?;
         let villages = VillageGen::new(
@@ -1709,6 +1896,7 @@ impl GenWorker {
             snow_block_id,
             snow_max_temp,
             snow_transition,
+            snow_accum,
             skip_every_chunk_row: config.skip_every_chunk_row.max(0),
             skip_every_chunk_row_width: config.skip_every_chunk_row_width.max(0),
             meta,
@@ -2154,7 +2342,7 @@ impl GenWorker {
             let column_light = light.get(&(*cx, *cz)).map(Vec::as_slice);
             for cy in 0..y_count {
                 stamp = stamp.wrapping_add(1).max(1);
-                let mut wire = Self::encode_chunk(
+                let (mut wire, save_entities) = Self::encode_chunk(
                     &self.assets,
                     (*cx, cy, *cz),
                     &column.column,
@@ -2165,6 +2353,7 @@ impl GenWorker {
                     &mut meta,
                     &mut seen,
                     stamp,
+                    self.config.seed as i64,
                 );
                 let key = (*cx, cy + offset, *cz);
                 wire.y = Some(key.1);
@@ -2172,7 +2361,9 @@ impl GenWorker {
                     entity.pos_y = entity.pos_y.map(|y| y + block_offset);
                 }
                 if let (Some(official), Some(_)) = (&self.official, &self.vanilla_save) {
-                    if let Some(data) = official.generated_chunk_save_bytes(key, &wire) {
+                    if let Some(data) =
+                        official.generated_chunk_save_bytes(key, &wire, &save_entities)
+                    {
                         save_rows.push((key, data));
                     }
                 }
@@ -3306,7 +3497,8 @@ impl GenWorker {
         tracing::debug!("worldgen pass rivulets: {:?}", phase.elapsed());
 
         // Snow is a NeighbourSunLightFlood pass and only changes the chunk
-        // being generated.
+        // being generated. `snowAccum=false` disables the worldgen layer.
+        if self.snow_accum {
         for key in requested.iter().copied() {
             if let Some(column) = self.column_world.column_mut(key.0, key.2) {
                 if let Some(region) = self.region_maps.get(&(
@@ -3328,6 +3520,7 @@ impl GenWorker {
                     );
                 }
             }
+        }
         }
 
         tracing::debug!(
@@ -3427,6 +3620,7 @@ impl GenWorker {
         let light_ref = &light;
         let skip_every = self.skip_every_chunk_row;
         let skip_width = self.skip_every_chunk_row_width;
+        let seed = self.config.seed as i64;
         let encoded = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(thread_count);
             for queue in queues {
@@ -3444,7 +3638,7 @@ impl GenWorker {
                         let mut wires = Vec::with_capacity(keys.len());
                         for key in keys {
                             stamp = stamp.wrapping_add(1).max(1);
-                            let wire = Self::encode_chunk(
+                            let (wire, save_entities) = Self::encode_chunk(
                                 assets,
                                 key,
                                 &column.column,
@@ -3455,8 +3649,9 @@ impl GenWorker {
                                 &mut meta,
                                 &mut seen,
                                 stamp,
+                                seed,
                             );
-                            wires.push((key, wire));
+                            wires.push((key, wire, save_entities));
                         }
                         output.push(((chunk_x, chunk_z), column, wires));
                     }
@@ -3480,10 +3675,12 @@ impl GenWorker {
         self.reported_meta_blocks.extend(meta_blocks);
         for ((chunk_x, chunk_z), column, wires) in encoded_columns {
             self.final_cache.insert((chunk_x, chunk_z), column);
-            for (key, wire) in wires {
+            for (key, wire, save_entities) in wires {
                 if let Some(official) = &self.official {
                     if self.vanilla_save.is_some() {
-                        if let Some(data) = official.generated_chunk_save_bytes(key, &wire) {
+                        if let Some(data) =
+                            official.generated_chunk_save_bytes(key, &wire, &save_entities)
+                        {
                             save_rows.push((key, data));
                         }
                     }
@@ -5327,7 +5524,8 @@ impl GenWorker {
         meta_blocks: &mut HashSet<String>,
         seen: &mut [u32],
         stamp: u32,
-    ) -> proto::ServerChunk {
+        seed: i64,
+    ) -> (proto::ServerChunk, Vec<Vec<u8>>) {
         // `SkipEveryChunkRow`: vanilla leaves matching chunk-X rows empty
         // (sunlight only) without running worldgen passes.
         let skip = skip_every > 0
@@ -5412,6 +5610,33 @@ impl GenWorker {
                 decors_ids.push(*id);
             }
         }
+        let mut entities = Vec::new();
+        let mut save_entities = Vec::new();
+        for (index, ((start_x, start_y, start_z), data)) in column.entities.iter().enumerate() {
+            if skip {
+                break;
+            }
+            let start = (*start_x, *start_y, *start_z);
+            let Some(entity) = prepare_schematic_entity(data, start, seed, index) else {
+                continue;
+            };
+            let ex = entity.position.0.floor() as i32;
+            let ey = entity.position.1.floor() as i32;
+            let ez = entity.position.2.floor() as i32;
+            if ex.div_euclid(CHUNK_SIZE) != key.0
+                || ez.div_euclid(CHUNK_SIZE) != key.2
+                || ey.div_euclid(CHUNK_SIZE) != key.1
+            {
+                continue;
+            }
+            entities.push(proto::Entity {
+                entity_type: Some(entity.code.clone()),
+                entity_id: Some(entity.entity_id),
+                simulation_range: Some(128),
+                data: Some(entity.client),
+            });
+            save_entities.push(entity.save);
+        }
         let mut block_entities = Vec::new();
         for ((x, y, z), data) in column.block_entities.iter().filter(|_| !skip) {
             if *y as i32 >= base_y && (*y as i32) < base_y + CHUNK_SIZE {
@@ -5435,23 +5660,26 @@ impl GenWorker {
                 });
             }
         }
-        proto::ServerChunk {
-            blocks: Some(blocks_wire),
-            light: Some(light),
-            light_sat: Some(light_sat),
-            liquids: Some(liquids_wire),
-            light_positions: Vec::new(),
-            x: Some(key.0),
-            y: Some(key.1),
-            z: Some(key.2),
-            entities: Vec::new(),
-            block_entities,
-            moddata: Some(Vec::new()),
-            empty: Some(i32::from(empty)),
-            decors_pos,
-            decors_ids,
-            compver: Some(2),
-        }
+        (
+            proto::ServerChunk {
+                blocks: Some(blocks_wire),
+                light: Some(light),
+                light_sat: Some(light_sat),
+                liquids: Some(liquids_wire),
+                light_positions: Vec::new(),
+                x: Some(key.0),
+                y: Some(key.1),
+                z: Some(key.2),
+                entities,
+                block_entities,
+                moddata: Some(Vec::new()),
+                empty: Some(i32::from(empty)),
+                decors_pos,
+                decors_ids,
+                compver: Some(2),
+            },
+            save_entities,
+        )
     }
 }
 
@@ -5829,6 +6057,168 @@ fn column_edits(
             .block_entities
             .push(((base_x + *x as i32, *y as i32, base_z + *z as i32), bytes));
     }
+}
+
+/// Load vanilla server-side JSON patches from every `patches` directory in
+/// the extracted asset tree.
+fn load_json_patches(assets_root: &Path) -> Vec<JsonPatch> {
+    fn visit(dir: &Path, patches: &mut Vec<JsonPatch>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                if path.file_name().and_then(|name| name.to_str()) == Some("patches") {
+                    let Ok(files) = std::fs::read_dir(&path) else {
+                        continue;
+                    };
+                    for file in files.flatten() {
+                        let file_path = file.path();
+                        if file_path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                            continue;
+                        }
+                        let Ok(text) = std::fs::read_to_string(&file_path) else {
+                            continue;
+                        };
+                        match json5::from_str::<Vec<JsonPatch>>(&text) {
+                            Ok(mut parsed) => patches.append(&mut parsed),
+                            Err(err) => tracing::warn!(
+                                "worldgen JSON patch {} ignored: {err}",
+                                file_path.display()
+                            ),
+                        }
+                    }
+                } else {
+                    visit(&path, patches);
+                }
+            }
+        }
+    }
+    let mut patches = Vec::new();
+    visit(assets_root, &mut patches);
+    patches
+}
+
+fn attr_to_json(attr: &crate::treeattr::Attr) -> Option<serde_json::Value> {
+    use crate::treeattr::Attr;
+    Some(match attr {
+        Attr::Int(value) => (*value).into(),
+        Attr::Long(value) => (*value).into(),
+        Attr::Double(value) => serde_json::Number::from_f64(*value)?.into(),
+        Attr::Float(value) => serde_json::Number::from_f64(f64::from(*value))?.into(),
+        Attr::Str(value) => value.clone().into(),
+        Attr::Bool(value) => (*value).into(),
+        Attr::StringArray(values) => {
+            serde_json::Value::Array(values.iter().map(|v| Value::String(v.clone())).collect())
+        }
+        Attr::IntArray(values) => {
+            serde_json::Value::Array(values.iter().map(|v| Value::from(*v)).collect())
+        }
+        Attr::LongArray(values) => {
+            serde_json::Value::Array(values.iter().map(|v| Value::from(*v)).collect())
+        }
+        Attr::FloatArray(values) => serde_json::Value::Array(
+            values
+                .iter()
+                .filter_map(|v| serde_json::Number::from_f64(f64::from(*v)))
+                .map(Value::Number)
+                .collect(),
+        ),
+        Attr::DoubleArray(values) => serde_json::Value::Array(
+            values
+                .iter()
+                .filter_map(|v| serde_json::Number::from_f64(*v))
+                .map(Value::Number)
+                .collect(),
+        ),
+        Attr::BoolArray(values) => {
+            serde_json::Value::Array(values.iter().map(|v| Value::from(*v)).collect())
+        }
+        Attr::Tree(tree) => tree_to_json(tree)?,
+        Attr::TreeArray(trees) => serde_json::Value::Array(
+            trees.iter().filter_map(tree_to_json).collect(),
+        ),
+        Attr::ItemStack(_) | Attr::ByteArray(_) => return None,
+    })
+}
+
+fn tree_to_json(tree: &crate::treeattr::Tree) -> Option<serde_json::Value> {
+    let mut object = serde_json::Map::new();
+    for (key, attr) in tree {
+        if let Some(value) = attr_to_json(attr) {
+            object.insert(key.clone(), value);
+        }
+    }
+    Some(serde_json::Value::Object(object))
+}
+
+/// `WorldConfig.WorldConfiguration` from the official save, falling back to
+/// the server config file for new worlds.
+fn world_config_map(official: Option<&Arc<crate::official::OfficialWorld>>) -> serde_json::Map<String, serde_json::Value> {
+    let mut map = crate::config::world_configuration();
+    if let Some(official) = official {
+        if let Ok((tree, _)) = crate::treeattr::decode(official.world_config()) {
+            let nested = tree
+                .iter()
+                .find_map(|(key, value)| {
+                    if key == "worldConfiguration" {
+                        if let crate::treeattr::Attr::Tree(inner) = value {
+                            return Some(inner.clone());
+                        }
+                    }
+                    None
+                })
+                .unwrap_or(tree);
+            if let Some(serde_json::Value::Object(official_map)) = tree_to_json(&nested) {
+                for (key, value) in official_map {
+                    map.insert(key, value);
+                }
+            }
+        }
+    }
+    map
+}
+
+fn patched_json(
+    text: &str,
+    container: &str,
+    base_path: &str,
+    patches: &[JsonPatch],
+    world_config: &serde_json::Map<String, serde_json::Value>,
+) -> Value {
+    let mut root: Value = json5::from_str(text).unwrap_or(Value::Null);
+    vs_worldgen::jsonpatch::apply_merged_patches(
+        &mut root,
+        container,
+        base_path,
+        patches,
+        world_config,
+    );
+    root
+}
+
+fn load_patched_json5<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    container: &str,
+    base_path: &str,
+    patches: &[JsonPatch],
+    world_config: &serde_json::Map<String, serde_json::Value>,
+) -> Result<T> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("read worldgen config {}", path.display()))?;
+    let root = serde_json::from_value(patched_json(
+        &text,
+        container,
+        base_path,
+        patches,
+        world_config,
+    ))
+    .with_context(|| format!("deserialize patched worldgen config {}", path.display()))?;
+    Ok(root)
 }
 
 fn load_json5<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
@@ -6661,6 +7051,217 @@ mod tests {
             decoded.push(palette[palette_index] as u8);
         }
         assert_eq!(decoded, light);
+    }
+
+    #[test]
+    fn runtime_worldgen_patches_change_deposit_rates() {
+        let assets_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/assets");
+        if !assets_root.is_dir() {
+            return;
+        }
+        let patches = load_json_patches(&assets_root);
+        assert!(!patches.is_empty());
+        let mut config = serde_json::Map::new();
+        config.insert(
+            "surfaceCopperDeposits".to_string(),
+            serde_json::json!("0.05"),
+        );
+        config.insert(
+            "globalDepositSpawnRate".to_string(),
+            serde_json::json!("1.6"),
+        );
+        let root = patched_json(
+            vs_worldgen::data::deposits_json(),
+            "variants",
+            "worldgen/deposits/",
+            &patches,
+            &config,
+        );
+        let deposits: vs_worldgen::deposits::DepositsFile =
+            serde_json::from_value(root).expect("patched deposits");
+        assert!((deposits.chance_multiplier - 1.6).abs() < 1e-6);
+        let surface = deposits
+            .variants
+            .iter()
+            .find(|variant| {
+                variant.code == "surfacecopper"
+                    && variant.generator.contains("disc-followsurface")
+            })
+            .expect("surface copper deposit");
+        assert!((surface.tries_per_chunk - 0.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lore_content_false_disables_lore_block_patches() {
+        let assets_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/assets");
+        if !assets_root.is_dir() {
+            return;
+        }
+        let patches = load_json_patches(&assets_root);
+        let mut config = serde_json::Map::new();
+        config.insert("loreContent".to_string(), serde_json::json!("false"));
+        let root = patched_json(
+            vs_worldgen::data::block_patches_json(),
+            "patches",
+            "worldgen/blockpatches/",
+            &patches,
+            &config,
+        );
+        let _patched: vs_worldgen::patches::BlockPatchConfigJson =
+            serde_json::from_value(root.clone()).expect("patched block patches");
+        let lore = root
+            .get("patches")
+            .and_then(serde_json::Value::as_array)
+            .expect("block patches")
+            .iter()
+            .filter(|patch| {
+                patch.get("_file").and_then(serde_json::Value::as_str)
+                    == Some("lorecontent.json")
+            })
+            .collect::<Vec<_>>();
+        assert!(!lore.is_empty(), "expected lore-content block patches");
+        assert!(lore
+            .iter()
+            .any(|patch| patch.get("chance").and_then(serde_json::Value::as_f64) == Some(0.0)));
+        assert!(lore
+            .iter()
+            .any(|patch| patch.get("chance").and_then(serde_json::Value::as_f64) == Some(1.0)));
+    }
+
+    #[test]
+    fn worldgen_chunk_packet_carries_generated_entities() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../extracted/assets/survival/worldgen/schematics/underground/small/s-art-treasury.json",
+        );
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(document) = json5::from_str::<serde_json::Value>(&text) else {
+            return;
+        };
+        let Some(data) = document
+            .get("Entities")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|entities| entities.first())
+            .and_then(serde_json::Value::as_str)
+        else {
+            return;
+        };
+        let assets = vs_assets::AssetRegistry::from_assets(proto::ServerAssets {
+            blocks: vec![block(0, "air")],
+            ..Default::default()
+        });
+        let mut column = ChunkColumn::new(256);
+        column.add_entity((512_000, 100, 512_000), data);
+        let mut unknown = HashSet::new();
+        let mut meta = HashSet::new();
+        let mut seen = vec![0u32; 8];
+        let (wire, save_entities) = GenWorker::encode_chunk(
+            &assets,
+            (16_000, 3, 16_000),
+            &column,
+            None,
+            0,
+            0,
+            &mut unknown,
+            &mut meta,
+            &mut seen,
+            1,
+            42,
+        );
+        assert_eq!(wire.entities.len(), 1, "chunk should carry the schematic entity");
+        assert_eq!(save_entities.len(), 1);
+        let expected =
+            prepare_schematic_entity(data, (512_000, 100, 512_000), 42, 0).unwrap();
+        assert_eq!(wire.entities[0].entity_id, Some(expected.entity_id));
+    }
+
+    #[test]
+    fn lore_content_false_disables_structures_and_villages() {
+        let assets_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/assets");
+        if !assets_root.is_dir() {
+            return;
+        }
+        let patches = load_json_patches(&assets_root);
+        let mut config = serde_json::Map::new();
+        config.insert("loreContent".to_string(), serde_json::json!("false"));
+        let structures: vs_worldgen::structures::WorldGenStructuresConfigJson =
+            load_patched_json5(
+                &assets_root.join("survival/worldgen/structures.json"),
+                "structures",
+                "worldgen/structures",
+                &patches,
+                &config,
+            )
+            .expect("patched structures");
+        assert_eq!(structures.chance_multiplier, 0.0);
+        let villages: vs_worldgen::villages::WorldGenVillagesConfigJson =
+            load_patched_json5(
+                &assets_root.join("survival/worldgen/villages.json"),
+                "villages",
+                "worldgen/villages",
+                &patches,
+                &config,
+            )
+            .expect("patched villages");
+        assert_eq!(villages.chance_multiplier, 0.0);
+    }
+
+    #[test]
+    fn schematic_entities_are_moved_into_world_space_and_client_layout() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../extracted/assets/survival/worldgen/schematics/underground/small/s-art-treasury.json",
+        );
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(document) = json5::from_str::<serde_json::Value>(&text) else {
+            return;
+        };
+        let Some(data) = document
+            .get("Entities")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|entities| entities.first())
+            .and_then(serde_json::Value::as_str)
+        else {
+            return;
+        };
+        let entity = prepare_schematic_entity(data, (512_000, 100, 512_000), 42, 0)
+            .expect("schematic entity");
+        assert!(!entity.code.is_empty());
+        assert!(!entity.class_name.is_empty());
+        assert!(entity.entity_id >= 5_000_000_000);
+        assert_eq!(
+            i64::from_le_bytes(entity.client[..8].try_into().unwrap()),
+            entity.entity_id
+        );
+        // The client tree starts after the 8-byte entity id; the position
+        // follows the watched tree.
+        let (_, client_tree_len) =
+            crate::treeattr::decode(&entity.client[8..]).expect("client tree");
+        let position = 8 + client_tree_len;
+        let x = f64::from_le_bytes(
+            entity.client[position..position + 8]
+                .try_into()
+                .unwrap(),
+        );
+        let y = f64::from_le_bytes(
+            entity.client[position + 8..position + 16]
+                .try_into()
+                .unwrap(),
+        );
+        let z = f64::from_le_bytes(
+            entity.client[position + 16..position + 24]
+                .try_into()
+                .unwrap(),
+        );
+        assert!(x >= 512_000.0 && x < 512_100.0, "{x}");
+        assert!(y >= 100.0 && y < 200.0, "{y}");
+        assert!(z >= 512_000.0 && z < 512_100.0, "{z}");
+        assert!(entity.save.len() > 16 && entity.client.len() > 16);
     }
 }
 
