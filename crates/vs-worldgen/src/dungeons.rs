@@ -1043,7 +1043,7 @@ impl TiledDungeonConfig {
         let story_dist_sq = self.story_struct_min_distance * self.story_struct_min_distance;
         let min_dist_sq = self.min_distance * self.min_distance;
         let ocean = Map2D::new(&maps.ocean, 26, 5, 16);
-        let landforms = crate::landforms::Landforms::vanilla(256);
+        let landforms = crate::terrain::landforms_for(256);
         let land_lerp = LerpedWeightedIndex2DMap::new(&maps.landform, 40, 3, 4, 4);
         for _ in 0..12 {
             let posx = region_x * region_size + rnd.next_int(region_size);

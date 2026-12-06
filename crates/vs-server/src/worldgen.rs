@@ -1801,12 +1801,29 @@ impl GenWorker {
         };
         if let Some(saved) = &initial_saved {
             Self::apply_saved_region_maps(&mut initial_maps, saved);
-            generator.set_region_maps(initial_region.0, initial_region.1, initial_maps.clone());
-            generator.set_region_climate(
+        }
+        // Every generator must use the same authoritative initial-region maps
+        // as `region_maps`/`column_world` (story landform/climate forces or a
+        // saved region). Leaving the primary generator on its unforced
+        // constructor maps made terrain depend on which worker built a chunk.
+        generator.set_region_maps(initial_region.0, initial_region.1, initial_maps.clone());
+        generator.set_region_climate(
+            initial_region.0,
+            initial_region.1,
+            initial_maps.climate.clone(),
+        );
+        for base in &mut base_generators {
+            base.set_region_maps(initial_region.0, initial_region.1, initial_maps.clone());
+            base.set_region_climate(
                 initial_region.0,
                 initial_region.1,
                 initial_maps.climate.clone(),
             );
+        }
+        for deposit in &mut deposit_generators {
+            deposit.set_climate_map(initial_region, initial_maps.climate.clone());
+        }
+        if let Some(saved) = &initial_saved {
             if let Some(strata) = Self::saved_strata_maps(saved) {
                 generator.set_strata_maps(initial_region.0, initial_region.1, strata.clone());
                 for base in &mut base_generators {
@@ -1827,14 +1844,6 @@ impl GenWorker {
                     &ore_maps,
                     vertical_top.clone(),
                     vertical_bottom.clone(),
-                );
-            }
-            for base in &mut base_generators {
-                base.set_region_maps(initial_region.0, initial_region.1, initial_maps.clone());
-                base.set_region_climate(
-                    initial_region.0,
-                    initial_region.1,
-                    initial_maps.climate.clone(),
                 );
             }
         }
@@ -2588,19 +2597,24 @@ impl GenWorker {
             generators.push(&mut self.generator);
             generators.extend(self.base_generators.iter_mut());
             let thread_count = generators.len().min(work.len());
-            let per_thread = work.len().div_ceil(thread_count);
+            // Columns vary a lot in cost; hand them out one at a time so no
+            // worker idles behind a statically assigned slow slice.
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let (next, work) = (&next, &work);
             std::thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(thread_count);
-                let mut chunks = work.chunks(per_thread);
-                for generator in generators {
-                    let Some(chunk) = chunks.next() else {
-                        break;
-                    };
+                for generator in generators.into_iter().take(thread_count) {
                     handles.push(scope.spawn(move || {
-                        chunk
-                            .iter()
-                            .map(|&(x, z)| ((x, z), generator.generate_base(x, z)))
-                            .collect::<Vec<_>>()
+                        let mut out = Vec::new();
+                        loop {
+                            let index =
+                                next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(&(x, z)) = work.get(index) else {
+                                break;
+                            };
+                            out.push(((x, z), generator.generate_base(x, z)));
+                        }
+                        out
                     }));
                 }
                 for handle in handles {
@@ -2835,17 +2849,18 @@ impl GenWorker {
             return;
         }
         let threads = self.deposit_generators.len().min(targets.len()).max(1);
-        let per_thread = targets.len().div_ceil(threads);
         let registry = self.registry;
+        // Each attempt reseeds `deposit_rand`, so generators are
+        // interchangeable and columns can be handed out dynamically.
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let (next, targets) = (&next, &targets);
         std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(threads);
-            let mut chunks = targets.chunks(per_thread);
-            for generator in &mut self.deposit_generators {
-                let Some(chunk) = chunks.next() else {
-                    break;
-                };
+            for generator in self.deposit_generators.iter_mut().take(threads) {
                 handles.push(scope.spawn(move || {
-                    for ((x, z), column) in chunk {
+                    while let Some(((x, z), column)) =
+                        targets.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
                         // SAFETY: each target is a different HashMap value.
                         let column = unsafe { &mut *column.0 };
                         generator.apply(
@@ -5222,7 +5237,7 @@ impl GenWorker {
     }
 
     fn compute_sunlight_region(
-        world_columns: &HashMap<(i32, i32), vs_worldgen::generator::GeneratedColumn>,
+        world_columns: &vs_worldgen::generator::ColumnMap,
         final_cache: &HashMap<(i32, i32), vs_worldgen::generator::GeneratedColumn>,
         registry: &(dyn BlockRegistry + Sync),
         map_size_y: i32,

@@ -5,34 +5,58 @@ use crate::landforms::Landforms;
 use crate::noise::normalized_noise_value_curve_inverse;
 use crate::terrain_noise::NewNormalizedSimplexFractalNoise;
 use crate::weighted_map::LerpedWeightedIndex2DMap;
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::{Arc, LazyLock, Mutex};
 
-thread_local! {
-    /// `Landforms::vanilla` parses the landform table and expands the
-    /// per-height threshold arrays. It is immutable and identical for every
-    /// column in a world, so keep one copy per worker thread.
-    static LANDFORMS_CACHE: RefCell<HashMap<i32, Rc<Landforms>>> = RefCell::new(HashMap::new());
-    /// The 40x40 blurred weighted landform map only changes when the worker
-    /// crosses a region, not for every chunk. Building it allocates 1,600
-    /// small vectors/HashMaps, which used to dominate terrain height setup.
-    static LAND_LERP_CACHE: RefCell<Option<(Vec<i32>, Rc<LerpedWeightedIndex2DMap>)>> =
-        RefCell::new(None);
+/// `Landforms::vanilla` parses the landform table and expands the per-height
+/// threshold arrays. It is immutable and identical for every column in a
+/// world. The cache is process-wide because base columns are generated on
+/// short-lived scoped threads; a thread-local copy was rebuilt every tile.
+static LANDFORMS_CACHE: LazyLock<Mutex<HashMap<i32, Arc<Landforms>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The 40x40 blurred weighted landform map only changes when generation
+/// crosses a region, not for every chunk. Building it allocates 1,600 small
+/// vectors/HashMaps, so keep the maps of recently used regions.
+static LAND_LERP_CACHE: Mutex<Vec<(Vec<i32>, Arc<LerpedWeightedIndex2DMap>)>> =
+    Mutex::new(Vec::new());
+
+/// Regions whose blurred landform maps are kept. One generation tile can
+/// straddle four regions, and parallel workers may be in different ones.
+const LAND_LERP_CACHE_ENTRIES: usize = 16;
+
+pub(crate) fn landforms_for(map_size_y: i32) -> Arc<Landforms> {
+    let mut cache = LANDFORMS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        cache
+            .entry(map_size_y)
+            .or_insert_with(|| Arc::new(Landforms::vanilla(map_size_y))),
+    )
 }
 
-fn land_lerp_for(values: &[i32]) -> Rc<LerpedWeightedIndex2DMap> {
-    LAND_LERP_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some((cached, map)) = cache.as_ref() {
-            if cached.as_slice() == values {
-                return Rc::clone(map);
-            }
+fn land_lerp_for(values: &[i32]) -> Arc<LerpedWeightedIndex2DMap> {
+    {
+        let mut cache = LAND_LERP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(position) = cache
+            .iter()
+            .position(|(cached, _)| cached.as_slice() == values)
+        {
+            // Move to the front so eviction drops the least recently used.
+            let entry = cache.remove(position);
+            let map = Arc::clone(&entry.1);
+            cache.insert(0, entry);
+            return map;
         }
-        let map = Rc::new(LerpedWeightedIndex2DMap::new(values, 40, 3, 4, 4));
-        *cache = Some((values.to_vec(), Rc::clone(&map)));
-        map
-    })
+    }
+    // Build outside the lock; two workers racing on a new region both build
+    // the same map, which is cheaper than serialising every lookup.
+    let map = Arc::new(LerpedWeightedIndex2DMap::new(values, 40, 3, 4, 4));
+    let mut cache = LAND_LERP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if !cache.iter().any(|(cached, _)| cached.as_slice() == values) {
+        cache.insert(0, (values.to_vec(), Arc::clone(&map)));
+        cache.truncate(LAND_LERP_CACHE_ENTRIES);
+    }
+    map
 }
 
 pub const CHUNK_SIZE: i32 = 32;
@@ -134,13 +158,7 @@ fn generate_chunk_heights_inner(
     let base_x = rl_x as f32 * chunk_pixel_size;
     let base_z = rl_z as f32 * chunk_pixel_size;
     let land_lerp = land_lerp_for(&maps.landform);
-    let landforms = LANDFORMS_CACHE.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry(map_size_y)
-            .or_insert_with(|| Rc::new(Landforms::vanilla(map_size_y)))
-            .clone()
-    });
+    let landforms = landforms_for(map_size_y);
     let terrain_gen_octaves = (9 + (map_size_y - 256) / 128).max(1) as usize;
 
     let mut weights = vec![0.0f32; landforms.variant_count()];
@@ -177,6 +195,7 @@ fn generate_chunk_heights_inner(
     let mut layer_fully_solid = vec![true; map_size_y as usize];
     let mut layer_fully_empty = vec![true; map_size_y as usize];
     layer_fully_empty[(map_size_y - 1) as usize] = false;
+    let mut active: Vec<(f32, &[f32])> = Vec::new();
 
     for zz in 0..32 {
         for xx in 0..32 {
@@ -300,17 +319,22 @@ fn generate_chunk_heights_inner(
             }
             oceanic[(zz * 32 + xx) as usize] = oceanicity > 1.0;
             let solid = &mut columns_solid[(zz * 32 + xx) as usize];
+            // Only a handful of landforms carry weight at any column; gather
+            // them once (in index order, so the sum order is unchanged).
+            active.clear();
+            for (index, weight) in weights.iter().enumerate() {
+                if *weight != 0.0 {
+                    active.push((*weight, landforms.terrain_y_thresholds(index)));
+                }
+            }
 
             for k in 1..=mapsize_ym2 {
                 let y_base = ((k as f32 + num6).floor() as i32).clamp(0, mapsize_ym2);
                 let mut threshold = 0.0f64;
-                for (index, weight) in weights.iter().enumerate() {
-                    if *weight != 0.0 {
-                        let thresholds = landforms.terrain_y_thresholds(index);
-                        let y0 = thresholds[y_base as usize];
-                        let y1 = thresholds[(y_base + 1) as usize];
-                        threshold += (*weight * lerp_f32(y0, y1, y_slide)) as f64;
-                    }
+                for &(weight, thresholds) in &active {
+                    let y0 = thresholds[y_base as usize];
+                    let y1 = thresholds[(y_base + 1) as usize];
+                    threshold += (weight * lerp_f32(y0, y1, y_slide)) as f64;
                 }
                 if k > taper_threshold && num6 < -2.0 {
                     let upheaval_amount = (-num6 as f64).clamp((k - map_size_y) as f64, k as f64);

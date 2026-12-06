@@ -575,8 +575,38 @@ impl<'a> ColumnGenerator<'a> {
 
 /// An in-memory map of generated columns used while applying passes that read
 /// or write neighbouring chunks.
+/// Hasher for chunk-coordinate keys. Every worldgen block access goes
+/// through a column lookup, so SipHash was a measurable cost. Iteration order
+/// of the column map is never relied upon (it was randomised before).
+#[derive(Default, Clone, Copy)]
+pub struct ChunkKeyHasher(u64);
+
+impl std::hash::Hasher for ChunkKeyHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.write_u64(i as u32 as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(26) ^ i).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+pub type ColumnMap =
+    HashMap<(i32, i32), GeneratedColumn, std::hash::BuildHasherDefault<ChunkKeyHasher>>;
+
 pub struct ColumnWorld<'a> {
-    pub columns: HashMap<(i32, i32), GeneratedColumn>,
+    pub columns: ColumnMap,
     pub registry: &'a (dyn BlockRegistry + Sync),
     pub map_size_x: i32,
     pub map_size_y: i32,
@@ -631,7 +661,7 @@ pub(crate) fn schematic_entity_position(data: &str) -> Option<(f64, f64, f64)> {
 impl<'a> ColumnWorld<'a> {
     pub fn new(registry: &'a (dyn BlockRegistry + Sync), map_size_y: i32, sea_level: i32) -> Self {
         Self {
-            columns: HashMap::new(),
+            columns: ColumnMap::default(),
             registry,
             map_size_x: 1024000,
             map_size_y,

@@ -213,13 +213,19 @@ impl RockStrataGenerator {
         registry: &dyn BlockRegistry,
     ) {
         let _ = registry;
+        // The blurred province map depends only on the region's geo map.
+        // Building it allocates one small vector and HashMap per map cell,
+        // so build it once per chunk rather than once per block column.
+        let province_map = Self::province_map(geo_map);
+        let mut indices = vec![0.0f32; provinces.len()];
         for lx in 0..32 {
             for lz in 0..32 {
-                self.apply_column(
+                self.apply_column_with(
                     chunk_x,
                     chunk_z,
                     provinces,
-                    geo_map,
+                    &province_map,
+                    &mut indices,
                     strata_maps,
                     column,
                     lx,
@@ -227,6 +233,16 @@ impl RockStrataGenerator {
                 );
             }
         }
+    }
+
+    fn province_map(geo_map: Map2D<'_>) -> crate::weighted_map::LerpedWeightedIndex2DMap {
+        crate::weighted_map::LerpedWeightedIndex2DMap::new(
+            geo_map.data,
+            geo_map.size,
+            2,
+            geo_map.top_left_padding as i32,
+            (geo_map.size - geo_map.inner_size - geo_map.top_left_padding) as i32,
+        )
     }
 
     /// `GenRockStrataNew.preLoad` + `genBlockColumn` for one local column.
@@ -242,21 +258,41 @@ impl RockStrataGenerator {
         lx: i32,
         lz: i32,
     ) {
+        let province_map = Self::province_map(geo_map);
+        let mut indices = vec![0.0f32; provinces.len()];
+        self.apply_column_with(
+            chunk_x,
+            chunk_z,
+            provinces,
+            &province_map,
+            &mut indices,
+            strata_maps,
+            column,
+            lx,
+            lz,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_column_with(
+        &self,
+        chunk_x: i32,
+        chunk_z: i32,
+        provinces: &Provinces,
+        province_map: &crate::weighted_map::LerpedWeightedIndex2DMap,
+        indices: &mut [f32],
+        strata_maps: &RockStrataMaps,
+        column: &mut ChunkColumn,
+        lx: i32,
+        lz: i32,
+    ) {
         let region_chunk_size = 16i32;
         let rdx = chunk_x.rem_euclid(region_chunk_size);
         let rdz = chunk_z.rem_euclid(region_chunk_size);
-        let province_map = crate::weighted_map::LerpedWeightedIndex2DMap::new(
-            geo_map.data,
-            geo_map.size,
-            2,
-            geo_map.top_left_padding as i32,
-            (geo_map.size - geo_map.inner_size - geo_map.top_left_padding) as i32,
-        );
         let lerp_map_inv = 1.0f32 / 64.0;
         let chunk_in_region_x = rdx as f32 * lerp_map_inv * 32.0;
         let chunk_in_region_z = rdz as f32 * lerp_map_inv * 32.0;
 
-        let mut indices = vec![0.0f32; provinces.len()];
         {
             {
                 let yupper_start = column.terrain_height[(lz * 32 + lx) as usize] as i32;
@@ -268,7 +304,7 @@ impl RockStrataGenerator {
                 province_map.weights_at(
                     chunk_in_region_x + lx as f32 * lerp_map_inv,
                     chunk_in_region_z + lz as f32 * lerp_map_inv,
-                    &mut indices,
+                    indices,
                 );
                 for (index, weight) in indices.iter().enumerate() {
                     if *weight == 0.0 {

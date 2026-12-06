@@ -534,7 +534,13 @@ impl DepositGenerator {
                     .get(&(from_chunk_x, from_chunk_z))
                     .map(Vec::as_slice);
                 let mut pending = Vec::new();
-                for index in 0..self.variants.len() {
+                // Borrow the variants out of `self` so each attempt can run
+                // against them in place. Only the sampled distributions are
+                // mutated by an attempt (Dirac NatFloats zero themselves after
+                // the first draw), so they are snapshotted and restored instead
+                // of deep-cloning the whole variant per attempt.
+                let mut variants = std::mem::take(&mut self.variants);
+                for index in 0..variants.len() {
                     // Snapshot the scalar fields needed for the quantity roll
                     // instead of deep-cloning the variant for every source
                     // chunk. The full clone is only needed when a deposit is
@@ -548,12 +554,12 @@ impl DepositGenerator {
                         ore_map_contrast,
                         ore_map_sub,
                     ) = {
-                        let variant = &self.variants[index];
+                        let variant = &variants[index];
                         (
                             variant.with_ore_map,
                             variant.tries_per_chunk,
                             variant.scale_with_worldheight,
-                            variant.code.clone(),
+                            variant.code.as_str(),
                             variant.ore_map_scale,
                             variant.ore_map_contrast,
                             variant.ore_map_sub,
@@ -561,7 +567,7 @@ impl DepositGenerator {
                     };
                     let quantity_factor = if with_ore_map {
                         self.ore_map_factor_code(
-                            &ore_code,
+                            ore_code,
                             ore_map_scale,
                             ore_map_contrast,
                             ore_map_sub,
@@ -591,20 +597,35 @@ impl DepositGenerator {
                         self.deposit_rand.set_world_seed(crseed as i64);
                         self.deposit_rand
                             .init_position_seed(from_chunk_x, from_chunk_z);
-                        let mut variant = self.variants[index].clone();
+                        let variant = &mut variants[index];
+                        let saved = (
+                            variant.attributes.radius.clone(),
+                            variant.attributes.thickness.clone(),
+                            variant.attributes.depth.clone(),
+                            variant.attributes.y_pos_rel.clone(),
+                            variant.attributes.random_tries.clone(),
+                        );
                         self.gen_deposit(
                             chunk_x,
                             chunk_z,
                             column,
-                            &mut variant,
+                            variant,
                             (px, -99, pz),
                             &mut pending,
                             registry,
                             target_region,
                             source_rain,
                         );
+                        (
+                            variant.attributes.radius,
+                            variant.attributes.thickness,
+                            variant.attributes.depth,
+                            variant.attributes.y_pos_rel,
+                            variant.attributes.random_tries,
+                        ) = saved;
                     }
                 }
+                self.variants = variants;
                 for sub in pending {
                     self.deposit_rand
                         .set_world_seed(chunk_rand.next_int(10_000_000) as i64);

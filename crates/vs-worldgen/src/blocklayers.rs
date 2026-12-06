@@ -609,7 +609,7 @@ pub struct ChunkColumn {
     pub deposits_published: bool,
     /// First pre-deposit `(solid, fluid)` written at a block index while the
     /// column is unpublished.
-    pub deposit_original: std::collections::HashMap<u32, (i32, i32)>,
+    pub deposit_original: DepositIndexMap,
     /// `withBlockCallback` deposit placements that need the surrounding
     /// blocks (currently saltpeter coating variants).
     pub pending_coatings: Vec<(i32, i32, i32)>,
@@ -617,8 +617,37 @@ pub struct ChunkColumn {
     /// column's TerrainFeatures turn so a neighbouring structure that ran
     /// earlier cannot permanently overwrite them, matching vanilla's
     /// per-column `GenDeposits` -> `GenStructures` order.
-    pub deposit_writes: std::collections::HashMap<u32, (i32, i32)>,
+    pub deposit_writes: DepositIndexMap,
 }
+
+/// Hasher for block-index keys: one multiply instead of SipHash. The keys
+/// are dense in-column indices, never attacker controlled, and iteration
+/// order of these maps is never observable (distinct indices).
+#[derive(Default, Clone, Copy)]
+pub struct BlockIndexHasher(u64);
+
+impl std::hash::Hasher for BlockIndexHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+pub type DepositIndexMap = std::collections::HashMap<
+    u32,
+    (i32, i32),
+    std::hash::BuildHasherDefault<BlockIndexHasher>,
+>;
 
 impl ChunkColumn {
     pub fn new(map_size_y: i32) -> Self {
@@ -633,9 +662,9 @@ impl ChunkColumn {
             block_entities: std::collections::HashMap::new(),
             entities: Vec::new(),
             deposits_published: true,
-            deposit_original: std::collections::HashMap::new(),
+            deposit_original: DepositIndexMap::default(),
             pending_coatings: Vec::new(),
-            deposit_writes: std::collections::HashMap::new(),
+            deposit_writes: DepositIndexMap::default(),
         }
     }
 
@@ -652,7 +681,7 @@ impl ChunkColumn {
     #[inline]
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, id: i32) {
         let index = Self::index(y, x, z) as u32;
-        if !self.deposits_published {
+        if !self.deposits_published && !self.deposit_original.is_empty() {
             self.deposit_original.remove(&index);
         }
         self.solid[index as usize] = id;
@@ -678,7 +707,7 @@ impl ChunkColumn {
     #[inline]
     pub fn set_fluid(&mut self, x: i32, y: i32, z: i32, id: i32) {
         let index = Self::index(y, x, z) as u32;
-        if !self.deposits_published {
+        if !self.deposits_published && !self.deposit_original.is_empty() {
             self.deposit_original.remove(&index);
         }
         self.fluid[index as usize] = id;
