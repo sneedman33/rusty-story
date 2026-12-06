@@ -543,6 +543,10 @@ pub struct PlayerHandle {
     stats: RwLock<HashMap<String, f32>>,
     /// Class/trait-only stats before wearable modifiers.
     class_stats: RwLock<HashMap<String, f32>>,
+    /// Extra `EntityStats.Set(category, code, value)` modifiers that are not
+    /// class traits or wearables (e.g. the devastation area's `deva` glider
+    /// penalty), per category in insertion order.
+    extra_stat_mods: RwLock<Vec<(String, String, f32)>>,
     /// Deterministic damage/armor random stream.
     damage_rng: AtomicU64,
     /// Vanilla `damageovertime-activeeffects` healing/poison ticks.
@@ -645,6 +649,7 @@ impl PlayerHandle {
             tool_mode: AtomicI32::new(0),
             stats: RwLock::new(HashMap::new()),
             class_stats: RwLock::new(HashMap::new()),
+            extra_stat_mods: RwLock::new(Vec::new()),
             damage_rng: AtomicU64::new((entity_id as u64) ^ 0x9e37_79b9_7f4a_7c15),
             active_effects: Mutex::new(Vec::new()),
             death_total_hours: Mutex::new(None),
@@ -664,6 +669,41 @@ impl PlayerHandle {
             .read()
             .expect("player class stats lock")
             .clone()
+    }
+
+    /// Extra stat modifiers as (category, code, value).
+    pub fn extra_stat_mods(&self) -> Vec<(String, String, f32)> {
+        self.extra_stat_mods.read().expect("player extra stats lock").clone()
+    }
+
+    pub fn has_extra_stat_mod(&self, category: &str, code: &str) -> bool {
+        self.extra_stat_mods
+            .read()
+            .expect("player extra stats lock")
+            .iter()
+            .any(|(cat, key, _)| cat == category && key == code)
+    }
+
+    /// `EntityStats.Set` for an extra modifier; callers republish the stats
+    /// tree through `survival::refresh_wearable_stats`.
+    pub fn set_extra_stat_mod(&self, category: &str, code: &str, value: f32) {
+        let mut mods = self.extra_stat_mods.write().expect("player extra stats lock");
+        if let Some(entry) = mods
+            .iter_mut()
+            .find(|(cat, key, _)| cat == category && key == code)
+        {
+            entry.2 = value;
+        } else {
+            mods.push((category.to_string(), code.to_string(), value));
+        }
+    }
+
+    /// `EntityStats.Remove`.
+    pub fn remove_extra_stat_mod(&self, category: &str, code: &str) {
+        self.extra_stat_mods
+            .write()
+            .expect("player extra stats lock")
+            .retain(|(cat, key, _)| !(cat == category && key == code));
     }
 
     /// Replace the fully blended stats, leaving class stats intact.
@@ -2190,6 +2230,9 @@ struct SaveData {
     clay_forms: Vec<SavedClayForm>,
     #[serde(default)]
     dungeon_regions: HashMap<String, vs_worldgen::dungeons::DungeonRegionState>,
+    /// `StoryStructureLocation.SchematicsSpawned` per story location code.
+    #[serde(default)]
+    story_schematics_spawned: HashMap<String, HashMap<String, i32>>,
     /// Runtime rain-height overrides as (x, z, height).
     #[serde(default)]
     rain_heights: Vec<(i32, i32, i32)>,
@@ -2340,6 +2383,7 @@ pub struct World {
     coal_pile_layers: RwLock<HashMap<(i32, i32, i32), u8>>,
     clay_forms: Mutex<HashMap<(i32, i32, i32), ClayFormState>>,
     dungeon_regions: RwLock<HashMap<(i32, i32), vs_worldgen::dungeons::DungeonRegionState>>,
+    story_schematics_spawned: RwLock<HashMap<String, HashMap<String, i32>>>,
     generated: RwLock<HashMap<(i32, i32), Arc<GeneratedChunkData>>>,
     official: RwLock<Option<Arc<crate::official::OfficialWorld>>>,
     /// `GenMaps` region maps for the flat world.
@@ -2375,12 +2419,47 @@ pub struct World {
     /// `ModSystemDevastationEffects.DevaLocationPresent`: the devastation
     /// area's `CenterPos` (`DevaLocationPast` is the same in dimension 2).
     deva_location: RwLock<Option<(f64, f64, f64)>>,
+    /// `GenDevastationLayer.devastationLocation`: `CenterPos` and
+    /// `GenerationRadius`, sent as `DevaLocation` on join.
+    deva_story: RwLock<Option<((i32, i32, i32), i32)>>,
+    /// `ModSystemDevastationEffects` server hooks are registered
+    /// (`loreContent`).
+    devastation_effects: std::sync::atomic::AtomicBool,
+    /// `ModSystemDevastationEffects.ErelAnnoyed`.
+    erel_annoyed: std::sync::atomic::AtomicBool,
 }
 
 impl World {
     /// Set by `GenDevastationLayer.initWorldGen` from the story location.
-    pub fn set_deva_location(&self, center: Option<(f64, f64, f64)>) {
-        *self.deva_location.write().expect("deva location lock") = center;
+    pub fn set_deva_location(&self, story: Option<((i32, i32, i32), i32)>) {
+        *self.deva_location.write().expect("deva location lock") = story
+            .map(|(center, _)| (f64::from(center.0), f64::from(center.1), f64::from(center.2)));
+        *self.deva_story.write().expect("deva story lock") = story;
+    }
+
+    pub fn set_devastation_effects(&self, on: bool) {
+        self.devastation_effects
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn set_erel_annoyed(&self, on: bool) {
+        self.erel_annoyed
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn erel_annoyed(&self) -> bool {
+        self.erel_annoyed
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn devastation_effects(&self) -> bool {
+        self.devastation_effects
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The devastation area's centre block and generation radius.
+    pub fn deva_story(&self) -> Option<((i32, i32, i32), i32)> {
+        *self.deva_story.read().expect("deva story lock")
     }
 
     /// `DevaLocationPresent` (dimension 0) or `DevaLocationPast`.
@@ -2420,6 +2499,9 @@ impl World {
     fn load_inner(dir: &Path, path: PathBuf, compress: bool, fresh: bool) -> Self {
         let world = Self {
             deva_location: RwLock::new(None),
+            deva_story: RwLock::new(None),
+            devastation_effects: std::sync::atomic::AtomicBool::new(false),
+            erel_annoyed: std::sync::atomic::AtomicBool::new(false),
             players: RwLock::new(HashMap::new()),
             players_by_entity: RwLock::new(HashMap::new()),
             connections: RwLock::new(HashMap::new()),
@@ -2464,6 +2546,7 @@ impl World {
             coal_pile_layers: RwLock::new(HashMap::new()),
             clay_forms: Mutex::new(HashMap::new()),
             dungeon_regions: RwLock::new(HashMap::new()),
+            story_schematics_spawned: RwLock::new(HashMap::new()),
             generated: RwLock::new(HashMap::new()),
             official: RwLock::new(None),
             flat_maps: RwLock::new(None),
@@ -2621,6 +2704,10 @@ impl World {
                 .dungeon_regions
                 .write()
                 .expect("dungeon regions lock poisoned");
+            self.story_schematics_spawned
+                .write()
+                .expect("story schematics lock poisoned")
+                .extend(data.story_schematics_spawned);
             for (key, state) in data.dungeon_regions {
                 let Some((x, z)) = key.split_once(',') else {
                     continue;
@@ -3295,6 +3382,26 @@ impl World {
             .expect("dungeon regions lock poisoned")
             .get(&(region_x, region_z))
             .cloned()
+    }
+
+    pub fn story_schematics_spawned(&self, code: &str) -> Option<HashMap<String, i32>> {
+        self.story_schematics_spawned
+            .read()
+            .expect("story schematics lock poisoned")
+            .get(code)
+            .cloned()
+    }
+
+    pub fn set_story_schematics_spawned(&self, code: &str, spawned: &HashMap<String, i32>) {
+        let mut all = self
+            .story_schematics_spawned
+            .write()
+            .expect("story schematics lock poisoned");
+        if all.get(code) == Some(spawned) {
+            return;
+        }
+        all.insert(code.to_string(), spawned.clone());
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
     pub fn set_dungeon_region(
@@ -5499,6 +5606,11 @@ impl World {
                 .iter()
                 .map(|(&(x, z), state)| (format!("{x},{z}"), state.clone()))
                 .collect(),
+            story_schematics_spawned: self
+                .story_schematics_spawned
+                .read()
+                .expect("story schematics lock poisoned")
+                .clone(),
             rain_heights: if native {
                 Vec::new()
             } else {

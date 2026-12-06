@@ -648,6 +648,7 @@ impl EntitySpawner {
         &mut self,
         group: SpawnGroup,
         ba: &BlockAccess<'_>,
+        try_spawn: &dyn Fn(&str, Vec3d) -> bool,
     ) -> Vec<(String, Vec3d, f32)> {
         let mut out = Vec::new();
         let state_index = group.state_index;
@@ -670,6 +671,10 @@ impl EntitySpawner {
                 continue;
             }
             if !can_creature_spawn_on(&ba.block(bp.0, bp.1 - 1, bp.2, Layer::Solid), &sc) {
+                continue;
+            }
+            // `EventManager.TriggerTrySpawnEntity`.
+            if !try_spawn(&code, pos) {
                 continue;
             }
             let yaw = self.rng.next_f32() * std::f32::consts::TAU;

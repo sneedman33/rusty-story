@@ -13,6 +13,7 @@ pub mod climate;
 pub mod data;
 pub mod debugmaps;
 pub mod deposits;
+pub mod devastation;
 pub mod distortion;
 pub mod distributions;
 pub mod dungeonmeta;

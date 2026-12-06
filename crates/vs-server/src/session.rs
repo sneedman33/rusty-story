@@ -2937,6 +2937,8 @@ pub struct ServerState {
     pub storms: Arc<crate::storms::StormSystem>,
     /// Vanilla `Timeswitch`: the past dimension.
     pub timeswitch: Arc<crate::timeswitch::Timeswitch>,
+    /// Vanilla `ModSystemDevastationEffects` (server side).
+    pub devastation: Arc<crate::devastation::DevastationEffects>,
     /// Vanilla `VariablesModSystem` (`dialogueData`).
     pub variables: Arc<crate::variables::VariablesSystem>,
     /// Vanilla temporal rift activity, rifts and client packets.
@@ -3133,6 +3135,7 @@ impl ServerState {
             config.compress_packets(),
         ));
         let rifts = Arc::new(crate::rifts::RiftSystem::new(&config));
+        let devastation = Arc::new(crate::devastation::DevastationEffects::new(&config));
         let official_for_auction = world.official();
         let auction_config = official_for_auction
             .as_deref()
@@ -3212,6 +3215,7 @@ impl ServerState {
             weather,
             storms,
             timeswitch: Arc::new(crate::timeswitch::Timeswitch::new()),
+            devastation,
             variables,
             rifts,
             auctions,
@@ -7055,6 +7059,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 // available.
                 state.storms.send_to(&state, &handle);
                 state.rifts.send_join_packets(&state, &handle);
+                crate::devastation::on_player_join(&state, &handle);
                 // `Timeswitch.OnPlayerJoin`: a player who logged out in the
                 // past needs its chunks before it can see anything.
                 {

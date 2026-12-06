@@ -364,12 +364,14 @@ impl Timeswitch {
                 inner.setup_center_pos();
             }
         }
+        let mut radius = 0;
         let mut story = official.as_ref().and_then(|official| {
             official
                 .story_locations()
                 .into_iter()
                 .find(|location| location.code == "devastationarea")
                 .map(|location| {
+                    radius = location.generation_radius.unwrap_or(0);
                     (
                         location.center,
                         PastStory {
@@ -388,6 +390,7 @@ impl Timeswitch {
                     .into_iter()
                     .find(|location| location.code == "devastationarea")
                     .map(|location| {
+                        radius = location.generation_radius.unwrap_or(0);
                         (
                             location.center,
                             PastStory {
@@ -400,9 +403,14 @@ impl Timeswitch {
             }
         }
         // `GenDevastationLayer.initWorldGen`: `DevaLocationPresent/Past`.
-        state.world.set_deva_location(story.as_ref().map(|(center, _)| {
-            (f64::from(center.0), f64::from(center.1), f64::from(center.2))
-        }));
+        state
+            .world
+            .set_deva_location(story.as_ref().map(|(center, _)| (*center, radius)));
+        // `ModSystemDevastationEffects.StartServerSide` only hooks in with
+        // `loreContent`.
+        state
+            .world
+            .set_devastation_effects(world_config_bool(state, "loreContent", true));
         let mut inner = self.lock();
         if let Some((center, mut past)) = story {
             inner.set_pos(center.0, center.2);
@@ -954,7 +962,8 @@ fn spawn_teleport_particles(state: &ServerState, pos: &Position, dimension: i32)
 }
 
 /// `WorldConfiguration.GetBool(key, default)`.
-fn world_config_bool(state: &ServerState, key: &str, default: bool) -> bool {
+/// `World.Config.GetAsString(key, default).ToBool(default)`.
+pub(crate) fn world_config_bool(state: &ServerState, key: &str, default: bool) -> bool {
     let bytes = state
         .world
         .official()
@@ -965,6 +974,11 @@ fn world_config_bool(state: &ServerState, key: &str, default: bool) -> bool {
     };
     match tree.iter().find(|(name, _)| name == key).map(|(_, value)| value) {
         Some(crate::treeattr::Attr::Bool(value)) => *value,
+        Some(crate::treeattr::Attr::Str(value)) => match value.to_lowercase().as_str() {
+            "true" | "yes" | "1" => true,
+            "false" | "no" | "0" => false,
+            _ => default,
+        },
         _ => default,
     }
 }

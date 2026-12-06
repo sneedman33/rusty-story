@@ -72,9 +72,23 @@ pub struct WorldGenStructureJson {
     #[serde(default)]
     pub build_protected: bool,
     #[serde(default)]
-    pub min_spawn_distance: i32,
+    pub build_protection_desc: Option<String>,
     #[serde(default)]
+    pub build_protection_name: Option<String>,
+    #[serde(default = "default_true")]
+    pub allow_use_everyone: bool,
+    #[serde(default = "default_true")]
+    pub allow_traverse_everyone: bool,
+    #[serde(default = "default_protection_level")]
+    pub protection_level: i32,
+    #[serde(default)]
+    pub min_spawn_distance: i32,
+    /// Newtonsoft matches property names case-insensitively; the story
+    /// configs spell these two in PascalCase.
+    #[serde(default, alias = "StoryMaxFromCenter")]
     pub story_max_from_center: i32,
+    #[serde(default, alias = "StoryLocationMaxAmount")]
+    pub story_location_max_amount: Option<i32>,
     #[serde(default = "default_max_y_diff")]
     pub max_y_diff: i32,
     #[serde(default = "default_max_below_sealevel")]
@@ -83,6 +97,12 @@ pub struct WorldGenStructureJson {
 
 fn default_one() -> f32 {
     1.0
+}
+fn default_true() -> bool {
+    true
+}
+fn default_protection_level() -> i32 {
+    10
 }
 fn default_chance() -> f32 {
     0.05

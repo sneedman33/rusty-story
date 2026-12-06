@@ -20,6 +20,9 @@ pub struct StoryLocation {
     pub skip_generation_flags: HashMap<i32, i32>,
     /// `MaxSkipGenerationRadiusSq` from vanilla `StoryStructures.GenCache`.
     pub max_skip_generation_radius_sq: i32,
+    /// `StoryStructureLocation.SchematicsSpawned`: story-location structures
+    /// placed so far, per structure group.
+    pub schematics_spawned: HashMap<String, i32>,
 }
 
 impl StoryLocation {
@@ -42,6 +45,7 @@ impl StoryLocation {
             dir_x,
             skip_generation_flags,
             max_skip_generation_radius_sq: max_radius * max_radius,
+            schematics_spawned: HashMap::new(),
         }
     }
 

@@ -275,13 +275,19 @@ impl WorldClimate {
             total_days,
             state.weather.precipitation_override(),
         );
-        ClimateSample {
+        let mut sample = ClimateSample {
             temperature,
             rainfall: (rain_cloudness - 0.5).clamp(0.0, 1.0),
             worldgen_temperature,
             worldgen_rainfall,
             rain_cloud_overlay: rain_cloudness.clamp(0.0, 1.0),
+        };
+        if state.world.devastation_effects() {
+            if let Some((cx, _, cz)) = state.world.deva_location(0) {
+                devastation_attenuate(&mut sample, position, (cx, cz));
+            }
         }
+        sample
     }
 
     pub fn sample(&self, state: &ServerState, position: crate::world::Position) -> ClimateSample {
@@ -375,6 +381,25 @@ fn smootherstep_f64(x: f64) -> f64 {
 }
 
 /// Lazily built `WorldClimate` for call sites that only have a `ServerState`.
+/// `ModSystemDevastationEffects.Event_OnGetClimate`: dry, mild weather
+/// within ~870 blocks of the devastation centre.
+fn devastation_attenuate(
+    sample: &mut ClimateSample,
+    position: crate::world::Position,
+    (cx, cz): (f64, f64),
+) {
+    let dx = cx - position.x.floor();
+    let dz = cz - position.z.floor();
+    let rangeness = (dx * dx + dz * dz) as f32 / 624_100.0;
+    if f64::from(rangeness) >= 1.1 {
+        return;
+    }
+    let attenuate = (1.1 - rangeness).max(0.0) * 1.7;
+    sample.rainfall = (sample.rainfall - attenuate).max(0.0);
+    sample.rain_cloud_overlay = (sample.rain_cloud_overlay - attenuate).max(0.0);
+    sample.temperature += (17.0 - sample.temperature) * attenuate.clamp(0.0, 1.0);
+}
+
 pub fn get(state: &ServerState) -> &WorldClimate {
     state.climate()
 }
@@ -387,6 +412,39 @@ pub fn make_for_config(config: &Config, official: Option<&crate::official::Offic
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devastation_dries_and_tempers_climate_near_the_centre() {
+        let at = |x: f64| crate::world::Position {
+            x,
+            y: 110.0,
+            z: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        let base = ClimateSample {
+            temperature: -10.0,
+            rainfall: 0.8,
+            worldgen_temperature: -10.0,
+            worldgen_rainfall: 0.5,
+            rain_cloud_overlay: 0.9,
+        };
+        let mut centre = base.clone();
+        devastation_attenuate(&mut centre, at(0.0), (0.0, 0.0));
+        assert_eq!(centre.rainfall, 0.0);
+        assert_eq!(centre.rain_cloud_overlay, 0.0);
+        assert_eq!(centre.temperature, 17.0);
+        let mut far = base.clone();
+        devastation_attenuate(&mut far, at(900.0), (0.0, 0.0));
+        assert_eq!(far.rainfall, base.rainfall);
+        assert_eq!(far.temperature, base.temperature);
+        // rangeness 0.81 -> attenuate 0.493.
+        let mut edge = base.clone();
+        devastation_attenuate(&mut edge, at(710.0), (0.0, 0.0));
+        let attenuate = (1.1f32 - 504_100.0 / 624_100.0) * 1.7;
+        assert!((edge.rainfall - (0.8 - attenuate)).abs() < 1e-6);
+        assert!((edge.temperature - (-10.0 + 27.0 * attenuate)).abs() < 1e-4);
+    }
 
     fn config() -> Config {
         // Config::default is not exposed in all builds; parse the empty CLI

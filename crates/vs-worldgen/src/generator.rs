@@ -208,6 +208,7 @@ pub struct ColumnGenerator<'a> {
     rock_types: Vec<(String, i32)>,
     hot_spring_rng: DotNetRandom,
     story_locations: Vec<crate::story::StoryLocation>,
+    devastation: Option<std::sync::Arc<crate::devastation::DevastationLayer>>,
 }
 
 impl<'a> ColumnGenerator<'a> {
@@ -305,6 +306,7 @@ impl<'a> ColumnGenerator<'a> {
             rock_types,
             hot_spring_rng: DotNetRandom::new(hot_spring_seed),
             story_locations: Vec::new(),
+            devastation: None,
         }
     }
 
@@ -351,7 +353,7 @@ impl<'a> ColumnGenerator<'a> {
                 lake_ice: config.block_ids.lake_ice,
             },
         );
-        let y_max = column.rain_height.iter().copied().max().unwrap_or(0) as i32;
+        let mut y_max = column.rain_height.iter().copied().max().unwrap_or(0) as i32;
         let strata_maps = self
             .strata_maps
             .entry((region_x, region_z))
@@ -373,6 +375,12 @@ impl<'a> ColumnGenerator<'a> {
             self.registry,
             &self.story_locations,
         );
+        // `GenDevastationLayer` (order 0.399) runs between `GenCaves` (0.3)
+        // and `GenBlockLayers` (0.4); block layers skip its soil columns.
+        if let Some(devastation) = &self.devastation {
+            devastation.apply(chunk_x, chunk_z, &mut column);
+            y_max = y_max.max(column.rain_height.iter().copied().max().unwrap_or(0) as i32);
+        }
         let caves_done = std::time::Instant::now();
         let lm = LayerMaps {
             climate: Map2D::new(&region.climate, 20, 2, 16),
@@ -409,6 +417,15 @@ impl<'a> ColumnGenerator<'a> {
 
     pub fn set_story_locations(&mut self, locations: Vec<crate::story::StoryLocation>) {
         self.story_locations = locations;
+    }
+
+    /// `GenDevastationLayer.InitWorldGen` with `loreContent` enabled and a
+    /// `devastationarea` story location.
+    pub fn set_devastation(
+        &mut self,
+        layer: Option<std::sync::Arc<crate::devastation::DevastationLayer>>,
+    ) {
+        self.devastation = layer;
     }
 
     /// Block-patch configuration resolved by this generator.

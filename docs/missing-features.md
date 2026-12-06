@@ -271,6 +271,42 @@ startup warning; the comment explains the missing subsystem.
   radii, `dirX`, `WorldgenHeight`, `RockBlockCode`, skip flags) through
   `OfficialWorld::story_locations`; the reference save decodes to the same
   six locations.
+- `GenDevastationLayer` is ported for the present world (Terrain pass,
+  after caves and before block layers): the cracked devastated-soil crater
+  from `devastationcracks.png` and the sea-level-seeded noises, terrain/rain
+  heightmap updates and devastation growth. Vanilla rolls the growth with
+  the process-seeded `api.World.Rand`; the port uses a per-column
+  `System.Random`. `SuppressSmoothing` exists but has nothing to hook into,
+  because chunk-border smoothing (`RequiresChunkBorderSmoothing`, used by
+  regenerated chunks) is not ported. `DevaLocation` is sent on the
+  `devastation` channel on join. Story-location structure lists
+  (`worldgen/story/<code>/structures.json`) replace the global list inside
+  a blocking story location, with `StoryLocationMaxAmount`,
+  `StoryMaxFromCenter`, the `HasDevastationSoil` placement check and
+  `SchematicsSpawned` counters (read from official saves and persisted in
+  the Rust world save; not written back into official story moddata).
+  Build-protected structures create their land claims (`BuildProtectionName`
+  /`Desc`, `ProtectionLevel`, `AllowUseEveryone`, `AllowTraverseEveryone`).
+- `ModSystemDevastationEffects` runs server side with `loreContent`:
+  natural spawns within 800 blocks of the devastation centre are vetoed
+  unless the entity type has `allowInDevastationArea`
+  (`OnTrySpawnEntity`); every second players inside the effect radius get
+  the `deva` `gliderSpeedMax`/`gliderLiftMax` stat modifiers and a 10%
+  `trySpawnMobsForPlayer` roll (`config/mobextraspawns.json`
+  `devastationAreaSpawns`, spawn-cap player scaling, 15 ground-dropped
+  collision-tested tries, `origin=devastation` and `ignoreDaylightFlee`);
+  the erel is loaded within 5000 blocks (stored erel, or a new
+  `erel-corrupted` at sea level + 90 above the centre) and saved and
+  despawned (`OutOfRange`) beyond. `ErelAnnoyedPacket` is sent on join
+  and broadcast when the erel loads, is annoyed or calms down. The erel is
+  kept in the Rust server state (`erel_entity`); an official save's binary
+  `erelEntity` moddata is not decoded, so imported worlds get a fresh erel
+  unless it was saved as a regular entity. `OnGetClimate` dries and
+  tempers the server climate sample (rainfall, cloud overlay, temperature
+  towards 17 °C) within ~870 blocks; the natural spawner's worldgen-mode
+  climate lookup does not go through it, and server wind speed is not
+  simulated, so `OnGetWindSpeed` has no server consumer. Client-side
+  effects (fog, particles, music) are the client's own.
 - Story schematic placement is ported (`BlockSchematicPartial.PlacePartial`,
   surface/`SurfaceRuin`/`UseWorldgenHeight` start heights, rock remapping,
   `ReplaceWithBlocklayers`, decor and block-entity payloads) together with the
@@ -405,8 +441,7 @@ startup warning; the comment explains the missing subsystem.
   channel and `/timeswitch toggle|start|setpos|copy|relight`. Saved entities
   of the past keep their dimension. Not ported: the devastation soil
   rewrite of `GenDevastationLayer` inside the past, entities stored in the
-  devastation schematic, client-side devastation effects (server-side
-  climate attenuation is out of scope), and writing `DidGenerateAdditional`
+  devastation schematic, and writing `DidGenerateAdditional`
   back into the save's story-structure moddata (a past already present in
   the save is detected from its centre chunk instead). The ground check
   before a switch uses the server's last known player position rather than

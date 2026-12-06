@@ -267,6 +267,10 @@ pub fn refresh_wearable_stats(state: &ServerState, player: &PlayerHandle) {
             can_eat = false;
         }
     }
+    let extra = player.extra_stat_mods();
+    for (category, _, value) in &extra {
+        *totals.entry(category.clone()).or_insert(1.0) += value;
+    }
     player.set_effective_stats(totals.clone());
     player.update_attributes(|tree| {
         tree.retain(|(key, _)| key != "stats");
@@ -274,18 +278,23 @@ pub fn refresh_wearable_stats(state: &ServerState, player: &PlayerHandle) {
         let mut categories: std::collections::BTreeSet<String> =
             total_stats_categories(&totals, &wearable);
         categories.extend(base.keys().cloned());
+        categories.extend(extra.iter().map(|(category, _, _)| category.clone()));
         for category in categories {
             let base_value = 1.0f32;
             let trait_value = base.get(&category).copied().unwrap_or(1.0) - 1.0;
             let wearable_value = wearable.get(&category).copied().unwrap_or(0.0);
-            stats_tree.push((
-                category,
-                Attr::Tree(vec![
-                    ("base".to_string(), Attr::Float(base_value)),
-                    ("trait".to_string(), Attr::Float(trait_value)),
-                    ("wearablemod".to_string(), Attr::Float(wearable_value)),
-                ]),
-            ));
+            let mut values = vec![
+                ("base".to_string(), Attr::Float(base_value)),
+                ("trait".to_string(), Attr::Float(trait_value)),
+                ("wearablemod".to_string(), Attr::Float(wearable_value)),
+            ];
+            values.extend(
+                extra
+                    .iter()
+                    .filter(|(cat, _, _)| *cat == category)
+                    .map(|(_, code, value)| (code.clone(), Attr::Float(*value))),
+            );
+            stats_tree.push((category, Attr::Tree(values)));
         }
         tree.push(("stats".to_string(), Attr::Tree(stats_tree)));
         treeattr::set_bool_path(tree, "canEat", can_eat);

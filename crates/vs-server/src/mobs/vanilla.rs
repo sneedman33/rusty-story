@@ -1916,8 +1916,30 @@ impl MobManager {
             env: &env,
         };
         let groups = spawner.tick(step_dt, &world, &ba, self.sea_level);
+        // `ModSystemDevastationEffects.Event_OnTrySpawnEntity`: only
+        // `allowInDevastationArea` entities spawn within 800 blocks of the
+        // devastation area.
+        let deva = self
+            .world
+            .deva_location(0)
+            .filter(|_| self.world.devastation_effects());
+        let try_spawn = |code: &str, pos: crate::ai::geom::Vec3d| -> bool {
+            let Some((dx, _, dz)) = deva else {
+                return true;
+            };
+            let (ox, oz) = (pos.x - dx, pos.z - dz);
+            if ox * ox + oz * oz >= 640_000.0 {
+                return true;
+            }
+            self.definition(code).is_some_and(|def| {
+                def.attributes
+                    .get("allowInDevastationArea")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+            })
+        };
         for group in groups {
-            let entities = spawner.finalize(group, &ba);
+            let entities = spawner.finalize(group, &ba, &try_spawn);
             if entities.is_empty() {
                 continue;
             }
@@ -1946,6 +1968,84 @@ impl MobManager {
                     },
                     Some(behavior),
                 );
+            }
+        }
+    }
+
+    /// The block-access half of `ModSystemDevastationEffects
+    /// .trySpawnMobsForPlayer`: 15 tries per group, dropping each spot to
+    /// the ground, and `DoSpawn` for the first spot without collisions.
+    pub(super) fn vanilla_devastation_spawns(&self, collision: &crate::collision::Collision<'_>) {
+        let requests = std::mem::take(
+            &mut *self
+                .devastation_spawns
+                .lock()
+                .expect("devastation spawn lock"),
+        );
+        if requests.is_empty() {
+            return;
+        }
+        let be_state = WorldBeState(self);
+        let ba = BlockAccess::new(collision, &self.vanilla.table, &be_state, self.world_height());
+        let mut rnd = {
+            let mut rng = self.rng.lock().expect("mob rng lock");
+            crate::ai::Rng::new(super::next_u64(&mut rng))
+        };
+        const RANGE: i32 = 30;
+        'requests: for request in requests {
+            let (px, py, pz) = request.player;
+            for group in &request.groups {
+                if group.is_empty() {
+                    continue;
+                }
+                for _ in 0..15 {
+                    let typernd = (rnd.next_double() * group.len() as f64) as f32;
+                    let index = typernd as i32
+                        + i32::from(rnd.next_double() < f64::from(typernd - typernd.floor()));
+                    let code = &group[index.clamp(0, group.len() as i32 - 1) as usize];
+                    let rndx = (10 + rnd.next_int(RANGE - 10)) * (1 - 2 * rnd.next_int(2));
+                    let rndy = rnd.next_int(RANGE - 10) * (1 - 2 * rnd.next_int(2));
+                    let rndz = (10 + rnd.next_int(RANGE - 10)) * (1 - 2 * rnd.next_int(2));
+                    let mut spawn = crate::ai::geom::Vec3d::new(
+                        f64::from(px as i32 + rndx) + 0.5,
+                        f64::from(py as i32 + rndy) + 0.001,
+                        f64::from(pz as i32 + rndz) + 0.5,
+                    );
+                    let (bx, mut by, bz) = (spawn.x as i32, spawn.y as i32, spawn.z as i32);
+                    while ba.block_id(bx, by - 1, bz, Layer::Default) == 0 && spawn.y > 0.0 {
+                        by -= 1;
+                        spawn.y -= 1.0;
+                    }
+                    // `IBlockAccessor.IsValidPos`.
+                    if bx < 0 || bz < 0 || by < 0 || by >= ba.map_height {
+                        continue;
+                    }
+                    let Some(def) = self.definition(code) else {
+                        continue;
+                    };
+                    let (_, cfg) = build_type(&def);
+                    let cbox = cfg.collision_box.omni_not_down_grow_by(0.1);
+                    if crate::ai::physics::CollisionTester::is_colliding(&ba, &cbox, spawn, false) {
+                        continue;
+                    }
+                    // `DoSpawn`.
+                    let yaw = (rnd.next_double() * std::f64::consts::TAU) as f32;
+                    let mut behavior = self.initial_behavior(&def);
+                    behavior.origin = Some("devastation".to_string());
+                    behavior.ignore_daylight_flee = true;
+                    self.spawn_with_behavior(
+                        code,
+                        Position {
+                            x: spawn.x,
+                            y: spawn.y,
+                            z: spawn.z,
+                            yaw,
+                            pitch: 0.0,
+                        },
+                        Some(behavior),
+                    );
+                    continue 'requests;
+                }
             }
         }
     }

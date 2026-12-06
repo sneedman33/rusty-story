@@ -185,6 +185,8 @@ struct PreparedStructure {
     origin: Origin,
     depth: Option<NatFloat>,
     meta: SchematicMetaBlocks,
+    /// Devastated-soil ids when a `WouldSchematicOverlapAt` handler applies.
+    required_soil: Option<std::sync::Arc<[i32]>>,
 }
 
 impl PreparedStructure {
@@ -271,6 +273,7 @@ impl PreparedStructure {
             rng: LcgRandom::new(seed + index as i64 + 512),
             depth,
             meta,
+            required_soil: None,
         }
     }
 }
@@ -372,8 +375,24 @@ pub struct StructureInfo {
     pub schematics: Vec<Vec<String>>,
 }
 
+/// `LandClaim` that `DoGenStructures` adds for a `BuildProtected` structure.
+#[derive(Debug, Clone)]
+pub struct StructureClaim {
+    pub area: (i32, i32, i32, i32, i32, i32),
+    pub description: Option<String>,
+    pub owner: Option<String>,
+    pub protection_level: i32,
+    pub allow_use_everyone: bool,
+    pub allow_traverse_everyone: bool,
+}
+
 pub struct StructureGen {
     structures: Vec<PreparedStructure>,
+    /// `GenStructures.StoryStructures`: `worldgen/story/<code>/structures.json`
+    /// per story location code.
+    story_structures: HashMap<String, Vec<PreparedStructure>>,
+    /// Claims of build-protected structures generated since the last drain.
+    claims: Vec<StructureClaim>,
     chance_multiplier: f32,
     shuffle_rng: LcgRandom,
     spawn: (i32, i32),
@@ -419,10 +438,76 @@ impl StructureGen {
         Self {
             chance_multiplier: config.chance_multiplier,
             structures,
+            story_structures: HashMap::new(),
+            claims: Vec::new(),
             shuffle_rng: LcgRandom::new(seed + 1090),
             spawn,
             block_layers: BlockLayerGenerator::new(block_layer_config, seed, registry),
         }
+    }
+
+    /// `GenStructures.initWorldGen` (with `loreContent`): the structures of
+    /// `worldgen/story/<code>/structures.json`, seeded by their index in that
+    /// file like `WorldGenStructuresConfig.Init`.
+    pub fn add_story_structures(
+        &mut self,
+        code: &str,
+        config: WorldGenStructuresConfigJson,
+        assets_root: &Path,
+        registry: &dyn BlockRegistry,
+        rock_types: &[(String, i32)],
+        seed: i64,
+    ) {
+        let meta = SchematicMetaBlocks {
+            filler: registry.id("meta-filler").unwrap_or(0),
+            pathway: registry.id("meta-pathway").unwrap_or(0),
+            underground: registry.id("meta-underground").unwrap_or(0),
+            aboveground: registry.id("meta-aboveground").unwrap_or(0),
+            connector: registry.id("meta-connector").unwrap_or(0),
+        };
+        let remaps = crate::structures::load_schematic_remaps(assets_root);
+        let prepared: Vec<PreparedStructure> = config
+            .structures
+            .iter()
+            .enumerate()
+            .map(|(index, structure)| {
+                PreparedStructure::new(
+                    structure.clone(),
+                    index,
+                    seed,
+                    assets_root,
+                    registry,
+                    rock_types,
+                    &config,
+                    meta,
+                    &remaps,
+                )
+            })
+            .collect();
+        if !prepared.is_empty() {
+            self.story_structures
+                .entry(code.to_string())
+                .or_default()
+                .extend(prepared);
+        }
+    }
+
+    /// `GenDevastationLayer.OnPreventSchematicPlaceAt`: structures placed for
+    /// the `devastationarea` location need devastated soil under their
+    /// corners and centre.
+    pub fn set_devastation_soil(&mut self, soil: &[i32]) {
+        let soil: std::sync::Arc<[i32]> = soil.into();
+        if let Some(structures) = self.story_structures.get_mut("devastationarea") {
+            for struc in structures {
+                struc.required_soil = Some(std::sync::Arc::clone(&soil));
+            }
+        }
+    }
+
+    /// Land claims of build-protected structures generated since the last
+    /// call.
+    pub fn take_claims(&mut self) -> Vec<StructureClaim> {
+        std::mem::take(&mut self.claims)
     }
 
     /// Concrete schematic file paths for one configuration entry, in the
@@ -760,17 +845,52 @@ impl StructureGen {
         post_pass: bool,
         generated: &mut Vec<GeneratedStructure>,
     ) {
-        if crate::story::get_blocking_structure_at(
+        // `GetIntersectingStructure(x, z, StructuresHashCode)`: inside a story
+        // location only that location's own structures may generate.
+        let location_code = crate::story::get_blocking_structure_at(
             &world.story_locations,
             chunk_x * 32 + 16,
             chunk_z * 32 + 16,
             crate::storygen::category_hash("structures").unwrap(),
         )
-        .is_some()
-        {
-            return;
+        .map(|location| location.code.clone());
+        let mut story_list = match &location_code {
+            Some(code) => match self.story_structures.remove(code) {
+                Some(list) => Some(list),
+                None => return,
+            },
+            None => None,
+        };
+        self.generate_chunk_with(
+            world,
+            chunk_x,
+            chunk_z,
+            post_pass,
+            generated,
+            location_code.as_deref(),
+            story_list.as_mut(),
+        );
+        if let (Some(code), Some(list)) = (location_code, story_list) {
+            self.story_structures.insert(code, list);
         }
-        let mut order: Vec<usize> = (0..self.structures.len()).collect();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn generate_chunk_with(
+        &mut self,
+        world: &mut ColumnWorld<'_>,
+        chunk_x: i32,
+        chunk_z: i32,
+        post_pass: bool,
+        generated: &mut Vec<GeneratedStructure>,
+        location_code: Option<&str>,
+        mut story_list: Option<&mut Vec<PreparedStructure>>,
+    ) {
+        let count = match story_list.as_deref() {
+            Some(list) => list.len(),
+            None => self.structures.len(),
+        };
+        let mut order: Vec<usize> = (0..count).collect();
         self.shuffle_rng.init_position_seed(chunk_x, chunk_z);
         let mut n = order.len();
         while n > 1 {
@@ -790,7 +910,10 @@ impl StructureGen {
             }
         }
         for index in order {
-            let struc = &mut self.structures[index];
+            let struc = match story_list.as_deref_mut() {
+                Some(list) => &mut list[index],
+                None => &mut self.structures[index],
+            };
             if struc.config.post_pass != post_pass {
                 continue;
             }
@@ -833,6 +956,35 @@ impl StructureGen {
                 if start.1 <= 0 || !satisfies_min_spawn_distance(self.spawn, struc, start) {
                     continue;
                 }
+                let mut location_index = None;
+                if location_code.is_some() {
+                    let Some(index) = world.story_locations.iter().position(|location| {
+                        crate::story::get_blocking_structure_at(
+                            std::slice::from_ref(location),
+                            chunk_x * 32 + 16,
+                            chunk_z * 32 + 16,
+                            -1,
+                        )
+                        .is_some()
+                    }) else {
+                        continue;
+                    };
+                    let location = &world.story_locations[index];
+                    let group = struc.config.group.as_deref().unwrap_or("");
+                    let spawned = location.schematics_spawned.get(group).copied();
+                    let over_max = matches!(
+                        (spawned, struc.config.story_location_max_amount),
+                        (Some(spawned), Some(max)) if spawned >= max
+                    );
+                    let range = struc.config.story_max_from_center;
+                    let out_of_range = range != 0
+                        && !((start.0 - location.center.0).abs() <= range
+                            && (start.2 - location.center.2).abs() <= range);
+                    if over_max || out_of_range {
+                        continue;
+                    }
+                    location_index = Some(index);
+                }
                 let forest_value = bi_lerp_rgb_color(
                     (start.0.rem_euclid(32)) as f32 / 32.0,
                     (start.2.rem_euclid(32)) as f32 / 32.0,
@@ -864,10 +1016,61 @@ impl StructureGen {
                     suppress_trees: struc.config.suppress_trees,
                     suppress_rivulet: struc.config.suppress_waterfalls,
                 });
+                if let Some(index) = location_index {
+                    let group = struc.config.group.clone().unwrap_or_default();
+                    *world.story_locations[index]
+                        .schematics_spawned
+                        .entry(group)
+                        .or_insert(0) += 1;
+                }
+                if struc.config.build_protected {
+                    self.claims.push(StructureClaim {
+                        area: (
+                            result.location.0 .0,
+                            result.location.0 .1,
+                            result.location.0 .2,
+                            result.location.1 .0,
+                            result.location.1 .1,
+                            result.location.1 .2,
+                        ),
+                        description: struc.config.build_protection_desc.clone(),
+                        owner: struc.config.build_protection_name.clone(),
+                        protection_level: struc.config.protection_level,
+                        allow_use_everyone: struc.config.allow_use_everyone,
+                        allow_traverse_everyone: struc.config.allow_traverse_everyone,
+                    });
+                }
                 to_generate -= 1;
             }
         }
     }
+}
+
+/// `GenStructures.WouldSchematicOverlapAt` with the one vanilla handler,
+/// `GenDevastationLayer.OnPreventSchematicPlaceAt` (`HasDevastationSoil`).
+fn prevented_at(
+    world: &ColumnWorld<'_>,
+    struc: &PreparedStructure,
+    location: ((i32, i32, i32), (i32, i32, i32)),
+) -> bool {
+    let Some(soil) = struc.required_soil.as_deref() else {
+        return false;
+    };
+    let (x, z) = (location.0 .0, location.0 .2);
+    let wdt = location.1 .0 - location.0 .0;
+    let len = location.1 .2 - location.0 .2;
+    [
+        (x, z),
+        (x + wdt, z),
+        (x, z + len),
+        (x + wdt, z + len),
+        (x + wdt / 2, z + len / 2),
+    ]
+    .into_iter()
+    .any(|(px, pz)| {
+        let y = world.terrain_height(px, pz);
+        !soil.contains(&world.get_solid(px, y, pz))
+    })
 }
 
 fn satisfies_min_group_distance(
@@ -1143,6 +1346,9 @@ fn try_generate_underground(
         }
         return None;
     }
+    if prevented_at(world, struc, overlap_location) {
+        return None;
+    }
     if generated.iter().any(|other| {
         other.intersects(
             overlap_location.0 .0,
@@ -1272,6 +1478,9 @@ fn try_generate_attached_to_cave(
             place.2 + schematic.size_z,
         ),
     );
+    if prevented_at(world, struc, location) {
+        return None;
+    }
     if generated.iter().any(|other| {
         other.intersects(
             location.0 .0,
@@ -1439,6 +1648,9 @@ fn surface_common_checks(
             start.2 + schematic.size_z,
         ),
     );
+    if prevented_at(world, struc, location) {
+        return None;
+    }
     if generated.iter().any(|other| {
         other.intersects(
             location.0 .0,

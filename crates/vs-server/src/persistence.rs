@@ -184,6 +184,9 @@ pub struct SavedMobBehavior {
     /// `Entity.Attributes.lastActivity`: code of the last finished activity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity: Option<String>,
+    /// `Entity.Attributes.origin` (`devastation`, `bellalarm`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     /// `WatchedAttributes.variables` (`VariablesModSystem` entity scope).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub variables: std::collections::BTreeMap<String, String>,
@@ -588,6 +591,10 @@ pub struct SavedEntities {
     /// merged into this snapshot.
     #[serde(default)]
     pub raw_entities_imported: bool,
+    /// `ModSystemDevastationEffects` `erelEntity`: the erel, which is
+    /// unloaded instead of stored with its chunk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub erel_entity: Option<SavedMob>,
 }
 
 /// Load the live-entity snapshot from the official save, falling back to the
@@ -635,6 +642,7 @@ pub fn snapshot(state: &ServerState) -> SavedEntities {
     let native = state.world.official().is_some();
     SavedEntities {
         mobs: state.mobs.snapshot(),
+        erel_entity: state.devastation.saved_erel(state),
         items: state.entities.snapshot(),
         projectiles: state.projectiles.snapshot(),
         generic: state.generic.snapshot(),
@@ -1580,6 +1588,7 @@ mod tests {
             groups: crate::groups::SavedGroups::default(),
             auctions: None,
             raw_entities_imported: true,
+            erel_entity: None,
         };
         snapshot.save_to_world_dir(&dir).unwrap();
         assert!(

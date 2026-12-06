@@ -42,6 +42,7 @@ mod persistence;
 mod positions;
 mod projectiles;
 mod debugmap;
+mod devastation;
 mod dimensions;
 mod raytrace;
 mod relight;
@@ -967,6 +968,17 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
                 timeswitch_state.timeswitch.tick(&timeswitch_state).await;
             }
         });
+        // `ModSystemDevastationEffects.OnGameTickServer` every second.
+        let devastation_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(1));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                let state = Arc::clone(&devastation_state);
+                let _ = tokio::task::spawn_blocking(move || state.devastation.tick(&state)).await;
+            }
+        });
     }
     if config.flat_world && !config.replay_world {
         // Vanilla registers `GenMaps` for superflat too: flat worlds get real
@@ -1054,6 +1066,7 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
                 }
             }
             state.mobs.restore(&saved.mobs);
+            state.devastation.restore_saved_erel(saved.erel_entity.clone());
             state.entities.restore(&saved.items);
             state.projectiles.restore(&saved.projectiles);
             state.generic.restore(&saved.generic);

@@ -90,6 +90,8 @@ pub struct StoryLocationInfo {
     pub skip_generation_flags: HashMap<i32, i32>,
     /// `StoryStructureLocation.DidGenerateAdditional` (timeswitch past).
     pub did_generate_additional: bool,
+    /// `StoryStructureLocation.SchematicsSpawned`.
+    pub schematics_spawned: HashMap<String, i32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2134,6 +2136,7 @@ impl OfficialWorld {
                     did_generate: location.did_generate.unwrap_or(false),
                     skip_generation_flags: location.skip_generation_flags,
                     did_generate_additional: location.did_generate_additional.unwrap_or(false),
+                    schematics_spawned: location.schematics_spawned,
                 })
             })
             .collect()

@@ -561,12 +561,158 @@ pub enum AltDimensionMode {
     Relight,
 }
 
+/// `GenDevastationLayer.InitWorldGen`: only with `loreContent` and a
+/// `devastationarea` story location. Block codes the registry lacks fall back
+/// to `defaultRockCode` (`rock-granite`), like `GetBlockId`.
+fn devastation_layer(
+    registry: &(dyn BlockRegistry + Sync),
+    assets_root: &std::path::Path,
+    official: Option<&crate::official::OfficialWorld>,
+    story_locations: &[vs_worldgen::story::StoryLocation],
+    sea_level: i32,
+) -> Option<vs_worldgen::devastation::DevastationLayer> {
+    use vs_worldgen::devastation::{DevastationBlockIds, DevastationCracks, DevastationLayer};
+    if !lore_content(official) {
+        return None;
+    }
+    let location = story_locations
+        .iter()
+        .find(|location| location.code == "devastationarea")?;
+    let png = std::fs::read(assets_root.join("survival/worldgen/devastationcracks.png")).ok()?;
+    let Some((width, height, values)) = decode_png_blue(&png) else {
+        tracing::warn!("devastationcracks.png could not be decoded");
+        return None;
+    };
+    let default_rock = registry.id("rock-granite").unwrap_or(0);
+    let id = |code: &str| registry.id(code).unwrap_or(default_rock);
+    Some(DevastationLayer::new(
+        location.center,
+        location.generation_radius.unwrap_or(0),
+        sea_level,
+        DevastationCracks {
+            width,
+            height,
+            values,
+        },
+        DevastationBlockIds {
+            soil: std::array::from_fn(|i| id(&format!("devastatedsoil-{i}"))),
+            growth: id("devastationgrowth-normal"),
+        },
+    ))
+}
+
+/// `World.Config.GetAsString("loreContent", "true").ToBool(true)`.
+fn lore_content(official: Option<&crate::official::OfficialWorld>) -> bool {
+    let Some(bytes) = official.map(|world| world.world_config().to_vec()) else {
+        return true;
+    };
+    let Ok((tree, _)) = crate::treeattr::decode(&bytes) else {
+        return true;
+    };
+    match tree.iter().find(|(name, _)| name == "loreContent").map(|(_, value)| value) {
+        Some(crate::treeattr::Attr::Bool(value)) => *value,
+        Some(crate::treeattr::Attr::Str(value)) => to_bool(value, true),
+        _ => true,
+    }
+}
+
+/// `StringUtil.ToBool`.
+fn to_bool(text: &str, default: bool) -> bool {
+    match text.to_lowercase().as_str() {
+        "true" | "yes" | "1" => true,
+        "false" | "no" | "0" => false,
+        _ => default,
+    }
+}
+
+/// Decode an 8-bit, non-interlaced PNG and keep `pixel & 0xFF` of the BGRA
+/// `SKColor`, i.e. the blue channel (grey for greyscale images).
+fn decode_png_blue(bytes: &[u8]) -> Option<(i32, i32, Vec<u8>)> {
+    if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let mut pos = 8;
+    let (mut width, mut height, mut color_type) = (0usize, 0usize, 0u8);
+    let mut idat = Vec::new();
+    while pos + 8 <= bytes.len() {
+        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().ok()?) as usize;
+        let kind = &bytes[pos + 4..pos + 8];
+        let data = bytes.get(pos + 8..pos + 8 + len)?;
+        match kind {
+            b"IHDR" => {
+                width = u32::from_be_bytes(data[0..4].try_into().ok()?) as usize;
+                height = u32::from_be_bytes(data[4..8].try_into().ok()?) as usize;
+                if data[8] != 8 || data[12] != 0 {
+                    return None;
+                }
+                color_type = data[9];
+            }
+            b"IDAT" => idat.extend_from_slice(data),
+            b"IEND" => break,
+            _ => {}
+        }
+        pos += 12 + len;
+    }
+    let channels = match color_type {
+        0 => 1,
+        2 => 3,
+        4 => 2,
+        6 => 4,
+        _ => return None,
+    };
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&idat).ok()?;
+    let stride = width * channels;
+    if raw.len() < height * (stride + 1) {
+        return None;
+    }
+    let mut prev = vec![0u8; stride];
+    let mut line = vec![0u8; stride];
+    let mut values = Vec::with_capacity(width * height);
+    for row in 0..height {
+        let start = row * (stride + 1);
+        let filter = raw[start];
+        line.copy_from_slice(&raw[start + 1..start + 1 + stride]);
+        for i in 0..stride {
+            let a = if i >= channels { line[i - channels] } else { 0 };
+            let b = prev[i];
+            let c = if i >= channels { prev[i - channels] } else { 0 };
+            let predictor = match filter {
+                0 => 0,
+                1 => a,
+                2 => b,
+                3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
+                4 => {
+                    let p = i16::from(a) + i16::from(b) - i16::from(c);
+                    let (pa, pb, pc) = ((p - i16::from(a)).abs(), (p - i16::from(b)).abs(), (p - i16::from(c)).abs());
+                    if pa <= pb && pa <= pc {
+                        a
+                    } else if pb <= pc {
+                        b
+                    } else {
+                        c
+                    }
+                }
+                _ => return None,
+            };
+            line[i] = line[i].wrapping_add(predictor);
+        }
+        let blue = match color_type {
+            0 | 4 => 0,
+            _ => 2,
+        };
+        values.extend(line.chunks_exact(channels).map(|pixel| pixel[blue]));
+        std::mem::swap(&mut prev, &mut line);
+    }
+    Some((width as i32, height as i32, values))
+}
+
 /// Code, `CenterPos` and `Location.Start` of a story structure.
 #[derive(Debug, Clone)]
 pub struct StoryLocationSummary {
     pub code: String,
     pub center: (i32, i32, i32),
     pub start: (i32, i32, i32),
+    pub generation_radius: Option<i32>,
 }
 
 enum Request {
@@ -1220,7 +1366,7 @@ impl GenWorker {
                 persisted
                     .into_iter()
                     .map(|location| {
-                        vs_worldgen::story::StoryLocation::new(
+                        let mut story = vs_worldgen::story::StoryLocation::new(
                             location.code,
                             location.center,
                             (
@@ -1239,7 +1385,9 @@ impl GenWorker {
                             location.generation_radius,
                             location.dir_x,
                             location.skip_generation_flags,
-                        )
+                        );
+                        story.schematics_spawned = location.schematics_spawned;
+                        story
                     })
                     .collect()
             } else if let Some(story_config) = &story_config {
@@ -1266,7 +1414,22 @@ impl GenWorker {
         } else {
             Vec::new()
         };
+        let mut story_locations = story_locations;
+        for location in &mut story_locations {
+            if let Some(spawned) = world.story_schematics_spawned(&location.code) {
+                location.schematics_spawned = spawned;
+            }
+        }
         generator.set_story_locations(story_locations.clone());
+        let devastation = devastation_layer(
+            registry,
+            &assets_root,
+            official.as_deref(),
+            &story_locations,
+            config.sea_level,
+        )
+        .map(Arc::new);
+        generator.set_devastation(devastation.clone());
         let available_threads = std::thread::available_parallelism()
             .map(|count| count.get())
             .unwrap_or(4)
@@ -1305,6 +1468,7 @@ impl GenWorker {
                 &deposits,
             );
             extra.set_story_locations(story_locations.clone());
+            extra.set_devastation(devastation.clone());
             base_generators.push(extra);
         }
         let mut deposit_generators = Vec::with_capacity(deposit_threads);
@@ -1331,7 +1495,7 @@ impl GenWorker {
             &assets_root.join("survival/worldgen/structures.json"),
         )
         .context("load worldgen structures.json")?;
-        let structures = StructureGen::new(
+        let mut structures = StructureGen::new(
             structures_config.clone(),
             &assets_root,
             registry,
@@ -1340,6 +1504,37 @@ impl GenWorker {
             (config.spawn_x, config.spawn_z),
             &block_layers,
         );
+        // `GenStructures.initWorldGen`: with `loreContent` on, each story
+        // structure may bring its own `worldgen/story/<code>/structures.json`.
+        if lore_content(official.as_deref()) {
+            if let Some(story_config) = &story_config {
+                for story in &story_config.structures {
+                    let path = assets_root
+                        .join("survival/worldgen/story")
+                        .join(&story.code)
+                        .join("structures.json");
+                    if !path.exists() {
+                        continue;
+                    }
+                    match load_json5::<WorldGenStructuresConfigJson>(&path) {
+                        Ok(config) => structures.add_story_structures(
+                            &story.code,
+                            config,
+                            &assets_root,
+                            registry,
+                            generator.rock_types(),
+                            seed,
+                        ),
+                        Err(error) => {
+                            tracing::warn!("failed to load {}: {error:#}", path.display())
+                        }
+                    }
+                }
+            }
+            if let Some(devastation) = &devastation {
+                structures.set_devastation_soil(&devastation.soil_ids());
+            }
+        }
         let villages_config = load_json5::<WorldGenVillagesConfigJson>(
             &assets_root.join("survival/worldgen/villages.json"),
         )
@@ -1656,6 +1851,7 @@ impl GenWorker {
                         code: location.code.clone(),
                         center: location.center,
                         start: location.location.0,
+                        generation_radius: location.generation_radius,
                     })
                     .collect();
                 let _ = reply.send(locations);
@@ -2549,6 +2745,34 @@ impl GenWorker {
 
     /// Record the structures generated by chunk `(x, z)` since `before`
     /// against that chunk's map region.
+    /// `DoGenStructures` side effects: build-protection land claims and the
+    /// story locations' `SchematicsSpawned` counters.
+    fn flush_structure_side_effects(&mut self) {
+        let claims: Vec<vs_worldgen::dungeons::DungeonClaim> = self
+            .structures
+            .take_claims()
+            .into_iter()
+            .filter(|claim| self.reported_claims.insert(claim.area))
+            .map(|claim| vs_worldgen::dungeons::DungeonClaim {
+                areas: vec![claim.area],
+                description: claim.description.unwrap_or_default(),
+                protection_level: claim.protection_level,
+                owner: claim.owner.unwrap_or_default(),
+                allow_use_everyone: claim.allow_use_everyone,
+                allow_traverse_everyone: claim.allow_traverse_everyone,
+            })
+            .collect();
+        if !claims.is_empty() {
+            self.world.add_dungeon_claims(&claims);
+        }
+        for location in &self.column_world.story_locations {
+            if !location.schematics_spawned.is_empty() {
+                self.world
+                    .set_story_schematics_spawned(&location.code, &location.schematics_spawned);
+            }
+        }
+    }
+
     fn note_region_structures(&mut self, x: i32, z: i32, before: usize) {
         if self.generated_structures.len() <= before {
             return;
@@ -3034,6 +3258,7 @@ impl GenWorker {
             );
             self.note_region_structures(x, z, before);
         }
+        self.flush_structure_side_effects();
         tracing::debug!(
             "worldgen pass structures-post/villages-post: {:?}",
             phase.elapsed()
@@ -5681,6 +5906,34 @@ fn task_intersects_chunk(task: &DungeonPlaceTask, chunk_x: i32, chunk_z: i32) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn png_chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&[0; 4]);
+    }
+
+    #[test]
+    fn png_decode_keeps_blue_channel_through_filters() {
+        // 2x2 RGB: row 0 unfiltered, row 1 with the Sub filter.
+        let raw = [0u8, 1, 2, 3, 4, 5, 6, 1, 7, 8, 9, 1, 1, 1];
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&2u32.to_be_bytes());
+        ihdr.extend_from_slice(&2u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        png_chunk(&mut png, b"IHDR", &ihdr);
+        png_chunk(
+            &mut png,
+            b"IDAT",
+            &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6),
+        );
+        png_chunk(&mut png, b"IEND", &[]);
+        let (width, height, values) = super::decode_png_blue(&png).expect("decodes");
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(values, vec![3, 6, 9, 10]);
+    }
 
     fn block(id: i32, code: &str) -> proto::BlockType {
         proto::BlockType {

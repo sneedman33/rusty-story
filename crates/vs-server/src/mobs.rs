@@ -979,6 +979,13 @@ pub struct MobSpawn {
     pub position: Position,
 }
 
+/// One `trySpawnMobsForPlayer` call: the player position and the variant
+/// groups still under their cap, already shuffled.
+pub struct DevastationSpawn {
+    pub player: (f64, f64, f64),
+    pub groups: Vec<Vec<String>>,
+}
+
 #[derive(PartialEq, Eq)]
 struct OpenNode {
     f: i64,
@@ -1023,6 +1030,9 @@ pub struct MobManager {
     /// Vanilla `SpawnCapPlayerScaling`.
     spawn_cap_player_scaling: f32,
     rng: Mutex<u64>,
+    /// `ModSystemDevastationEffects.trySpawnMobsForPlayer` requests, run in
+    /// the next step where the collision world is available.
+    devastation_spawns: Mutex<Vec<DevastationSpawn>>,
     /// Independent vanilla-`Random` stream for trader stock/prices so trade
     /// generation does not perturb the AI/spawn RNG sequence.
     trader_rng: Mutex<crate::ai::Rng>,
@@ -1118,6 +1128,7 @@ impl MobManager {
             per_player: config.mobs_per_player.max(1),
             spawn_cap_player_scaling: config.spawn_cap_player_scaling,
             rng: Mutex::new(0x9e37_79b9_7f4a_7c15),
+            devastation_spawns: Mutex::new(Vec::new()),
             trader_rng: Mutex::new(crate::ai::Rng::new(
                 config.seed as u64 ^ 0x7472_6164_6572_5253,
             )),
@@ -1591,73 +1602,98 @@ impl MobManager {
             .values()
             .cloned()
             .collect();
-        mobs.iter()
-            .map(|mob| {
-                // Simulation holds the runtime lock while reading/writing the
-                // position locks; take the same order here to avoid an
-                // inversion during autosave.
-                let runtime = mob.runtime.lock().expect("mob runtime lock");
-                let health = runtime.health;
-                let alive = runtime.alive;
-                let age_seconds = runtime.spawned.elapsed().as_secs_f64();
-                let dead_seconds = runtime
-                    .death_at
-                    .map(|at| at.elapsed().as_secs_f64())
-                    .unwrap_or(0.0);
-                let harvested = runtime.harvested;
-                let mut behavior = runtime.behavior.clone();
-                let (intent_kind, target, target_player, x, y, z) = intent_state(&runtime.intent);
-                behavior.intent_kind = intent_kind.to_string();
-                behavior.intent_target_id = target;
-                behavior.intent_target_player = target_player;
-                behavior.intent_x = x;
-                behavior.intent_y = y;
-                behavior.intent_z = z;
-                behavior.active_task = if matches!(intent_kind, "attack" | "ranged") {
-                    -1
-                } else {
-                    runtime
-                        .active_task
-                        .map(|(index, _)| index as i32)
-                        .unwrap_or(-1)
-                };
-                behavior.intent_remaining_seconds = runtime
-                    .intent_until
+        mobs.iter().map(|mob| Self::saved_mob(mob)).collect()
+    }
+
+    /// One live mob in its `.vcdbs` snapshot form.
+    fn saved_mob(mob: &Arc<Mob>) -> SavedMob {
+        // Simulation holds the runtime lock while reading/writing the
+        // position locks; take the same order here to avoid an
+        // inversion during autosave.
+        let runtime = mob.runtime.lock().expect("mob runtime lock");
+        let health = runtime.health;
+        let alive = runtime.alive;
+        let age_seconds = runtime.spawned.elapsed().as_secs_f64();
+        let dead_seconds = runtime
+            .death_at
+            .map(|at| at.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        let harvested = runtime.harvested;
+        let mut behavior = runtime.behavior.clone();
+        let (intent_kind, target, target_player, x, y, z) = intent_state(&runtime.intent);
+        behavior.intent_kind = intent_kind.to_string();
+        behavior.intent_target_id = target;
+        behavior.intent_target_player = target_player;
+        behavior.intent_x = x;
+        behavior.intent_y = y;
+        behavior.intent_z = z;
+        behavior.active_task = if matches!(intent_kind, "attack" | "ranged") {
+            -1
+        } else {
+            runtime
+                .active_task
+                .map(|(index, _)| index as i32)
+                .unwrap_or(-1)
+        };
+        behavior.intent_remaining_seconds = runtime
+            .intent_until
+            .saturating_duration_since(Instant::now())
+            .as_secs_f64();
+        behavior.emotion_code = runtime.emotion.as_ref().map(|(code, _)| code.clone());
+        behavior.emotion_seconds = runtime
+            .emotion
+            .as_ref()
+            .map(|(_, until)| {
+                until
                     .saturating_duration_since(Instant::now())
-                    .as_secs_f64();
-                behavior.emotion_code = runtime.emotion.as_ref().map(|(code, _)| code.clone());
-                behavior.emotion_seconds = runtime
-                    .emotion
-                    .as_ref()
-                    .map(|(_, until)| {
-                        until
-                            .saturating_duration_since(Instant::now())
-                            .as_secs_f64()
-                    })
-                    .unwrap_or(0.0);
-                let inventory: Vec<crate::persistence::SavedStack> = runtime
-                    .harvest_inv
-                    .iter()
-                    .flatten()
-                    .map(crate::persistence::SavedStack::from)
-                    .collect();
-                drop(runtime);
-                let position = mob.position();
-                let motion = mob.motion();
-                SavedMob {
-                    code: mob.def.code.clone(),
-                    position,
-                    motion: [motion.0, motion.1, motion.2],
-                    health,
-                    alive,
-                    age_seconds,
-                    dead_seconds,
-                    harvested,
-                    inventory,
-                    behavior,
-                }
+                    .as_secs_f64()
             })
-            .collect()
+            .unwrap_or(0.0);
+        let inventory: Vec<crate::persistence::SavedStack> = runtime
+            .harvest_inv
+            .iter()
+            .flatten()
+            .map(crate::persistence::SavedStack::from)
+            .collect();
+        drop(runtime);
+        let position = mob.position();
+        let motion = mob.motion();
+        SavedMob {
+            code: mob.def.code.clone(),
+            position,
+            motion: [motion.0, motion.1, motion.2],
+            health,
+            alive,
+            age_seconds,
+            dead_seconds,
+            harvested,
+            inventory,
+            behavior,
+        }
+    }
+
+    /// `ModSystemDevastationEffects.saveErel`: the snapshot of one mob.
+    pub fn snapshot_one(&self, entity_id: i64) -> Option<SavedMob> {
+        let mob = self.mobs.read().expect("mobs lock").get(&entity_id).cloned()?;
+        Some(Self::saved_mob(&mob))
+    }
+
+    /// Id of a live entity of entity class `class`.
+    pub fn first_of_class(&self, class: &str) -> Option<i64> {
+        self.mobs
+            .read()
+            .expect("mobs lock")
+            .values()
+            .filter(|mob| mob.def.class == class)
+            .map(|mob| mob.entity_id)
+            .min()
+    }
+
+    /// `EntityErel.Annoyed`.
+    pub fn erel_annoyed(&self, entity_id: i64) -> Option<bool> {
+        let mob = self.mobs.read().expect("mobs lock").get(&entity_id).cloned()?;
+        let runtime = mob.runtime.lock().expect("mob runtime lock");
+        Some(runtime.behavior.annoyed)
     }
 
     /// Live mobs in the form needed by the vanilla save writer.
@@ -1694,6 +1730,9 @@ impl MobManager {
                 let mut attributes = treeattr::Tree::new();
                 if let Some(last) = runtime.behavior.last_activity.as_deref() {
                     treeattr::set_string_path(&mut attributes, "lastActivity", last);
+                }
+                if let Some(origin) = runtime.behavior.origin.as_deref() {
+                    treeattr::set_string_path(&mut attributes, "origin", origin);
                 }
                 drop(runtime);
                 let (_, tree, _) = treeattr::split_entity_data(&data)?;
@@ -3185,11 +3224,13 @@ impl MobManager {
                 changed = true;
                 just_annoyed = true;
                 self.play_sound_path("sounds/creature/erel/annoyed", position, 1024.0);
+                crate::devastation::set_erel_annoyed(&self.world, true);
             }
         } else if total_days - runtime.behavior.last_annoyed_days > 14.0 {
             runtime.behavior.annoyed = false;
             runtime.health = max_health;
             changed = true;
+            crate::devastation::set_erel_annoyed(&self.world, false);
         }
         let Some(ai) = runtime.ai.as_mut() else {
             if changed {
@@ -4612,8 +4653,17 @@ impl MobManager {
             }
             slow_phase("spawner", phase);
         }
+        self.vanilla_devastation_spawns(&collision);
         self.apply_pending_alarms();
         result
+    }
+
+    /// Queue a `ModSystemDevastationEffects.trySpawnMobsForPlayer` call.
+    pub fn queue_devastation_spawn(&self, request: DevastationSpawn) {
+        self.devastation_spawns
+            .lock()
+            .expect("devastation spawn lock")
+            .push(request);
     }
 
     fn intent_motion(
@@ -11101,6 +11151,81 @@ mod tests {
             awake,
             "/entity stoptask inactive should wake the eidolon (active {codes:?})"
         );
+        drop(manager);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn erel_unload_snapshot_restores_with_annoyed_state() {
+        let (manager, dir) = test_manager("erel-unload");
+        let spawned = manager
+            .spawn(
+                "erel-corrupted",
+                Position {
+                    x: 0.5,
+                    y: 200.0,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+            )
+            .expect("erel spawn");
+        let id = spawned.entity_id;
+        assert_eq!(manager.first_of_class("EntityErel"), Some(id));
+        assert_eq!(manager.erel_annoyed(id), Some(false));
+        manager
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&id)
+            .expect("erel")
+            .runtime
+            .lock()
+            .expect("mob runtime lock")
+            .behavior
+            .annoyed = true;
+        let saved = manager.snapshot_one(id).expect("erel snapshot");
+        assert!(manager.remove(id).is_some());
+        assert_eq!(manager.first_of_class("EntityErel"), None);
+        manager.restore(&[saved]);
+        let restored = manager.first_of_class("EntityErel").expect("erel restored");
+        assert_eq!(manager.erel_annoyed(restored), Some(true));
+        drop(manager);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn devastation_spawn_tags_origin_and_daylight_flee() {
+        let (manager, dir) = test_manager("deva-spawn");
+        let mut behavior = manager.initial_behavior(&manager.definition("drifter-corrupt").expect("drifter"));
+        behavior.origin = Some("devastation".to_string());
+        behavior.ignore_daylight_flee = true;
+        let spawned = manager
+            .spawn_with_behavior(
+                "drifter-corrupt",
+                Position {
+                    x: 0.5,
+                    y: 100.0,
+                    z: 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+                Some(behavior),
+            )
+            .expect("drifter spawn");
+        let saved = manager
+            .save_entities()
+            .into_iter()
+            .find(|entry| entry.0 == spawned.entity_id)
+            .expect("saved drifter");
+        let (attributes, _) = treeattr::decode(&saved.6).expect("attributes tree");
+        assert_eq!(
+            treeattr::get_string_path(&attributes, "origin").as_deref(),
+            Some("devastation")
+        );
+        let restored = manager.snapshot_one(spawned.entity_id).expect("snapshot");
+        assert_eq!(restored.behavior.origin.as_deref(), Some("devastation"));
+        assert!(restored.behavior.ignore_daylight_flee);
         drop(manager);
         let _ = std::fs::remove_dir_all(dir);
     }
