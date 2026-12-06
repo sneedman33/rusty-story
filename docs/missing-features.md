@@ -203,9 +203,11 @@ startup warning; the comment explains the missing subsystem.
   `1f / scale` division before widening to double; all vanilla ore maps then
   matched the official `MapRegion` byte-for-byte. The embedded deposit data
   also applies the vanilla `surfaceCopperDeposits` default (0.12) patch.
-  Configuration loading must still apply JSON patches such as
-  `globalDepositSpawnRate`, `surfaceCopperDeposits`, `surfaceTinDeposits`,
-  `loreContent` and `globalForestation` at runtime for non-default worlds.
+  Runtime configuration patches are applied before these structures are
+  parsed: `globalDepositSpawnRate`, `surfaceCopperDeposits`,
+  `surfaceTinDeposits`, `loreContent` and the other server-side
+  `WorldConfiguration` values produce the same merged assets as vanilla for
+  non-default worlds.
   `GenStructures` and the shared `GenStructuresPosPass` selection are now
   ported in `structuregen.rs`. Schematic loading follows vanilla's readdir
   order (which determines the `rand.NextInt(schematicDatas.Length)` result),
