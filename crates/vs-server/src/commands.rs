@@ -685,9 +685,16 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "npc",
-        aliases: &["npcs"],
-        usage: "/npc",
-        description: "NPC control (not available)",
+        aliases: &[],
+        usage: "/npc <list|enqueue|upd|start|stop|clear|exec|loop|remove|setname|copyskin>",
+        description: "npc commands",
+        privilege: Some("controlserver"),
+    },
+    CommandSpec {
+        name: "npcs",
+        aliases: &[],
+        usage: "/npcs <startall|startallrandom|stopall|loopall>",
+        description: "Npcs control",
         privilege: Some("controlserver"),
     },
     CommandSpec {
@@ -943,8 +950,8 @@ async fn dispatch(ctx: &mut Ctx<'_>, line: &str) -> CommandOutcome {
         // missing feature: no mod loader/mod database. See docs/missing-features.md.
         "moddb" => ctx.reply("moddb is not implemented: this server does not install mods."),
         "macro" => cmd_macro(ctx, rest).await,
-        // missing feature: NPCs are covered by the mob system; no dialogue/schedules.
-        "npc" | "npcs" => ctx.reply("Use /spawnmob <entity-code>, /moblist and /clearmobs for mobs."),
+        "npc" => cmd_npc(ctx, rest),
+        "npcs" => cmd_npcs(ctx, rest),
         "waypoint" => cmd_waypoint(ctx, rest).await,
         "tpwp" => cmd_tpwp(ctx, rest).await,
         "land" => cmd_land(ctx, rest),
@@ -7608,5 +7615,362 @@ mod tests {
             .any(|line| line.contains("World time set")));
         assert_eq!(state.world.total_seconds(), before + 60);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Vanilla `OptionalFloat` argument.
+fn npc_opt_float(args: &[String], index: usize, default: f32, name: &str) -> Result<f32, String> {
+    match args.get(index) {
+        None => Ok(default),
+        Some(value) => value
+            .parse::<f32>()
+            .map_err(|_| format!("Argument {name}: Not a number")),
+    }
+}
+
+fn npc_float(args: &[String], index: usize, name: &str) -> Result<f32, String> {
+    match args.get(index) {
+        None => Err(format!("Missing argument {name}")),
+        Some(value) => value
+            .parse::<f32>()
+            .map_err(|_| format!("Argument {name}: Not a number")),
+    }
+}
+
+fn npc_int(args: &[String], index: usize, name: &str) -> Result<i32, String> {
+    match args.get(index) {
+        None => Err(format!("Missing argument {name}")),
+        Some(value) => value
+            .parse::<i32>()
+            .map_err(|_| format!("Argument {name}: Not an integer")),
+    }
+}
+
+/// `NpcControl.TryGetCurrentEntity`.
+fn npc_current(ctx: &mut Ctx<'_>) -> Option<i64> {
+    let player = ctx.current_player()?;
+    match ctx.state.mobs.selected_npc(&player.uid) {
+        None | Some(0) => {
+            ctx.reply("Select a npc first");
+            None
+        }
+        Some(id) if ctx.state.mobs.is_npc(id) => Some(id),
+        Some(_) => {
+            ctx.reply("No such npc with this id found");
+            None
+        }
+    }
+}
+
+/// Builds the command for `enqueue`/`exec` `tp|goto|navigate|playanim|lookat`.
+fn npc_parse_command(
+    ctx: &Ctx<'_>,
+    sub: &str,
+    args: &[String],
+    exec: bool,
+) -> Result<crate::npc::NpcCommand, String> {
+    use crate::npc::NpcCommand;
+    match sub {
+        "tp" => {
+            let (x, y, z) = parse_coords(ctx, args, 0)?;
+            Ok(NpcCommand::Tp { x, y, z })
+        }
+        "goto" | "navigate" | "nav" => {
+            if !exec && sub != "goto" {
+                return Err(format!("Unknown subcommand {sub}"));
+            }
+            let (x, y, z) = parse_coords(ctx, args, 0)?;
+            let anim_code = args
+                .get(3)
+                .cloned()
+                .ok_or_else(|| "Missing argument animcode".to_string())?;
+            Ok(NpcCommand::Goto {
+                x,
+                y,
+                z,
+                anim_code,
+                goto_speed: npc_opt_float(args, 4, 0.02, "speed")?,
+                anim_speed: npc_opt_float(args, 5, 1.0, "animspeed")?,
+                astar: sub != "goto",
+            })
+        }
+        "playanim" => {
+            let anim_code = args
+                .first()
+                .cloned()
+                .ok_or_else(|| "Missing argument animcode".to_string())?;
+            Ok(NpcCommand::Anim {
+                anim_code,
+                anim_speed: npc_opt_float(args, 1, 1.0, "animspeed")?,
+            })
+        }
+        "lookat" => Ok(NpcCommand::Lookat {
+            yaw: npc_opt_float(args, 0, 0.0, "yaw")?,
+        }),
+        _ => Err(if exec {
+            "Usage: /npc exec <tp|goto|navigate|playanim|lookat>".to_string()
+        } else {
+            "Usage: /npc enqueue <tp|goto|playanim|lookat>".to_string()
+        }),
+    }
+}
+
+/// `NpcControl` `/npc`.
+fn cmd_npc(ctx: &mut Ctx<'_>, args: &[String]) {
+    if !ctx.require("controlserver") {
+        return;
+    }
+    let sub = args.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    let rest = args.get(1..).unwrap_or(&[]);
+    match sub.as_str() {
+        "list" | "start" | "stop" | "clear" | "loop" | "remove" | "setname" | "copyskin"
+        | "enqueue" | "enq" | "exec" | "upd" => {}
+        _ => {
+            ctx.error("Usage: /npc <list|enqueue|upd|start|stop|clear|exec|loop|remove|setname|copyskin>");
+            return;
+        }
+    }
+    // Argument errors are reported before the npc lookup.
+    let mut parsed = None;
+    match sub.as_str() {
+        "enqueue" | "enq" | "exec" => {
+            let exec = sub == "exec";
+            let kind = rest.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+            match npc_parse_command(ctx, &kind, rest.get(1..).unwrap_or(&[]), exec) {
+                Ok(cmd) => parsed = Some(cmd),
+                Err(e) => return ctx.error(e),
+            }
+        }
+        "upd" => {
+            let kind = rest.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+            let a = rest.get(1..).unwrap_or(&[]);
+            let check = match kind.as_str() {
+                "goto" => npc_int(a, 0, "id").and_then(|_| {
+                    match a.get(1).map(|s| s.as_str()) {
+                        Some("gs") | Some("as") => npc_float(a, 2, "speed").map(|_| ()),
+                        Some(other) => Err(format!("Argument type: Invalid value '{other}', must be gs or as")),
+                        None => Err("Missing argument type".to_string()),
+                    }
+                }),
+                "lookat" => npc_int(a, 0, "id").and_then(|_| npc_float(a, 1, "yaw").map(|_| ())),
+                _ => Err("Usage: /npc upd <goto|lookat>".to_string()),
+            };
+            if let Err(e) = check {
+                return ctx.error(e);
+            }
+        }
+        "remove" => {
+            if let Err(e) = npc_int(rest, 0, "id") {
+                return ctx.error(e);
+            }
+        }
+        "setname" if rest.is_empty() => return ctx.error("Missing argument name"),
+        "loop" => {
+            if let Some(v) = rest.first() {
+                if parse_bool(v).is_none() {
+                    return ctx.error("Argument active: Not a boolean");
+                }
+            }
+        }
+        _ => {}
+    }
+    let Some(id) = npc_current(ctx) else {
+        return;
+    };
+    let mobs = &ctx.state.mobs;
+    let reply: String = match sub.as_str() {
+        "list" => mobs
+            .with_npc(id, |b, _| {
+                b.npc
+                    .commands
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| format!("{i}: {}\n", c.describe()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        "enqueue" | "enq" | "exec" => {
+            let cmd = parsed.expect("parsed npc command");
+            let exec = sub == "exec";
+            mobs.with_npc(id, |b, rt| {
+                if exec {
+                    rt.executing.push_back(cmd);
+                    crate::npc::start_execute(&mut b.npc, rt, false);
+                    format!("Started executing. {} commands in queue", rt.executing.len())
+                } else {
+                    b.npc.commands.push(cmd);
+                    "Command enqueued".to_string()
+                }
+            })
+            .unwrap_or_default()
+        }
+        "upd" => {
+            let kind = rest[0].to_ascii_lowercase();
+            let a = &rest[1..];
+            let idx = a[0].parse::<i32>().unwrap_or(0);
+            let result = mobs.with_npc(id, |b, rt| {
+                let count = b.npc.commands.len() as i32;
+                if idx < 0 || idx > count {
+                    return Ok("Index out of range".to_string());
+                }
+                // Vanilla bound check lets idx == Count through and the list
+                // indexer throws.
+                let Some(cmd) = b.npc.commands.get_mut(idx as usize) else {
+                    return Err(format!(
+                        "Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')"
+                    ));
+                };
+                let before = cmd.clone();
+                let reply = match (kind.as_str(), cmd) {
+                    ("goto", crate::npc::NpcCommand::Goto { goto_speed, anim_speed, .. }) => {
+                        let speed = a[2].parse::<f32>().unwrap_or(0.0);
+                        if a[1] == "gs" {
+                            *goto_speed = speed;
+                            format!("Ok goto speed updated to {}", crate::npc::cs_float(speed))
+                        } else {
+                            *anim_speed = speed;
+                            format!("Ok animation speed updated to {}", crate::npc::cs_float(speed))
+                        }
+                    }
+                    ("lookat", crate::npc::NpcCommand::Lookat { yaw }) => {
+                        *yaw = a[1].parse::<f32>().unwrap_or(0.0);
+                        format!("Yaw {} set", crate::npc::cs_float(*yaw))
+                    }
+                    _ => return Ok("fail".to_string()),
+                };
+                // The executing queue holds the same command objects.
+                let after = b.npc.commands[idx as usize].clone();
+                for queued in rt.executing.iter_mut() {
+                    if *queued == before {
+                        *queued = after.clone();
+                    }
+                }
+                Ok(reply)
+            });
+            match result {
+                Some(Ok(reply)) => reply,
+                Some(Err(e)) => return ctx.error(e),
+                None => String::new(),
+            }
+        }
+        "start" => {
+            mobs.with_npc(id, |b, rt| crate::npc::start_execute(&mut b.npc, rt, true));
+            "Started command execution".to_string()
+        }
+        "stop" => {
+            mobs.with_npc(id, |b, rt| crate::npc::stop_execute(&mut b.npc, rt));
+            "Stopped command execution".to_string()
+        }
+        "clear" => {
+            mobs.with_npc(id, |b, rt| {
+                b.npc.commands.clear();
+                if let Some(cmd) = rt.executing.front() {
+                    rt.effects.push(crate::npc::NpcEffect::Stop(cmd.clone()));
+                }
+                rt.executing.clear();
+            });
+            "Command list cleared".to_string()
+        }
+        "loop" => {
+            let value = rest.first().and_then(|v| parse_bool(v));
+            let on = mobs
+                .with_npc(id, |b, _| {
+                    b.npc.loop_commands = value.unwrap_or(!b.npc.loop_commands);
+                    b.npc.loop_commands
+                })
+                .unwrap_or(false);
+            format!("Command list looping is now {}", if on { "on" } else { "off" })
+        }
+        "remove" => {
+            let index = rest[0].parse::<i32>().unwrap_or(-1);
+            let removed = mobs
+                .with_npc(id, |b, _| {
+                    if index >= 0 && (index as usize) < b.npc.commands.len() {
+                        b.npc.commands.remove(index as usize);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if removed {
+                "Ok, removed given command".to_string()
+            } else {
+                "Index out of range or command list empty".to_string()
+            }
+        }
+        "setname" => {
+            let name = rest[0].clone();
+            mobs.with_npc(id, |b, _| b.name = Some(name));
+            "Name set.".to_string()
+        }
+        "copyskin" => {
+            if !mobs.is_skinnable(id) {
+                return ctx.error("Can't copy, bot is not skinnable");
+            }
+            let Some(player) = ctx.handle.clone() else {
+                return;
+            };
+            let parts = player.applied_skin_parts();
+            mobs.with_npc(id, |b, _| {
+                for (part, variant) in parts {
+                    match part.as_str() {
+                        "voicetype" => b.voice_type = Some(variant.clone()),
+                        "voicepitch" => b.voice_pitch = Some(variant.clone()),
+                        _ => {}
+                    }
+                    match b.skin_parts.iter_mut().find(|(p, _)| *p == part) {
+                        Some(entry) => entry.1 = variant,
+                        None => b.skin_parts.push((part, variant)),
+                    }
+                }
+            });
+            "SkinConfig set.".to_string()
+        }
+        _ => unreachable!(),
+    };
+    ctx.reply(reply);
+}
+
+/// `NpcControl` `/npcs`.
+fn cmd_npcs(ctx: &mut Ctx<'_>, args: &[String]) {
+    if !ctx.require("controlserver") {
+        return;
+    }
+    if ctx.current_player().is_none() {
+        return;
+    }
+    let sub = args.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    let mobs = &ctx.state.mobs;
+    match sub.as_str() {
+        "startall" | "startallrandom" => {
+            for id in mobs.npc_ids() {
+                mobs.with_npc(id, |b, rt| crate::npc::start_execute(&mut b.npc, rt, true));
+            }
+            ctx.reply("Command lists started");
+        }
+        "stopall" => {
+            for id in mobs.npc_ids() {
+                mobs.with_npc(id, |b, rt| crate::npc::stop_execute(&mut b.npc, rt));
+            }
+            ctx.reply("Command lists stopped");
+        }
+        "loopall" => {
+            let value = match args.get(1) {
+                None => false,
+                Some(v) => match parse_bool(v) {
+                    Some(v) => v,
+                    None => return ctx.error("Argument loop_mode: Not a boolean"),
+                },
+            };
+            for id in mobs.npc_ids() {
+                mobs.with_npc(id, |b, _| b.npc.loop_commands = value);
+            }
+            ctx.reply(format!(
+                "Command list looping is now {}",
+                if value { "on" } else { "off" }
+            ));
+        }
+        _ => ctx.error("Usage: /npcs <startall|startallrandom|stopall|loopall>"),
     }
 }

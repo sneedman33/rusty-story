@@ -1230,15 +1230,19 @@ startup warning; the comment explains the missing subsystem.
 ## Command stubs
 
 All previously registered stubs now have working implementations except the
-two below. `/land`, `/sleep`, `/group`, `/groupinvite`, `/macro`,
-`/chunk forceload` and the operational `/wgen` subcommands are implemented.
+one below. `/land`, `/sleep`, `/group`, `/groupinvite`, `/macro`,
+`/chunk forceload`, `/npc`, `/npcs` and the operational `/wgen` subcommands
+are implemented.
 
 - `/moddb` — no mod installation (mod support is intentionally unsupported).
-- `/npc`, `/npcs` — the vanilla commands operate on `EntityAnimalBot`
-  entities. That class is supplied by the survival mod entity assets, which the
-  extracted `ServerAssets` frame and the generated `entity-ai.json` catalog do
-  not contain, so the commands remain unsupported; use `/spawnmob` for ordinary
-  mobs.
+
+`/npc` and `/npcs` port `NpcControl` for `EntityAnimalBot`/`EntityPlayerBot`
+(`playerbot` and the `animalbot-*` entity types): right-click selection, the command list and executing queue
+(`tp`, `goto`, `navigate`, `playanim`, `lookat`), looping, `upd`, `remove`,
+`setname`, `copyskin`, persistence as `commandQueue`/`loop`/`currentCommand`,
+playerbot spawn gear, held-item idle animations and the creative sneak-click
+inventory clear. `/npcs startallrandom` starts every bot immediately instead
+of after vanilla's random 0–200 ms callback delay.
 
 ## Approximations in implemented systems
 

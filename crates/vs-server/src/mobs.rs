@@ -779,6 +779,8 @@ struct MobRuntime {
     ai_fresh_spawn: bool,
     /// `EntityBehaviorDespawn.accumSeconds`.
     despawn_accum: f32,
+    /// `EntityAnimalBot` executing command queue.
+    npc: crate::npc::NpcRuntime,
 }
 
 #[derive(Clone)]
@@ -1036,6 +1038,8 @@ pub struct MobManager {
     /// `ModSystemStructureLocator` `consumedStrucLocPos` map-region moddata,
     /// for every region whose list was read or changed this run.
     consumed_structure_locations: Mutex<HashMap<(i32, i32), Vec<(i32, i32, i32)>>>,
+    /// `NpcControl.currentEntityIdByPlayerUid`.
+    npc_selection: Mutex<HashMap<String, i64>>,
     player_attack_cooldowns: Mutex<HashMap<(i32, i64), Instant>>,
     activity_cache: Mutex<HashMap<String, Option<Arc<ActivityCollection>>>>,
     pending_alarms: Mutex<Vec<(i64, Intent, Instant)>>,
@@ -1125,6 +1129,7 @@ impl MobManager {
             last_natural_spawn: Mutex::new(Instant::now()),
             last_trader_tick: Mutex::new(Instant::now()),
             consumed_structure_locations: Mutex::new(HashMap::new()),
+            npc_selection: Mutex::new(HashMap::new()),
             player_attack_cooldowns: Mutex::new(HashMap::new()),
             activity_cache: Mutex::new(HashMap::new()),
             pending_alarms: Mutex::new(Vec::new()),
@@ -1417,6 +1422,9 @@ impl MobManager {
             },
             ..SavedMobBehavior::default()
         };
+        if def.class == "EntityPlayerBot" {
+            behavior.wearables = self.playerbot_spawn_gear(def);
+        }
         if crate::trading::is_trading_humanoid(def) {
             if let Some(assets) = self.assets.as_deref() {
                 let mut rng = self.trader_rng.lock().expect("trader rng lock");
@@ -1949,6 +1957,7 @@ impl MobManager {
                     ai: None,
                     ai_fresh_spawn: false,
                     despawn_accum: 0.0,
+                    npc: Default::default(),
                 }),
                 controls: std::sync::atomic::AtomicI32::new(-1),
                 mount_controls: std::sync::atomic::AtomicI32::new(0),
@@ -2100,6 +2109,7 @@ impl MobManager {
                 ai: None,
                 ai_fresh_spawn: true,
                 despawn_accum: 0.0,
+                npc: Default::default(),
             }),
             controls: std::sync::atomic::AtomicI32::new(-1),
             mount_controls: std::sync::atomic::AtomicI32::new(0),
@@ -2400,6 +2410,102 @@ impl MobManager {
 
     /// Heal a living mob without exceeding its definition maximum.
     /// `Entity.Notify("starttask"/"stoptask", id)`, queued for the next AI tick.
+    /// `EntityAnimalBot` (or `EntityPlayerBot`) loaded with this id.
+    pub fn is_npc(&self, entity_id: i64) -> bool {
+        self.mobs
+            .read()
+            .expect("mobs lock")
+            .get(&entity_id)
+            .is_some_and(|mob| crate::npc::is_bot_class(&mob.def.class))
+    }
+
+    /// `NpcControl.Event_OnPlayerInteractEntity`.
+    pub fn select_npc(&self, player_uid: &str, entity_id: i64) {
+        self.npc_selection
+            .lock()
+            .expect("npc selection lock")
+            .insert(player_uid.to_string(), entity_id);
+    }
+
+    pub fn selected_npc(&self, player_uid: &str) -> Option<i64> {
+        self.npc_selection
+            .lock()
+            .expect("npc selection lock")
+            .get(player_uid)
+            .copied()
+    }
+
+    /// Every loaded `EntityAnimalBot`.
+    pub fn npc_ids(&self) -> Vec<i64> {
+        self.mobs
+            .read()
+            .expect("mobs lock")
+            .iter()
+            .filter(|(_, mob)| crate::npc::is_bot_class(&mob.def.class))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Runs `f` on a loaded bot's command list/queue. The watched attributes
+    /// are resent afterwards.
+    pub fn with_npc<R>(
+        &self,
+        entity_id: i64,
+        f: impl FnOnce(&mut SavedMobBehavior, &mut crate::npc::NpcRuntime) -> R,
+    ) -> Option<R> {
+        let mob = self
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&entity_id)
+            .cloned()?;
+        if !crate::npc::is_bot_class(&mob.def.class) {
+            return None;
+        }
+        let mut guard = mob.runtime.lock().expect("mob runtime lock");
+        let runtime = &mut *guard;
+        let result = f(&mut runtime.behavior, &mut runtime.npc);
+        runtime.behavior_dirty = true;
+        Some(result)
+    }
+
+    /// Whether a mob has `extraskinnable`.
+    pub fn is_skinnable(&self, entity_id: i64) -> bool {
+        self.mobs
+            .read()
+            .expect("mobs lock")
+            .get(&entity_id)
+            .is_some_and(|mob| mob.def.has_behavior("extraskinnable"))
+    }
+
+    /// `EntityPlayerBot.OnInteract`: a sneaking creative player empties the
+    /// bot's hands, or its whole gear inventory when the hands are empty.
+    pub fn playerbot_creative_clear(&self, entity_id: i64) -> bool {
+        let Some(mob) = self.mobs.read().expect("mobs lock").get(&entity_id).cloned() else {
+            return false;
+        };
+        if mob.def.class != "EntityPlayerBot" {
+            return false;
+        }
+        let mut runtime = mob.runtime.lock().expect("mob runtime lock");
+        let gear = &mut runtime.behavior.wearables;
+        let hands = [crate::npc::GEAR_RIGHT_HAND, crate::npc::GEAR_LEFT_HAND];
+        if hands.iter().any(|&i| gear.get(i).is_some_and(|s| s.is_some())) {
+            for i in hands {
+                if let Some(slot) = gear.get_mut(i) {
+                    *slot = None;
+                }
+            }
+        } else {
+            // `DiscardAll` empties the slots without dropping anything.
+            for slot in gear.iter_mut() {
+                *slot = None;
+            }
+        }
+        runtime.behavior_dirty = true;
+        true
+    }
+
     pub fn notify_task(&self, entity_id: i64, start: bool, id: &str) -> bool {
         let Some(mob) = self
             .mobs
@@ -8219,6 +8325,68 @@ impl MobManager {
         false
     }
 
+    /// `EntityPlayerBot.OnEntitySpawn`: `TryGiveItemStack` of every
+    /// `attributes.inventory` stack into the `InventoryGear` of
+    /// `EntityBehaviorSeraphInventory`.
+    fn playerbot_spawn_gear(&self, def: &MobDefinition) -> Vec<Option<SavedStack>> {
+        let mut gear = vec![None; crate::npc::GEAR_SLOTS];
+        let Some(entries) = def.attributes.get("inventory").and_then(|v| v.as_array()) else {
+            return gear;
+        };
+        for entry in entries {
+            let class = match entry.get("type").and_then(|v| v.as_str()) {
+                Some("block") => 0,
+                _ => 1,
+            };
+            let Some(code) = entry.get("code").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(mut stack) = self.activity_stack(class, code) else {
+                continue;
+            };
+            if let Some(size) = entry.get("quantity").and_then(|v| v.as_i64()) {
+                stack.stack_size = Some(size as i32);
+            }
+            let category = self.stack_clothes_category(&stack);
+            if let Some(slot) = crate::npc::gear_slot_for(&gear, category.as_deref()) {
+                gear[slot] = Some(SavedStack::from(&stack));
+            }
+        }
+        gear
+    }
+
+    /// `attributes.clothescategory` of an item or block.
+    fn stack_clothes_category(&self, stack: &proto::ItemStack) -> Option<String> {
+        let assets = self.assets.as_deref()?;
+        let text = match stack.item_class {
+            Some(0) => assets.block(stack.item_id?)?.attributes.as_deref(),
+            _ => assets.item(stack.item_id?)?.attributes.as_deref(),
+        }?;
+        let json: serde_json::Value = serde_json::from_str(text).ok()?;
+        json.get("clothescategory")?.as_str().map(str::to_string)
+    }
+
+    /// `HeldRightTpIdleAnimation`/`HeldLeftTpIdleAnimation` of a stack.
+    fn held_tp_idle_animation(&self, stack: &SavedStack, left: bool) -> Option<String> {
+        let assets = self.assets.as_deref()?;
+        let anim = if stack.item_class == 0 {
+            let block = assets.block(stack.item_id)?;
+            if left {
+                block.held_left_tp_idle_animation.clone()
+            } else {
+                block.held_right_tp_idle_animation.clone()
+            }
+        } else {
+            let item = assets.item(stack.item_id)?;
+            if left {
+                item.held_left_tp_idle_animation.clone()
+            } else {
+                item.held_right_tp_idle_animation.clone()
+            }
+        };
+        anim.filter(|a| !a.is_empty())
+    }
+
     fn activity_stack(&self, item_class: i32, code: &str) -> Option<proto::ItemStack> {
         let assets = self.assets.as_deref()?;
         let code = strip_game_prefix(code);
@@ -9966,7 +10134,14 @@ fn build_mob_data(
         ));
     }
     let wearable_slots = wearable_slot_configs(def);
-    if !wearable_slots.is_empty() {
+    // `EntityBehaviorSeraphInventory` uses the 19-slot `InventoryGear`.
+    let seraph_inventory = def.has_behavior("seraphinventory");
+    if !wearable_slots.is_empty() || seraph_inventory {
+        let qslots = if seraph_inventory {
+            crate::npc::GEAR_SLOTS
+        } else {
+            wearable_slots.len()
+        };
         let slots = behavior
             .wearables
             .iter()
@@ -9985,10 +10160,49 @@ fn build_mob_data(
         tree.push((
             "wearablesInv".to_string(),
             Attr::Tree(vec![
-                ("qslots".to_string(), Attr::Int(wearable_slots.len() as i32)),
+                ("qslots".to_string(), Attr::Int(qslots as i32)),
                 ("slots".to_string(), Attr::Tree(slots)),
             ]),
         ));
+    }
+    if def.has_behavior("extraskinnable") {
+        let applied: Vec<(String, Attr)> = behavior
+            .skin_parts
+            .iter()
+            .map(|(part, variant)| (part.clone(), Attr::Str(variant.clone())))
+            .collect();
+        let mut skin = Vec::new();
+        if !applied.is_empty() {
+            skin.push(("appliedParts".to_string(), Attr::Tree(applied)));
+        }
+        tree.push(("skinConfig".to_string(), Attr::Tree(skin)));
+        if let Some(voice) = &behavior.voice_type {
+            tree.push(("voicetype".to_string(), Attr::Str(voice.clone())));
+        }
+        if let Some(pitch) = &behavior.voice_pitch {
+            tree.push(("voicepitch".to_string(), Attr::Str(pitch.clone())));
+        }
+    }
+    if crate::npc::is_bot_class(&def.class) {
+        // `EntityAnimalBot.ToBytes(forClient: false)`.
+        let commands = behavior
+            .npc
+            .commands
+            .iter()
+            .enumerate()
+            .map(|(i, cmd)| (format!("cmd{i}"), Attr::Tree(cmd.to_tree())))
+            .collect();
+        tree.push((
+            "commandQueue".to_string(),
+            Attr::Tree(vec![("commands".to_string(), Attr::Tree(commands))]),
+        ));
+        tree.push(("loop".to_string(), Attr::Bool(behavior.npc.loop_commands)));
+        if !behavior.npc.current_command.is_empty() {
+            tree.push((
+                "currentCommand".to_string(),
+                Attr::Str(behavior.npc.current_command.clone()),
+            ));
+        }
     }
     if def.tasks.iter().any(|task| task.code == "seekblockandlay") {
         tree.push(("doesSit".to_string(), Attr::Bool(true)));

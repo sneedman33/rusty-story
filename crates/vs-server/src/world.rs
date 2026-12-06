@@ -810,6 +810,34 @@ impl PlayerHandle {
         treeattr::get_string_path(&tree, path)
     }
 
+    /// `EntityBehaviorExtraSkinnable.AppliedSkinParts` (`skinConfig/appliedParts`).
+    pub fn applied_skin_parts(&self) -> Vec<(String, String)> {
+        let data = self
+            .attributes_data
+            .read()
+            .expect("attributes data lock")
+            .clone();
+        let Some((_, tree, _)) = data.as_deref().and_then(treeattr::split_entity_data) else {
+            return Vec::new();
+        };
+        let sub = |tree: &treeattr::Tree, key: &str| -> Option<treeattr::Tree> {
+            tree.iter().find(|(k, _)| k == key).and_then(|(_, v)| match v {
+                treeattr::Attr::Tree(inner) => Some(inner.clone()),
+                _ => None,
+            })
+        };
+        let Some(parts) = sub(&tree, "skinConfig").and_then(|t| sub(&t, "appliedParts")) else {
+            return Vec::new();
+        };
+        parts
+            .into_iter()
+            .filter_map(|(part, value)| match value {
+                treeattr::Attr::Str(variant) => Some((part, variant)),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn sync_health_from_attributes(&self) {
         let data = self
             .attributes_data

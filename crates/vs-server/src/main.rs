@@ -32,6 +32,7 @@ mod monitor;
 mod microblock;
 mod mob_activities;
 mod mobs;
+mod npc;
 mod official;
 mod outbound;
 mod outfits;

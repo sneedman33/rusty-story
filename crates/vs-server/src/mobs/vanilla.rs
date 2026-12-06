@@ -17,7 +17,7 @@ use crate::ai::anim::AnimMeta;
 use crate::ai::blocks::{BlockAccess, BlockEntityState, BlockTable, CreatureType, Layer};
 use crate::ai::emotion::{EmotionStateDef, EmotionStates};
 use crate::ai::geom::{Cuboidf, Vec3d};
-use crate::ai::pathfind::{AStar, TraverserEntity, WaypointsTraverser};
+use crate::ai::pathfind::{AStar, StraightLineTraverser, TraverserEntity, WaypointsTraverser};
 use crate::ai::physics::{self, CollisionTester, Habitat, PhysicsConfig, PhysicsEnv, PhysicsState};
 use crate::ai::task::{
     AiAction, AiEnv, Body, Cx, DamageSource, DamageSourceKind, Diet, EntityType, EntityView,
@@ -186,6 +186,10 @@ impl VanillaShared {
 pub fn supported(def: &MobDefinition) -> bool {
     if matches!(def.class.as_str(), "EntityVillager" | "EntityTrader") {
         return false;
+    }
+    if crate::npc::is_bot_class(&def.class) {
+        // `EntityAnimalBot`: no task AI, its own traversers and command queue.
+        return def.has_behavior("controlledphysics");
     }
     def.has_behavior("taskai")
         && def.has_behavior("controlledphysics")
@@ -1633,6 +1637,27 @@ impl MobManager {
                 FRAME_DT,
             );
         }
+        if crate::npc::is_bot_class(&mob.def.class) {
+            // `EntityAnimalBot.OnGameTick` (+ `EntityPlayerBot` overrides).
+            let player_bot = (mob.def.class == "EntityPlayerBot").then(|| {
+                let held = |slot: usize, left: bool| {
+                    rt.behavior
+                        .wearables
+                        .get(slot)
+                        .and_then(|s| s.as_ref())
+                        .and_then(|s| self.held_tp_idle_animation(s, left))
+                };
+                (
+                    held(crate::npc::GEAR_RIGHT_HAND, false),
+                    held(crate::npc::GEAR_LEFT_HAND, true),
+                )
+            });
+            let before = rt.behavior.npc.current_command.clone();
+            npc_tick(&mut cx, &mut rt.npc, &mut rt.behavior.npc, player_bot);
+            if rt.behavior.npc.current_command != before {
+                rt.behavior_dirty = true;
+            }
+        }
         let p3 = std::time::Instant::now();
         for (start, id) in std::mem::take(pending_task_notify) {
             if start {
@@ -2514,5 +2539,246 @@ impl crate::ai::task::AiTask for NoopTask {
     }
     fn should_execute(&mut self, _cx: &mut Cx<'_, '_>) -> bool {
         false
+    }
+}
+
+/// `INpcCommand.Start()`.
+fn npc_start(me: &mut Body, w: &mut World<'_>, npc: &mut crate::npc::NpcRuntime, cmd: &crate::npc::NpcCommand) {
+    use crate::npc::NpcCommand;
+    match cmd {
+        NpcCommand::Tp { x, y, z } => {
+            // `TeleportToDouble`.
+            me.phys.pos = Vec3d::new(*x, *y, *z);
+            me.teleported = true;
+        }
+        NpcCommand::Lookat { yaw } => me.phys.yaw = *yaw,
+        NpcCommand::Goto {
+            x,
+            y,
+            z,
+            anim_code,
+            goto_speed,
+            anim_speed,
+            astar,
+        } => {
+            let owner = crate::npc::OWNER_BASE + npc.next_owner;
+            npc.next_owner = (npc.next_owner + 1) % 0x10_0000;
+            npc.on_done.push((owner, anim_code.clone()));
+            if npc.on_done.len() > 16 {
+                npc.on_done.remove(0);
+            }
+            let callbacks = crate::ai::pathfind::Callbacks {
+                owner,
+                goal_reached: true,
+                stuck: true,
+                no_path: false,
+            };
+            let target = Vec3d::new(*x, *y, *z);
+            if *astar {
+                me.traverser.walk_towards(
+                    &mut me.phys,
+                    &mut w.rng,
+                    w.elapsed_ms,
+                    target,
+                    *goto_speed,
+                    0.2,
+                    callbacks,
+                );
+            } else if let Some(line) = npc.line.as_mut() {
+                // `NavigateTo`: target distance 0.12.
+                line.walk_towards(&mut me.phys, &mut w.rng, target, *goto_speed, 0.12, callbacks);
+            }
+            // Vanilla compares the animation speed against 0.02 here.
+            if *anim_speed != 0.02 {
+                me.anims.start(&AnimMeta::new(anim_code, *anim_speed));
+            } else if let Some(meta) = me.ty.animation(anim_code).cloned() {
+                me.anims.start(&meta);
+            } else {
+                me.anims.start(&AnimMeta::new(anim_code, *anim_speed));
+            }
+            me.phys.controls.sprint = anim_code == "run" || anim_code == "sprint";
+        }
+        NpcCommand::Anim {
+            anim_code,
+            anim_speed,
+        } => {
+            let meta = me.ty.animation(anim_code).cloned();
+            match meta {
+                Some(meta) if *anim_speed == 1.0 => {
+                    me.anims.start(&meta);
+                }
+                _ => {
+                    me.anims.start(&AnimMeta::new(anim_code, *anim_speed));
+                }
+            }
+        }
+    }
+}
+
+/// `INpcCommand.Stop()`.
+fn npc_stop(me: &mut Body, npc: &mut crate::npc::NpcRuntime, cmd: &crate::npc::NpcCommand) {
+    use crate::npc::NpcCommand;
+    match cmd {
+        NpcCommand::Goto { anim_code, .. } => {
+            if let Some(line) = npc.line.as_mut() {
+                line.stop(&mut me.phys);
+            }
+            me.traverser.stop(&mut me.phys);
+            me.anims.stop(anim_code);
+            me.phys.controls.sprint = false;
+        }
+        NpcCommand::Anim { anim_code, .. } => {
+            let code = me
+                .ty
+                .animation(anim_code)
+                .map(|m| m.code.clone())
+                .unwrap_or_else(|| anim_code.clone());
+            me.anims.stop(&code);
+        }
+        NpcCommand::Tp { .. } | NpcCommand::Lookat { .. } => {}
+    }
+}
+
+/// `INpcCommand.IsFinished()`.
+fn npc_is_finished(me: &Body, npc: &crate::npc::NpcRuntime, cmd: &crate::npc::NpcCommand) -> bool {
+    use crate::npc::NpcCommand;
+    match cmd {
+        NpcCommand::Tp { .. } | NpcCommand::Lookat { .. } => true,
+        // Only the straight line traverser is checked, so an A* goto
+        // finishes on the next tick (vanilla behavior).
+        NpcCommand::Goto { .. } => !npc.line.as_ref().is_some_and(|l| l.active),
+        NpcCommand::Anim { anim_code, .. } => {
+            if me.anims.has_key(anim_code) {
+                return false;
+            }
+            match me.ty.animation(anim_code) {
+                Some(meta) => !me.anims.has_key(&meta.animation),
+                None => true,
+            }
+        }
+    }
+}
+
+fn npc_apply_effects(me: &mut Body, w: &mut World<'_>, npc: &mut crate::npc::NpcRuntime) {
+    for effect in std::mem::take(&mut npc.effects) {
+        match effect {
+            crate::npc::NpcEffect::Start(cmd) => npc_start(me, w, npc, &cmd),
+            crate::npc::NpcEffect::Stop(cmd) => npc_stop(me, npc, &cmd),
+        }
+    }
+}
+
+/// `EntityAnimalBot.OnGameTick` after `base.OnGameTick`, plus the
+/// `EntityPlayerBot` idle stop and `HandleHandAnimations`.
+fn npc_tick(
+    cx: &mut Cx<'_, '_>,
+    npc: &mut crate::npc::NpcRuntime,
+    saved: &mut crate::npc::NpcSaved,
+    player_bot: Option<(Option<String>, Option<String>)>,
+) {
+    let me = &mut *cx.me;
+    let w = &mut *cx.w;
+    if npc.line.is_none() {
+        npc.line = Some(StraightLineTraverser::new(
+            me.ty.min_turn_angle_per_sec,
+            me.ty.max_turn_angle_per_sec,
+        ));
+    }
+    // Commands started/stopped by `/npc` since the last tick.
+    npc_apply_effects(me, w, npc);
+
+    // `linepathTraverser.OnGameTick` (the waypoint traverser already ticked).
+    {
+        let ent = TraverserEntity {
+            cfg: &me.cfg,
+            fall_damage: me.ty.fall_damage,
+            fall_damage_multiplier: me.ty.fall_damage_multiplier,
+            reckless: me.ty.reckless,
+            rotate_model_on_climb: me.ty.rotate_model_on_climb,
+            alive: me.phys.alive,
+        };
+        if let Some(line) = npc.line.as_mut() {
+            line.on_game_tick(&mut me.phys, &ent, w.ba, FRAME_DT);
+        }
+    }
+    let mut done = npc
+        .line
+        .as_mut()
+        .map(|l| std::mem::take(&mut l.events))
+        .unwrap_or_default();
+    me.traverser.events.retain(|(owner, ev)| {
+        if *owner >= crate::npc::OWNER_BASE {
+            done.push((*owner, *ev));
+            false
+        } else {
+            true
+        }
+    });
+    for (owner, _) in done {
+        // `NpcGotoCommand.OnDone`.
+        if let Some(i) = npc.on_done.iter().position(|(o, _)| *o == owner) {
+            let (_, code) = npc.on_done.remove(i);
+            me.anims.stop(&code);
+            me.phys.controls.sprint = false;
+        }
+    }
+
+    if npc.active {
+        let finished = npc
+            .executing
+            .front()
+            .map(|cmd| npc_is_finished(me, npc, cmd));
+        match finished {
+            Some(true) => {
+                saved.current_command.clear();
+                npc.executing.pop_front();
+                if let Some(next) = npc.executing.front().cloned() {
+                    npc_start(me, w, npc, &next);
+                } else if saved.loop_commands {
+                    crate::npc::start_execute(saved, npc, true);
+                } else {
+                    npc.active = false;
+                }
+            }
+            Some(false) => {}
+            None => {
+                if saved.loop_commands {
+                    crate::npc::start_execute(saved, npc, true);
+                } else {
+                    npc.active = false;
+                }
+            }
+        }
+        npc_apply_effects(me, w, npc);
+    }
+
+    let Some((right_idle, left_idle)) = player_bot else {
+        return;
+    };
+    if !saved.current_command.is_empty() {
+        for code in ["idle", "idle1"] {
+            if me.anims.has_key(code) {
+                me.anims.stop(code);
+            }
+        }
+    }
+    // `HandleHandAnimations` without any hand controls: only the held idle
+    // animations can change.
+    for (now, last) in [
+        (right_idle, &mut npc.last_right_idle),
+        (left_idle, &mut npc.last_left_idle),
+    ] {
+        let was = last.as_deref().is_some_and(|l| me.anims.is_active(l));
+        if now.is_some() != was || (last.is_some() && now != *last) {
+            if let Some(previous) = last.take() {
+                me.anims.stop(&previous);
+            }
+            if let Some(code) = now {
+                if let Some(meta) = me.ty.animation(&code).cloned() {
+                    me.anims.start(&meta);
+                }
+                *last = Some(code);
+            }
+        }
     }
 }

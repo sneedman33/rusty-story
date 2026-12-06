@@ -1537,6 +1537,21 @@ fn try_entity_interaction(
     let Some(def) = state.mobs.definition(&code) else {
         return false;
     };
+    if crate::npc::is_bot_class(&def.class) {
+        // `EntityPlayerBot.OnInteract`.
+        if player.sneak() && player.game_mode() == 2 {
+            state.mobs.playerbot_creative_clear(entity_id);
+        }
+        // `NpcControl.Event_OnPlayerInteractEntity` (mode 1 = interact).
+        state.mobs.select_npc(&player.uid, entity_id);
+        let frame: Arc<[u8]> = packets::frame(
+            // `GlobalConstants.CurrentChatGroup`, `EnumChatType.Notification`.
+            &packets::chat_line("Ok, npc selected", -2, 4),
+            state.config.compress_packets(),
+        )
+        .into();
+        player.outbound.push(Outbound::Frame(frame));
+    }
     let held = player.inventory().active_stack().cloned();
     let held_code = held
         .as_ref()

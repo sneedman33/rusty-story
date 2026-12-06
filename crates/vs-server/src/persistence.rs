@@ -346,6 +346,21 @@ pub struct SavedMobBehavior {
     /// removes it when the entity loads, so it is never written to disk.
     #[serde(default, skip_serializing)]
     pub trading_player_uid: Option<String>,
+    /// `EntityAnimalBot` command list, loop flag and `currentCommand`.
+    #[serde(default, skip_serializing_if = "npc_saved_is_empty")]
+    pub npc: crate::npc::NpcSaved,
+    /// `EntityBehaviorExtraSkinnable` `skinConfig/appliedParts`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skin_parts: Vec<(String, String)>,
+    /// Watched `voicetype`/`voicepitch` set by voice skin parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_pitch: Option<String>,
+}
+
+fn npc_saved_is_empty(value: &crate::npc::NpcSaved) -> bool {
+    *value == crate::npc::NpcSaved::default()
 }
 
 fn is_false(value: &bool) -> bool {
@@ -824,6 +839,37 @@ fn saved_inventory_slot(
         .and_then(|(_, value)| saved_stack_from_attr(value))
 }
 
+fn find_tree<'a>(tree: &'a treeattr::Tree, key: &str) -> Option<&'a treeattr::Tree> {
+    match tree.iter().find(|(k, _)| k == key).map(|(_, v)| v) {
+        Some(treeattr::Attr::Tree(inner)) => Some(inner),
+        _ => None,
+    }
+}
+
+/// `EntityAnimalBot.FromBytes`: `commandQueue/commands/cmdN` and `loop`.
+fn saved_npc(tree: &treeattr::Tree) -> crate::npc::NpcSaved {
+    let commands = find_tree(tree, "commandQueue")
+        .and_then(|queue| find_tree(queue, "commands"))
+        .map(|commands| {
+            commands
+                .iter()
+                .filter_map(|(_, value)| match value {
+                    treeattr::Attr::Tree(cmd) => crate::npc::NpcCommand::from_tree(cmd),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::npc::NpcSaved {
+        commands,
+        loop_commands: matches!(
+            tree.iter().find(|(k, _)| k == "loop").map(|(_, v)| v),
+            Some(treeattr::Attr::Bool(true))
+        ),
+        current_command: treeattr::get_string_path(tree, "currentCommand").unwrap_or_default(),
+    }
+}
+
 fn saved_wearables(tree: &treeattr::Tree) -> Vec<Option<SavedStack>> {
     let Some((_, inventory)) = tree.iter().find(|(key, _)| key == "wearablesInv") else {
         return Vec::new();
@@ -1096,6 +1142,19 @@ pub(crate) fn saved_behavior_from_official(entity: &ImportedEntity) -> SavedMobB
             }
             _ => None,
         },
+        npc: saved_npc(&tree),
+        skin_parts: match find_tree(&tree, "skinConfig").and_then(|t| find_tree(t, "appliedParts")) {
+            Some(parts) => parts
+                .iter()
+                .filter_map(|(part, value)| match value {
+                    treeattr::Attr::Str(variant) => Some((part.clone(), variant.clone())),
+                    _ => None,
+                })
+                .collect(),
+            None => Vec::new(),
+        },
+        voice_type: treeattr::get_string_path(&tree, "voicetype"),
+        voice_pitch: treeattr::get_string_path(&tree, "voicepitch"),
         ..SavedMobBehavior::default()
     }
 }

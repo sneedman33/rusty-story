@@ -104,6 +104,11 @@ impl AnimManager {
     }
 
     /// `IsAnimationActive(params string[] anims)` for one code.
+    /// `ActiveAnimationsByAnimCode.ContainsKey(key)`.
+    pub fn has_key(&self, key: &str) -> bool {
+        self.active.iter().any(|(k, _, _)| k.eq_ignore_ascii_case(key))
+    }
+
     pub fn is_active(&self, code: &str) -> bool {
         self.active.iter().any(|(k, m, _)| k == code || m.code == code)
     }

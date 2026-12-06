@@ -243,8 +243,8 @@ const excludedClasses = new Set([
   'EntityPlayer','EntityItem','EntityProjectile','EntityThrownStone','EntityThrownItem',
   'EntityThrownBeenade','EntityThrownSnowball','EntityBoat','EntityBoatConstruction',
   'EntityBobber','EntityBlockfalling','EntityElevator','EntityEchoChamber',
-  'EntityLibraryResonator','EntityStrawDummy','EntityArmorStand','EntityPlayerBot',
-  'EntityAnimalBot','EntityTestShip','EntityChunky'
+  'EntityLibraryResonator','EntityStrawDummy','EntityArmorStand',
+  'EntityTestShip','EntityChunky'
 ]);
 
 function compiledHealth(compiledEntity, server) {
@@ -315,7 +315,9 @@ for (const entity of compiled) {
     skipFoodTags: rawDiet.skipFoodTags || [],
   } : null;
 
-  if (excludedClasses.has(entity.class) || tags.includes('bot') || code === 'player' || code === 'item') {
+  // `EntityAnimalBot`/`EntityPlayerBot` are kept for `/npc` (never natural spawns).
+  const isBot = entity.class === 'EntityPlayerBot' || entity.class === 'EntityAnimalBot';
+  if (excludedClasses.has(entity.class) || (tags.includes('bot') && !isBot) || code === 'player' || code === 'item') {
     continue;
   }
 
@@ -436,7 +438,11 @@ for (const entity of compiled) {
   if (shapeBase) {
     const vars = Object.fromEntries((entity.variants || []).map((v) => [v.code, v.value]));
     let rel = String(shapeBase).replace(/^game:/, '').replace(/\{([^}]+)\}/g, (_, k) => vars[k] || '');
-    const shapeFile = path.join(ROOT, 'shapes', rel + '.json');
+    // `survival` and `game` folders both make up the `game:` domain.
+    let shapeFile = path.join(ROOT, 'shapes', rel + '.json');
+    if (!fs.existsSync(shapeFile)) {
+      shapeFile = path.join(ROOT, '..', 'game', 'shapes', rel + '.json');
+    }
     try {
       const shape = eval('(' + fs.readFileSync(shapeFile, 'utf8') + ')');
       for (const anim of shape.animations || []) {
