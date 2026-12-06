@@ -554,6 +554,44 @@ pub fn place_block_rotated(
             }
         }
     }
+    if let Some(spec) = multiblock_spec(assets, id) {
+        let origin = (
+            pos.0 - spec.controller.0,
+            pos.1 - spec.controller.1,
+            pos.2 - spec.controller.2,
+        );
+        let mut changes = vec![BlockChange { pos, id }];
+        for x in 0..spec.size.0 {
+            for y in 0..spec.size.1 {
+                for z in 0..spec.size.2 {
+                    let delta = (
+                        x - spec.controller.0,
+                        y - spec.controller.1,
+                        z - spec.controller.2,
+                    );
+                    if delta == (0, 0, 0) {
+                        continue;
+                    }
+                    let filler_pos = (origin.0 + x, origin.1 + y, origin.2 + z);
+                    let current = block_at(state, filler_pos);
+                    if current != 0 && !is_multiblock_filler(assets, current) {
+                        continue;
+                    }
+                    let Some(filler_id) = assets
+                        .block_by_code(&filler_code_typed(&spec.kind, delta))
+                        .and_then(|block| block.block_id)
+                    else {
+                        continue;
+                    };
+                    changes.push(BlockChange {
+                        pos: filler_pos,
+                        id: filler_id,
+                    });
+                }
+            }
+        }
+        return changes;
+    }
     if is_legacy_door(assets, id) {
         let lower_code = if code.split('-').any(|part| part == "up") {
             replace_part(&code, "up", "down").unwrap_or(code)
@@ -583,10 +621,141 @@ pub fn place_block_rotated(
 }
 
 /// Remove a block. Every part of a multiblock door is removed together.
+
+#[derive(Debug, Clone)]
+pub struct MultiblockSpec {
+    pub size: (i32, i32, i32),
+    pub controller: (i32, i32, i32),
+    pub kind: String,
+}
+
+pub fn multiblock_spec(assets: &AssetRegistry, id: i32) -> Option<MultiblockSpec> {
+    let block = assets.block(id)?;
+    let behavior = block
+        .behaviors
+        .iter()
+        .find(|behavior| behavior.code.as_deref() == Some("Multiblock"))?;
+    let value: serde_json::Value = behavior
+        .attributes
+        .as_deref()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let number = |key: &str, default: i32| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_i64)
+            .map(|value| value as i32)
+            .unwrap_or(default)
+    };
+    let cposition = value.get("cposition");
+    let controller = (
+        cposition
+            .and_then(|value| value.get("x"))
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(1) as i32,
+        cposition
+            .and_then(|value| value.get("y"))
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0) as i32,
+        cposition
+            .and_then(|value| value.get("z"))
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(1) as i32,
+    );
+    Some(MultiblockSpec {
+        size: (
+            number("sizex", 3).max(1),
+            number("sizey", 3).max(1),
+            number("sizez", 3).max(1),
+        ),
+        controller,
+        kind: value
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("monolithic")
+            .to_string(),
+    })
+}
+
+pub fn filler_code_typed(kind: &str, delta: (i32, i32, i32)) -> String {
+    format!(
+        "multiblock-{}-{}-{}-{}",
+        kind,
+        axis_code(delta.0),
+        axis_code(delta.1),
+        axis_code(delta.2)
+    )
+}
+
+/// Filler cell -> its controller position, for `BlockMultiblock`-style parts.
+pub fn multiblock_controller(
+    state: &ServerState,
+    pos: (i32, i32, i32),
+) -> Option<(i32, i32, i32)> {
+    let assets = state.assets.as_deref()?;
+    let id = block_at(state, pos);
+    if assets
+        .block(id)
+        .and_then(|block| block.blockclass.as_deref())
+        != Some("BlockMultiblock")
+    {
+        return None;
+    }
+    let delta = filler_delta(assets, id)?;
+    let controller = (pos.0 - delta.0, pos.1 - delta.1, pos.2 - delta.2);
+    multiblock_spec(assets, block_at(state, controller)).map(|_| controller)
+}
+
 pub fn break_block(state: &ServerState, pos: (i32, i32, i32)) -> Vec<BlockChange> {
     let Some(assets) = state.assets.as_deref() else {
         return vec![BlockChange { pos, id: 0 }];
     };
+    if let Some(controller) = multiblock_controller(state, pos) {
+        let controller_id = block_at(state, controller);
+        if let Some(spec) = multiblock_spec(assets, controller_id) {
+            let origin = (
+                controller.0 - spec.controller.0,
+                controller.1 - spec.controller.1,
+                controller.2 - spec.controller.2,
+            );
+            let mut changes = vec![BlockChange {
+                pos: controller,
+                id: 0,
+            }];
+            for x in 0..spec.size.0 {
+                for y in 0..spec.size.1 {
+                    for z in 0..spec.size.2 {
+                        let delta = (
+                            x - spec.controller.0,
+                            y - spec.controller.1,
+                            z - spec.controller.2,
+                        );
+                        if delta == (0, 0, 0) {
+                            continue;
+                        }
+                        let part_pos = (origin.0 + x, origin.1 + y, origin.2 + z);
+                        let part_id = block_at(state, part_pos);
+                        if is_multiblock_filler(assets, part_id) {
+                            if let Some(part_delta) = filler_delta(assets, part_id) {
+                                let part_base = (
+                                    part_pos.0 - part_delta.0,
+                                    part_pos.1 - part_delta.1,
+                                    part_pos.2 - part_delta.2,
+                                );
+                                if part_base == controller {
+                                    changes.push(BlockChange {
+                                        pos: part_pos,
+                                        id: 0,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return changes;
+        }
+    }
     if let Some((base, base_id)) = door_base(state, pos) {
         let (width, height) = door_dimensions(assets, base_id);
         let door = state

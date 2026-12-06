@@ -527,8 +527,14 @@ startup warning; the comment explains the missing subsystem.
   entities now include item piles (ingot/plate/plank/firewood/peat), mold and
   scroll racks, antler mounts, tapestries, plant containers, troughs, skeps
   and beehives (harvest timer and pickup), berry/fruiting-bush growth stages,
-  fruit presses, transient decay (eggs/carcasses), bombs with block/entity
-  explosions, torch holders and lantern glass/liner swaps. The remaining
+  dynamic fruit trees (procedural branch growth, dormancy/vernalization,
+  flowering/fruiting/ripe foliage and harvest), fruit presses, transient
+  decay (eggs/carcasses), bombs with block/entity explosions, torch holders,
+  lantern glass/liner swaps, hoppers/chutes (item-flow transport), labeled
+  chests, stone-coffin cementation, locust-nest spawning, omok tables,
+  command/ticker/conditional blocks, rift wards with rift suppression,
+  lightning-rod attraction, the static/return/corpse teleporters and the
+  beehive kiln, boiler, condenser and bellows forge air supply. The remaining
   specialized entities are tracked below. Support beams are simulated: the client `beamplacer` channel (21)
   drives begin/complete placement with 4x4 or Ctrl 16x16 grid snapping,
   Shift 15-degree rotation snapping and the 20-block length cap; segments
@@ -647,17 +653,15 @@ startup warning; the comment explains the missing subsystem.
   matching `creatureDiet` find nearby crops, path to them and consume one
   portion, leaving a `DeadCrop` block entity with death reason `Eaten`.
   Remaining: exact fertilizer overlay texture generation is client-side only.
-- **Remaining specialized block entities** — the steelmaking chain
-  (`BeeHiveKiln`, `Boiler`, `Condenser`, `Bellows`/`MechPoweredBellows`),
-  dynamic fruit-tree growth/fruiting (`DynamicTreeBranch`/`DynamicTreeFoliage`),
-  the locust-nest spawner, the teleporter
-  location network (`Teleporter`/`Resonator`/`TobiasTeleporter`,
-  `CorpseReturnTeleporter`), the omok table minigame, lightning-rod lightning
-  attraction and command/script blocks (`Commands`, `GuiConfigurableCommands`,
-  `Conditional`, `Ticker`, `BlockRandomizer`, `WorldgenHook`) are not
-  simulated. Their save data is still preserved and streamed to clients.
-  `BaseReturnTeleporter` activation and the item/plant/rack/bomb entities
-  listed above are simulated.
+- **Remaining specialized block entities** — the story-owned
+  `TobiasTeleporter` cave link, the worldgen-time `WorldgenHook` handler,
+  entity-based `Conditional` expressions (the `isBlock` form is implemented),
+  exact command-block `/wait` scheduling,
+  static-translocator gate-structure discovery (the server links nearby
+  loaded translocators instead), and client-only multiblock hint/particle
+  animations are not simulated. Their save data is preserved and streamed to
+  clients. The item/plant/rack/bomb/steel/fruit-tree/teleporter entities
+  listed above are simulated server-side.
 - **Orientation variants** — logs choose their axis from the clicked face;
   stairs, beams, shelves and other variant blocks rotate from the player's
   facing. Quarter-log (`BlockLogSection`) placement follows vanilla's 2x2

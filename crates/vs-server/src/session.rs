@@ -1110,6 +1110,14 @@ fn apply_player_damage_knockback(
             target.with_inventory(|inventory| inventory.drain_droppable())
         };
         let position = target.position();
+        state.world.set_last_death(
+            &target.uid,
+            (
+                position.x.floor() as i32,
+                position.y.floor() as i32,
+                position.z.floor() as i32,
+            ),
+        );
         crate::waypoints::add_death_waypoint(state, target, (position.x, position.y, position.z));
         for (index, stack) in drops.into_iter().enumerate() {
             let angle =
@@ -3011,6 +3019,12 @@ pub struct ServerState {
     quench_uses: std::sync::Mutex<HashMap<i32, QuenchUse>>,
     /// Watering-can sessions: hotbar slot and last step time.
     watering_uses: std::sync::Mutex<HashMap<i32, (i32, Instant)>>,
+    /// Timed ripe-fruit harvest sessions keyed by client and block position.
+    pub fruit_harvests: std::sync::Mutex<
+        HashMap<(i32, (i32, i32, i32)), std::time::Instant>,
+    >,
+    /// Command-block command lines waiting for the console executor.
+    pub pending_block_commands: std::sync::Mutex<Vec<(String, (i32, i32, i32))>>,
     /// Timed knife skinning sessions.
     harvest_uses: std::sync::Mutex<HashMap<i32, HarvestUse>>,
     /// Wind-up start for items with the vanilla `Throwable` behavior.
@@ -3198,6 +3212,8 @@ impl ServerState {
             knapping,
             clayforming,
             knapping_surfaces: std::sync::Mutex::new(HashMap::new()),
+            fruit_harvests: std::sync::Mutex::new(HashMap::new()),
+            pending_block_commands: std::sync::Mutex::new(Vec::new()),
             spawners: std::sync::Mutex::new(HashMap::new()),
             world,
             chunks: Arc::new(ChunkCache::default()),
@@ -4129,6 +4145,11 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                         // Breaking the pulverizer's invisible top block acts on
                         // its base so drops and station contents are handled.
                         let mut pos = pos;
+                        if let Some(controller) =
+                            crate::blocks::multiblock_controller(&state, pos)
+                        {
+                            pos = controller;
+                        }
                         if let Some(assets) = state.assets.as_deref() {
                             let id = crate::blocks::effective_block_id(&state, pos);
                             if assets
@@ -4449,6 +4470,24 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                 .broadcast_block_edit(change.pos, change.id, None);
                             state.worldsim.on_block_change(&state, change.pos);
                             state.mechanical.refresh_multiblock_part(&state, change.pos);
+                        }
+                        if state
+                            .assets
+                            .as_deref()
+                            .and_then(|assets| assets.block(break_id))
+                            .and_then(|block| block.entity_class.as_deref())
+                            == Some("DynamicTreeBranch")
+                        {
+                            crate::fruittree::on_branch_broken(&state, pos);
+                        }
+                        if state
+                            .assets
+                            .as_deref()
+                            .and_then(|assets| assets.block(break_id))
+                            .and_then(|block| block.entity_class.as_deref())
+                            == Some("Teleporter")
+                        {
+                            crate::teleporters::on_block_removed(&state, pos);
                         }
                         if state.block_log.enabled() {
                             let code = state
@@ -4816,6 +4855,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                     &state,
                                     pos,
                                     placed_held.as_ref(),
+                                    handle.position().yaw,
                                 );
                             }
                             if let Some(door) = state.world.door_state(pos) {
@@ -5123,6 +5163,15 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     .await?;
                     continue;
                 }
+                if custom.channel_id == Some(crate::teleporters::TP_CHANNEL) {
+                    crate::teleporters::on_custom_packet(
+                        &state,
+                        &handle,
+                        custom.message_id.unwrap_or(0),
+                        custom.data.as_deref().unwrap_or(&[]),
+                    );
+                    continue;
+                }
                 if custom.channel_id == Some(crate::prospecting::OREMAP_CHANNEL) {
                     if custom.message_id == Some(crate::prospecting::DELETE_READING_MESSAGE) {
                         if let Some(index) = custom
@@ -5271,6 +5320,14 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                     interaction.y.unwrap_or(0),
                                     interaction.z.unwrap_or(0),
                                 );
+                                if crate::fruittree::begin_or_finish_harvest(
+                                    &state,
+                                    &handle,
+                                    pos,
+                                    interaction.use_type.unwrap_or(2),
+                                ) {
+                                    continue;
+                                }
                                 if interaction.use_type.unwrap_or(0) == 2 {
                                     let use_slot = interaction
                                         .slot_id
@@ -10422,21 +10479,21 @@ fn stack_bool_attribute(stack: &proto::ItemStack, key: &str) -> bool {
     })
 }
 
-fn stack_float_attribute(stack: &proto::ItemStack, key: &str) -> f32 {
+pub(crate) fn stack_float_attribute(stack: &proto::ItemStack, key: &str) -> f32 {
     decode_stack_attributes(stack)
         .ok()
         .and_then(|tree| treeattr::get_float_path(&tree, key))
         .unwrap_or(0.0)
 }
 
-fn set_stack_float_attribute(stack: &mut proto::ItemStack, key: &str, value: f32) {
+pub(crate) fn set_stack_float_attribute(stack: &mut proto::ItemStack, key: &str, value: f32) {
     let mut tree = decode_stack_attributes(stack).unwrap_or_default();
     tree.retain(|(existing, _)| existing != key);
     tree.push((key.to_string(), treeattr::Attr::Float(value)));
     stack.attributes = Some(treeattr::encode(&tree));
 }
 
-fn stack_liquid_content(stack: &proto::ItemStack) -> Option<proto::ItemStack> {
+pub(crate) fn stack_liquid_content(stack: &proto::ItemStack) -> Option<proto::ItemStack> {
     let tree = decode_stack_attributes(stack).ok()?;
     let contents = tree.iter().find_map(|(key, value)| {
         if key == "contents" {
@@ -18353,7 +18410,7 @@ fn set_stack_item_attr(stack: &mut proto::ItemStack, key: &str, value: &proto::I
     stack.attributes = Some(treeattr::encode(&tree));
 }
 
-fn stack_tree_item(stack: &proto::ItemStack, key: &str) -> Option<proto::ItemStack> {
+pub(crate) fn stack_tree_item(stack: &proto::ItemStack, key: &str) -> Option<proto::ItemStack> {
     let tree = decode_stack_attributes(stack).ok()?;
     tree.iter().find_map(|(name, value)| {
         if name == key {
@@ -21844,6 +21901,46 @@ async fn try_sign_interaction(
     Ok(true)
 }
 
+fn handle_labeled_chest_packet(
+    state: &ServerState,
+    pos: (i32, i32, i32),
+    packet_id: i32,
+    data: Option<&[u8]>,
+) -> bool {
+    if packet_id != 1002 {
+        return false;
+    }
+    let Some(station) = state.stations.station(pos) else {
+        return false;
+    };
+    if station.data().entity_class != "LabeledChest" {
+        return false;
+    }
+    let Some(data) = data else {
+        return true;
+    };
+    let Ok(packet) = SignEditPacket::decode(data) else {
+        return true;
+    };
+    let mut tree = crate::extra::stored_tree(&station.data());
+    crate::extra::tree_set(
+        &mut tree,
+        "text",
+        crate::treeattr::Attr::Str(packet.text.chars().take(512).collect()),
+    );
+    crate::extra::tree_set(
+        &mut tree,
+        "fontSize",
+        crate::treeattr::Attr::Float(packet.font_size.clamp(8.0, 40.0)),
+    );
+    state.stations.with_station_data(pos, |data| {
+        data.extra = crate::treeattr::encode(&tree);
+        data.dirty = true;
+    });
+    broadcast_station(state, pos, None);
+    true
+}
+
 fn handle_sign_packet(
     state: &ServerState,
     player: &PlayerHandle,
@@ -22532,6 +22629,7 @@ async fn try_station_interaction(
     hit: Option<(f64, f64, f64)>,
     selection_box: Option<i32>,
 ) -> Result<bool> {
+    let pos = crate::blocks::multiblock_controller(state, pos).unwrap_or(pos);
     if !crate::commands::player_has_privilege(player, "useblock") {
         return Ok(false);
     }
@@ -22567,6 +22665,42 @@ async fn try_station_interaction(
     let Some(kind) = kind else {
         return Ok(false);
     };
+    if kind == crate::stations::StationKind::Container
+        && state
+            .stations
+            .station(pos)
+            .is_some_and(|station| station.data().entity_class == "LabeledChest")
+        && player.shift_key()
+    {
+        if player.inventory().active_stack().is_some() {
+            if let Some(color) = held_pigment_color(state, player) {
+                let mut tree = state
+                    .stations
+                    .station(pos)
+                    .map(|station| crate::extra::stored_tree(&station.data()))
+                    .unwrap_or_default();
+                crate::extra::tree_set(
+                    &mut tree,
+                    "color",
+                    crate::treeattr::Attr::Int(color),
+                );
+                state.stations.with_station_data(pos, |data| {
+                    data.extra = crate::treeattr::encode(&tree);
+                    data.dirty = true;
+                });
+                let _ = take_n_from_active(player, 1);
+                persist_inventory(state, player);
+                queue_inventory_kind(state, player, "hotbar");
+                let frame: Arc<[u8]> = packets::frame(
+                    &packets::block_entity_message(pos.0, pos.1, pos.2, 1001, Vec::new()),
+                    state.config.compress_packets(),
+                )
+                .into();
+                player.outbound.push(Outbound::Frame(frame));
+                return Ok(true);
+            }
+        }
+    }
     match kind {
         crate::stations::StationKind::CoalPile => coal_pile_player_interact(state, player, pos).await,
         crate::stations::StationKind::Anvil => try_anvil_interaction(state, player, pos).await,
@@ -23336,6 +23470,7 @@ async fn handle_block_entity_packet(
         packet.y.unwrap_or(0),
         packet.z.unwrap_or(0),
     );
+    let pos = crate::blocks::multiblock_controller(state, pos).unwrap_or(pos);
     if !block_in_range(player, pos, 8.0) {
         return Ok(());
     }
@@ -23343,10 +23478,22 @@ async fn handle_block_entity_packet(
         return Ok(());
     }
     let packet_id = packet.packetid.unwrap_or(0);
+    if handle_labeled_chest_packet(state, pos, packet_id, packet.data.as_deref()) {
+        return Ok(());
+    }
     if handle_sign_packet(state, player, pos, packet_id, packet.data.as_deref())? {
         return Ok(());
     }
     if handle_microblock_packet(state, player, pos, packet_id, packet.data.as_deref()).await? {
+        return Ok(());
+    }
+    if crate::commandblocks::handle_block_entity_packet(
+        state,
+        player,
+        pos,
+        packet_id,
+        packet.data.as_deref(),
+    ) {
         return Ok(());
     }
     // Openable-container GUIs (firepit/oven/barrel/chest) tunnel their slot
@@ -43575,4 +43722,114 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn fruiting_bush_advances_its_growth_stage() {
+        let (state, dir) = real_asset_state("fruiting-growth");
+        let assets = state.assets.as_ref().unwrap();
+        let bush = assets
+            .block_by_code("fruitingbush-wild-beautyberry-free")
+            .and_then(|block| block.block_id)
+            .expect("fruiting bush");
+        let pos = (0, 100, 0);
+        state.world.set_block(pos, bush);
+        assert!(crate::session::ensure_station_for_block(&state, pos).is_some());
+        crate::extra::update_tree(&state, pos, |tree| {
+            crate::extra::tree_set(tree, "treeType", crate::treeattr::Attr::Str("beautyberry".to_string()));
+            crate::extra::tree_set(tree, "growthState", crate::treeattr::Attr::Int(4));
+            crate::extra::tree_set(tree, "transitionHoursLeft", crate::treeattr::Attr::Double(0.0));
+        });
+        assert!(crate::extra::step(&state, 0.1).contains(&pos));
+        let tree = state
+            .stations
+            .station(pos)
+            .map(|station| crate::extra::stored_tree(&station.data()))
+            .unwrap();
+        assert_eq!(
+            crate::extra::tree_int(&tree, "growthState"),
+            Some(1),
+            "ripe bush should cycle back to mature"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn item_flow_pushes_a_stack_into_the_container_below() {
+        let (state, dir) = real_asset_state("item-flow");
+        let assets = state.assets.as_ref().unwrap();
+        let hopper = assets
+            .block_by_code("hopper")
+            .and_then(|block| block.block_id)
+            .expect("hopper");
+        let chest = assets
+            .block_by_code("chest-east")
+            .and_then(|block| block.block_id)
+            .expect("chest");
+        let hopper_pos = (0, 101, 0);
+        let chest_pos = (0, 100, 0);
+        state.world.set_block(hopper_pos, hopper);
+        state.world.set_block(chest_pos, chest);
+        assert!(crate::session::ensure_station_for_block(&state, hopper_pos).is_some());
+        assert!(crate::session::ensure_station_for_block(&state, chest_pos).is_some());
+        let ingot = assets
+            .item_by_code("ingot-copper")
+            .and_then(|item| item.item_id)
+            .expect("copper ingot");
+        state.stations.with_station_data(hopper_pos, |data| {
+            data.inventory = vec![Some(proto::ItemStack {
+                item_class: Some(1),
+                item_id: Some(ingot),
+                stack_size: Some(4),
+                attributes: None,
+            })];
+            data.dirty = true;
+        });
+        crate::itemflow::step(&state, 1.0);
+        let chest_inventory = state
+            .stations
+            .station(chest_pos)
+            .map(|station| station.data().inventory.clone())
+            .unwrap();
+        assert!(
+            chest_inventory
+                .iter()
+                .flatten()
+                .any(|stack| stack.item_id == Some(ingot)),
+            "hopper should move its item into the chest below"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn command_block_packet_queues_commands() {
+        let (state, dir) = real_asset_state("command-block");
+        let assets = state.assets.as_ref().unwrap();
+        let block = assets
+            .block_by_code("commandblock-normal")
+            .and_then(|block| block.block_id)
+            .expect("command block");
+        let pos = (0, 100, 0);
+        state.world.set_block(pos, block);
+        assert!(crate::session::ensure_station_for_block(&state, pos).is_some());
+        let player = test_player_handle(&state, 1, 1, "Builder", "builder-uid");
+        player.set_game_mode(2);
+        let mut data = vec![0x0a, 9];
+        data.extend_from_slice(b"/time set");
+        data.extend_from_slice(&[0x10, 0x01]);
+        assert!(crate::commandblocks::handle_block_entity_packet(
+            &state,
+            &player,
+            pos,
+            12,
+            Some(&data)
+        ));
+        assert!(crate::commandblocks::interact(
+            &state,
+            &player,
+            pos,
+            "GuiConfigurableCommands"
+        ));
+        let queue = state.pending_block_commands.lock().unwrap();
+        assert!(queue.iter().any(|(line, _)| line == "time set"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -1178,7 +1178,8 @@ impl WeatherSystem {
             }
             for (key, flash) in &flashes {
                 if (key.0 - rx).abs() <= 1 && (key.1 - rz).abs() <= 1 {
-                    push_lightning(state, player.as_ref(), *flash);
+                    let flash = crate::extra::redirect_lightning(state, *flash);
+                    push_lightning(state, player.as_ref(), flash);
                 }
             }
         }

@@ -2223,6 +2223,10 @@ struct SaveData {
     #[serde(default)]
     doors: Vec<DoorState>,
     #[serde(default)]
+    teleporter_locations: Vec<crate::teleporters::TeleporterLocation>,
+    #[serde(default)]
+    last_deaths: HashMap<String, (i32, i32, i32)>,
+    #[serde(default)]
     trapdoors: Vec<TrapdoorState>,
     #[serde(default)]
     covers: Vec<SavedBlock>,
@@ -2372,6 +2376,8 @@ pub struct World {
     /// Live temporal rifts. Rifts are server state rendered by the client.
     rifts: RwLock<Vec<RiftState>>,
     doors: RwLock<HashMap<(i32, i32, i32), DoorState>>,
+    teleporter_locations: RwLock<HashMap<(i32, i32, i32), crate::teleporters::TeleporterLocation>>,
+    last_deaths: RwLock<HashMap<String, (i32, i32, i32)>>,
     trapdoors: RwLock<HashMap<(i32, i32, i32), TrapdoorState>>,
     /// `BlockBehaviorCoverable` wall stacks on axles, keyed by position.
     covers: RwLock<HashMap<(i32, i32, i32), i32>>,
@@ -2540,6 +2546,8 @@ impl World {
             rift_weather: RwLock::new(None),
             rifts: RwLock::new(Vec::new()),
             doors: RwLock::new(HashMap::new()),
+            teleporter_locations: RwLock::new(HashMap::new()),
+            last_deaths: RwLock::new(HashMap::new()),
             trapdoors: RwLock::new(HashMap::new()),
             covers: RwLock::new(HashMap::new()),
             anvil_part_tops: RwLock::new(HashSet::new()),
@@ -2694,6 +2702,20 @@ impl World {
             doors.insert((door.x, door.y, door.z), door);
         }
         drop(doors);
+        {
+            let mut locations = self
+                .teleporter_locations
+                .write()
+                .expect("teleporter location lock");
+            for location in data.teleporter_locations {
+                if let Some(pos) = location.source_pos() {
+                    locations.insert(pos, location);
+                }
+            }
+        }
+        if !data.last_deaths.is_empty() {
+            *self.last_deaths.write().expect("last death lock") = data.last_deaths;
+        }
         let mut trapdoors = self.trapdoors.write().expect("trapdoors lock poisoned");
         for trapdoor in data.trapdoors {
             trapdoors.insert((trapdoor.x, trapdoor.y, trapdoor.z), trapdoor);
@@ -4357,6 +4379,65 @@ impl World {
             .collect()
     }
 
+    pub fn teleporter_location(
+        &self,
+        pos: (i32, i32, i32),
+    ) -> Option<crate::teleporters::TeleporterLocation> {
+        self.teleporter_locations
+            .read()
+            .expect("teleporter location lock")
+            .get(&pos)
+            .cloned()
+    }
+
+    pub fn all_teleporter_locations(&self) -> Vec<crate::teleporters::TeleporterLocation> {
+        let mut locations: Vec<_> = self
+            .teleporter_locations
+            .read()
+            .expect("teleporter location lock")
+            .values()
+            .cloned()
+            .collect();
+        locations.sort_by_key(|location| location.source_pos());
+        locations
+    }
+
+    pub fn set_teleporter_location(
+        &self,
+        pos: (i32, i32, i32),
+        location: crate::teleporters::TeleporterLocation,
+    ) {
+        self.teleporter_locations
+            .write()
+            .expect("teleporter location lock")
+            .insert(pos, location);
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
+    pub fn remove_teleporter_location(&self, pos: (i32, i32, i32)) {
+        self.teleporter_locations
+            .write()
+            .expect("teleporter location lock")
+            .remove(&pos);
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
+    pub fn set_last_death(&self, uid: &str, pos: (i32, i32, i32)) {
+        self.last_deaths
+            .write()
+            .expect("last death lock")
+            .insert(uid.to_string(), pos);
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
+    pub fn last_death(&self, uid: &str) -> Option<(i32, i32, i32)> {
+        self.last_deaths
+            .read()
+            .expect("last death lock")
+            .get(uid)
+            .copied()
+    }
+
     pub fn door_states_in_chunks(&self, chunks: &HashSet<(i32, i32, i32)>) -> Vec<DoorState> {
         if chunks.is_empty() {
             return Vec::new();
@@ -5437,6 +5518,8 @@ impl World {
         blocks.sort_by_key(|block| (block.x, block.y, block.z));
         let mut doors = self.all_door_states();
         doors.sort_by_key(|door| (door.x, door.y, door.z));
+        let teleporter_locations = self.all_teleporter_locations();
+        let last_deaths = self.last_deaths.read().expect("last death lock").clone();
         let mut trapdoors = self.all_trapdoor_states();
         trapdoors.sort_by_key(|trapdoor| (trapdoor.x, trapdoor.y, trapdoor.z));
         let mut covers: Vec<SavedBlock> = self
@@ -5596,6 +5679,8 @@ impl World {
                     .collect()
             },
             doors,
+            teleporter_locations,
+            last_deaths,
             trapdoors,
             covers,
             clay_forms,

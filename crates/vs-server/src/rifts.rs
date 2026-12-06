@@ -468,6 +468,9 @@ impl RiftSystem {
                 if !self.can_spawn_rift_at(state, (x as i32, y, z as i32)) {
                     continue;
                 }
+                if crate::extra::rift_ward_blocks(state, (x as i32, y, z as i32)) {
+                    continue;
+                }
                 let size = 2.0 + self.rand_f64() as f32 * 4.0;
                 y = terrain + (size / 2.0) as i32 + 1;
                 let id = self.next_id.fetch_add(1, Ordering::Relaxed);

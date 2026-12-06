@@ -767,9 +767,24 @@ struct Ctx<'a> {
     /// Nested macro expansion depth; vanilla has no cap, this prevents a
     /// self-referential macro from overflowing the stack.
     macro_depth: usize,
+    /// `EnumCallerType.Block`: command blocks execute at this position.
+    block_pos: Option<(i32, i32, i32)>,
 }
 
 impl<'a> Ctx<'a> {
+    fn caller_position(&self) -> Option<Position> {
+        if let Some((x, y, z)) = self.block_pos {
+            return Some(Position {
+                x: f64::from(x) + 0.5,
+                y: f64::from(y) + 0.5,
+                z: f64::from(z) + 0.5,
+                yaw: 0.0,
+                pitch: 0.0,
+            });
+        }
+        self.handle.as_ref().map(|handle| handle.position())
+    }
+
     fn reply(&mut self, message: impl Into<String>) {
         self.replies.push(message.into());
     }
@@ -832,6 +847,7 @@ pub async fn execute_chat(
         shutdown: None,
         hard: false,
         macro_depth: 0,
+        block_pos: None,
     };
     let outcome = dispatch(&mut ctx, line).await;
     let mut replies = outcome.replies;
@@ -858,6 +874,32 @@ pub async fn execute_chat(
     replies
 }
 
+/// Execute a command from a command block at `pos` with block (console-like)
+/// privileges.
+pub async fn execute_block(
+    state: &Arc<session::ServerState>,
+    line: &str,
+    pos: (i32, i32, i32),
+) -> CommandOutcome {
+    let mut ctx = Ctx {
+        state,
+        handle: None,
+        name: "block".to_string(),
+        is_console: true,
+        role: "admin".to_string(),
+        replies: Vec::new(),
+        shutdown: None,
+        hard: false,
+        macro_depth: 0,
+        block_pos: Some(pos),
+    };
+    let mut outcome = dispatch(&mut ctx, line).await;
+    if outcome.replies.is_empty() && outcome.shutdown.is_none() {
+        outcome.replies.push("Command executed.".to_string());
+    }
+    outcome
+}
+
 pub async fn execute_console(state: &Arc<session::ServerState>, line: &str) -> CommandOutcome {
     let mut ctx = Ctx {
         state,
@@ -869,6 +911,7 @@ pub async fn execute_console(state: &Arc<session::ServerState>, line: &str) -> C
         shutdown: None,
         hard: false,
         macro_depth: 0,
+        block_pos: None,
     };
     let mut outcome = dispatch(&mut ctx, line).await;
     if outcome.replies.is_empty() && outcome.shutdown.is_none() {
@@ -6756,9 +6799,7 @@ fn cmd_spawn_mob(ctx: &mut Ctx<'_>, args: &[String]) {
         .unwrap_or(1)
         .clamp(1, 16);
     let base = ctx
-        .handle
-        .as_ref()
-        .map(|handle| handle.position())
+        .caller_position()
         .unwrap_or_else(|| configured_spawn(ctx.state));
     let yaw = base.yaw;
     let position = Position {
@@ -6828,7 +6869,7 @@ fn cmd_clear_mobs(ctx: &mut Ctx<'_>, args: &[String]) {
     if !ctx.require("controlserver") {
         return;
     }
-    let origin = ctx.handle.as_ref().map(|handle| handle.position());
+    let origin = ctx.caller_position();
     let radius = args
         .first()
         .and_then(|value| value.parse::<f64>().ok())
@@ -7184,9 +7225,7 @@ fn cmd_entity(ctx: &mut Ctx<'_>, args: &[String]) {
                 count = value.clamp(1, 16);
             }
             let base = ctx
-                .handle
-                .as_ref()
-                .map(|handle| handle.position())
+                .caller_position()
                 .unwrap_or_else(|| configured_spawn(ctx.state));
             let position = Position {
                 x: base.x - base.yaw.sin() as f64 * 2.5,
@@ -7276,6 +7315,7 @@ async fn cmd_executeas(ctx: &mut Ctx<'_>, args: &[String]) {
         shutdown: None,
         hard: false,
         macro_depth: 0,
+        block_pos: None,
     };
     let result = Box::pin(dispatch(&mut inner, &command_line)).await;
     ctx.replies.extend(result.replies);

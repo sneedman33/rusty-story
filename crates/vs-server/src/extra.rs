@@ -60,6 +60,12 @@ pub const CLASSES: &[&str] = &[
     "LocustNest",
     "Transient",
     "Mycelium",
+    // Command / script blocks
+    "Commands",
+    "GuiConfigurableCommands",
+    "Conditional",
+    "Ticker",
+    "StoneCoffin",
     // Lighting / decoration
     "TorchHolder",
     "Lantern",
@@ -76,11 +82,14 @@ pub fn slot_count(classname: &str) -> usize {
         "IngotPile" | "PlatePile" | "PlankPile" | "FirewoodPile" | "PeatPile" => 1,
         "MoldRack" => 5,
         "ScrollRack" => 12,
+        "OmokTable" => 225,
         "AntlerMount" | "PlantContainer" => 1,
         "Trough" => 4,
         "FruitPress" => 2,
         "BeeHiveKiln" => 2,
-        "Boiler" | "Condenser" => 1,
+        "Boiler" => 1,
+        "Condenser" => 2,
+        "StoneCoffin" => 2,
         "LocustNest" => 1,
         _ => 0,
     }
@@ -119,20 +128,39 @@ fn default_tree(classname: &str, pos: (i32, i32, i32), block_code: &str) -> Tree
             tree.push(("pressed".to_string(), Attr::Bool(false)));
             tree.push(("progress".to_string(), Attr::Double(0.0)));
         }
-        "BeeHiveKiln" | "Boiler" | "Condenser" => {
-            tree.push(("burning".to_string(), Attr::Bool(false)));
-            tree.push(("temperature".to_string(), Attr::Float(0.0)));
+        "StoneCoffin" => {
+            tree.push(("progress".to_string(), Attr::Double(0.0)));
+            tree.push(("processComplete".to_string(), Attr::Bool(false)));
+            tree.push(("structureComplete".to_string(), Attr::Bool(false)));
+            tree.push(("receivesHeat".to_string(), Attr::Bool(false)));
+            tree.push(("tempStoneCoffin".to_string(), Attr::Int(0)));
+            tree.push(("totalHoursLastUpdate".to_string(), Attr::Double(0.0)));
+        }
+        "Boiler" => {
+            tree.push(("firepitConstructionStage".to_string(), Attr::Int(0)));
+            tree.push(("fuelHours".to_string(), Attr::Float(0.0)));
+            tree.push(("lastTickTotalHours".to_string(), Attr::Double(0.0)));
+            tree.push(("distillationAccum".to_string(), Attr::Float(0.0)));
+        }
+        "BeeHiveKiln" => {
+            tree.push(("totalHoursLastUpdate".to_string(), Attr::Double(0.0)));
+            tree.push(("totalHoursHeatReceived".to_string(), Attr::Double(0.0)));
+            tree.push(("structureComplete".to_string(), Attr::Bool(false)));
+            tree.push(("receivesHeat".to_string(), Attr::Bool(false)));
+        }
+        "Condenser" => {
+            tree.push(("partialStackAccum".to_string(), Attr::Float(0.0)));
         }
         _ => {}
     }
     tree
 }
 
-fn tree_get<'a>(tree: &'a Tree, key: &str) -> Option<&'a Attr> {
+pub(crate) fn tree_get<'a>(tree: &'a Tree, key: &str) -> Option<&'a Attr> {
     tree.iter().find_map(|(name, value)| (name == key).then_some(value))
 }
 
-fn tree_set(tree: &mut Tree, key: &str, value: Attr) {
+pub(crate) fn tree_set(tree: &mut Tree, key: &str, value: Attr) {
     if let Some((_, current)) = tree.iter_mut().find(|(name, _)| name == key) {
         *current = value;
     } else {
@@ -150,7 +178,7 @@ pub(crate) fn tree_int(tree: &Tree, key: &str) -> Option<i32> {
     }
 }
 
-fn tree_float(tree: &Tree, key: &str) -> Option<f32> {
+pub(crate) fn tree_float(tree: &Tree, key: &str) -> Option<f32> {
     match tree_get(tree, key)? {
         Attr::Float(value) => Some(*value),
         Attr::Double(value) => Some(*value as f32),
@@ -159,7 +187,7 @@ fn tree_float(tree: &Tree, key: &str) -> Option<f32> {
     }
 }
 
-fn tree_double(tree: &Tree, key: &str) -> Option<f64> {
+pub(crate) fn tree_double(tree: &Tree, key: &str) -> Option<f64> {
     match tree_get(tree, key)? {
         Attr::Double(value) => Some(*value),
         Attr::Float(value) => Some(*value as f64),
@@ -169,7 +197,7 @@ fn tree_double(tree: &Tree, key: &str) -> Option<f64> {
     }
 }
 
-fn tree_bool(tree: &Tree, key: &str) -> Option<bool> {
+pub(crate) fn tree_bool(tree: &Tree, key: &str) -> Option<bool> {
     match tree_get(tree, key)? {
         Attr::Bool(value) => Some(*value),
         Attr::Int(value) => Some(*value != 0),
@@ -177,14 +205,14 @@ fn tree_bool(tree: &Tree, key: &str) -> Option<bool> {
     }
 }
 
-fn tree_string(tree: &Tree, key: &str) -> Option<String> {
+pub(crate) fn tree_string(tree: &Tree, key: &str) -> Option<String> {
     match tree_get(tree, key)? {
         Attr::Str(value) => Some(value.clone()),
         _ => None,
     }
 }
 
-fn decode_tree(data: &[u8]) -> Tree {
+pub(crate) fn decode_tree(data: &[u8]) -> Tree {
     if data.is_empty() {
         return Vec::new();
     }
@@ -359,7 +387,7 @@ pub fn update_tree_silent(
     true
 }
 
-fn block_code(state: &ServerState, pos: (i32, i32, i32)) -> String {
+pub(crate) fn block_code(state: &ServerState, pos: (i32, i32, i32)) -> String {
     state
         .assets
         .as_deref()
@@ -368,7 +396,7 @@ fn block_code(state: &ServerState, pos: (i32, i32, i32)) -> String {
         .unwrap_or_default()
 }
 
-fn block_id_by_code(state: &ServerState, code: &str) -> Option<i32> {
+pub(crate) fn block_id_by_code(state: &ServerState, code: &str) -> Option<i32> {
     state
         .assets
         .as_deref()
@@ -424,7 +452,7 @@ fn block_variant(state: &ServerState, pos: (i32, i32, i32), key: &str, value: &s
     None
 }
 
-fn take_active(player: &PlayerHandle, amount: i32) -> Option<proto::ItemStack> {
+pub(crate) fn take_active(player: &PlayerHandle, amount: i32) -> Option<proto::ItemStack> {
     player.with_inventory(|inventory| {
         let stack = inventory.active_stack().cloned()?;
         let take = amount.min(stack.stack_size.unwrap_or(0));
@@ -438,7 +466,12 @@ fn take_active(player: &PlayerHandle, amount: i32) -> Option<proto::ItemStack> {
     })
 }
 
-fn give_or_drop(state: &ServerState, player: &PlayerHandle, stack: proto::ItemStack, pos: (i32, i32, i32)) {
+pub(crate) fn persist_player(state: &ServerState, player: &PlayerHandle) {
+    crate::session::persist_inventory(state, player);
+    crate::session::queue_inventory_kind(state, player, "hotbar");
+}
+
+pub(crate) fn give_or_drop(state: &ServerState, player: &PlayerHandle, stack: proto::ItemStack, pos: (i32, i32, i32)) {
     if !crate::session::give_station_stack(state, player, stack.clone()) {
         crate::session::spawn_station_drop(state, stack, pos, true);
     }
@@ -446,7 +479,7 @@ fn give_or_drop(state: &ServerState, player: &PlayerHandle, stack: proto::ItemSt
     crate::session::queue_inventory_kind(state, player, "hotbar");
 }
 
-fn broadcast(state: &ServerState, pos: (i32, i32, i32)) {
+pub(crate) fn broadcast(state: &ServerState, pos: (i32, i32, i32)) {
     crate::session::broadcast_station(state, pos, None);
 }
 
@@ -926,7 +959,7 @@ fn interact_trough(
     true
 }
 
-fn held_item_code(state: &ServerState, stack: &proto::ItemStack) -> Option<String> {
+pub(crate) fn held_item_code(state: &ServerState, stack: &proto::ItemStack) -> Option<String> {
     let assets = state.assets.as_deref()?;
     match stack.item_class.unwrap_or(1) {
         0 => assets
@@ -962,9 +995,28 @@ pub fn interact(
         "MoldRack" | "ScrollRack" | "AntlerMount" => {
             interact_display(state, player, pos, &classname, selection_box, hit)
         }
+        "OmokTable" => interact_omok(state, player, pos, selection_box),
         "PlantContainer" => interact_plant_container(state, player, pos),
         "Trough" => interact_trough(state, player, pos),
         "FruitPress" => interact_fruit_press(state, player, pos, selection_box),
+        "Bellows" => crate::metalworks::interact_bellows(state, pos),
+        "MechPoweredBellows" => false,
+        "Boiler" => crate::metalworks::interact_boiler(state, player, pos),
+        "Condenser" => crate::metalworks::interact_condenser(
+            state,
+            player,
+            pos,
+            selection_box,
+        ),
+        "BeeHiveKiln" => crate::metalworks::interact_kiln(state, player, pos),
+        "Teleporter" => crate::teleporters::interact(state, player, pos),
+        "StaticTranslocator" => interact_static_translocator(state, player, pos),
+        "RiftWard" => interact_rift_ward(state, player, pos),
+        "Resonator" => interact_resonator(state, player, pos),
+        "Commands" | "GuiConfigurableCommands" | "Conditional" | "Ticker" => {
+            crate::commandblocks::interact(state, player, pos, &classname)
+        }
+        "StoneCoffin" => interact_stone_coffin(state, player, pos),
         _ => interact_other(state, player, pos, &classname, hit, selection_box),
     }
 }
@@ -1012,6 +1064,20 @@ pub fn step(state: &ServerState, _dt: f32) -> Vec<(i32, i32, i32)> {
             "Bomb" => step_bomb(state, pos, &mut bombs),
             "FruitPress" => step_fruit_press(state, pos),
             "BaseReturnTeleporter" => step_base_return(state, pos),
+            "Bellows" | "MechPoweredBellows" => false,
+            "Boiler" => crate::metalworks::step_boiler(state, pos),
+            "Condenser" => crate::metalworks::step_condenser(state, pos),
+            "BeeHiveKiln" => crate::metalworks::step_kiln(state, pos),
+            "DynamicTreeBranch" | "DynamicTreeFoliage" => {
+                crate::fruittree::step(state, pos)
+            }
+            "Teleporter" => crate::teleporters::step_teleporter(state, pos),
+            "LocustNest" => step_locust_nest(state, pos),
+            "StaticTranslocator" => step_static_translocator(state, pos),
+            "RiftWard" => step_rift_ward(state, pos),
+            "CorpseReturnTeleporter" => step_corpse_teleporter(state, pos),
+            "Ticker" => crate::commandblocks::step(state, pos, &classname),
+            "StoneCoffin" => stone_coffin_tick(state, pos),
             _ => false,
         };
         if did_change {
@@ -1070,7 +1136,7 @@ pub fn try_place_pile(
 // Berry bushes and fruiting bushes
 // ---------------------------------------------------------------------------
 
-fn block_attributes(state: &ServerState, pos: (i32, i32, i32)) -> serde_json::Value {
+pub(crate) fn block_attributes(state: &ServerState, pos: (i32, i32, i32)) -> serde_json::Value {
     let Some(assets) = state.assets.as_deref() else {
         return serde_json::Value::Null;
     };
@@ -1082,7 +1148,7 @@ fn block_attributes(state: &ServerState, pos: (i32, i32, i32)) -> serde_json::Va
         .unwrap_or(serde_json::Value::Null)
 }
 
-fn block_behavior_attributes(
+pub(crate) fn block_behavior_attributes(
     state: &ServerState,
     pos: (i32, i32, i32),
     behavior: &str,
@@ -1104,14 +1170,14 @@ fn block_behavior_attributes(
         .unwrap_or(serde_json::Value::Null)
 }
 
-fn variant_parts(state: &ServerState, pos: (i32, i32, i32)) -> Vec<String> {
+pub(crate) fn variant_parts(state: &ServerState, pos: (i32, i32, i32)) -> Vec<String> {
     block_code(state, pos)
         .split('-')
         .map(str::to_string)
         .collect()
 }
 
-fn variant_type(state: &ServerState, pos: (i32, i32, i32)) -> String {
+pub(crate) fn variant_type(state: &ServerState, pos: (i32, i32, i32)) -> String {
     let parts = variant_parts(state, pos);
     parts
         .get(parts.len().saturating_sub(2))
@@ -1119,16 +1185,16 @@ fn variant_type(state: &ServerState, pos: (i32, i32, i32)) -> String {
         .unwrap_or_default()
 }
 
-fn variant_state(state: &ServerState, pos: (i32, i32, i32)) -> String {
+pub(crate) fn variant_state(state: &ServerState, pos: (i32, i32, i32)) -> String {
     variant_parts(state, pos).last().cloned().unwrap_or_default()
 }
 
-fn replace_template(code: &str, type_name: &str, state_name: &str) -> String {
+pub(crate) fn replace_template(code: &str, type_name: &str, state_name: &str) -> String {
     code.replace("{type}", type_name)
         .replace("{state}", state_name)
 }
 
-fn block_id_with_last_part(
+pub(crate) fn block_id_with_last_part(
     state: &ServerState,
     pos: (i32, i32, i32),
     value: &str,
@@ -1138,7 +1204,7 @@ fn block_id_with_last_part(
     block_id_by_code(state, &parts.join("-"))
 }
 
-fn item_id_for_code(state: &ServerState, code: &str, item_class: i32) -> Option<i32> {
+pub(crate) fn item_id_for_code(state: &ServerState, code: &str, item_class: i32) -> Option<i32> {
     let assets = state.assets.as_deref()?;
     let short = code.rsplit(':').next().unwrap_or(code);
     if item_class == 0 {
@@ -1154,7 +1220,7 @@ fn item_id_for_code(state: &ServerState, code: &str, item_class: i32) -> Option<
     }
 }
 
-fn json_drop(
+pub(crate) fn json_drop(
     state: &ServerState,
     value: &serde_json::Value,
     pos: (i32, i32, i32),
@@ -1250,7 +1316,7 @@ fn growth_stage_hours(
     (months * 9.0 * 24.0).max(1.0)
 }
 
-fn temperature_at(state: &ServerState, pos: (i32, i32, i32)) -> f32 {
+pub(crate) fn temperature_at(state: &ServerState, pos: (i32, i32, i32)) -> f32 {
     let position = crate::world::Position {
         x: pos.0 as f64 + 0.5,
         y: pos.1 as f64 + 0.5,
@@ -1866,7 +1932,7 @@ fn explode(state: &ServerState, pos: (i32, i32, i32)) {
 // Torch holders and lanterns
 // ---------------------------------------------------------------------------
 
-fn block_code_with_part(
+pub(crate) fn block_code_with_part(
     state: &ServerState,
     pos: (i32, i32, i32),
     from: &str,
@@ -2014,6 +2080,7 @@ pub fn on_placed(
     state: &ServerState,
     pos: (i32, i32, i32),
     held: Option<&proto::ItemStack>,
+    yaw: f32,
 ) {
     let Some(station) = state.stations.station(pos) else {
         return;
@@ -2046,6 +2113,36 @@ pub fn on_placed(
                 .unwrap_or(false);
             update_tree(state, pos, |tree| {
                 tree_set(tree, "harvestable", Attr::Int(i32::from(harvestable)));
+            });
+        }
+        "BeeHiveKiln" => {
+            crate::metalworks::on_kiln_placed(state, pos, yaw);
+        }
+        "DynamicTreeBranch" | "DynamicTreeFoliage" => {
+            crate::fruittree::on_placed(state, pos, held);
+        }
+        "LocustNest" => {
+            init_locust_nest(state, pos);
+        }
+        "StaticTranslocator" => {
+            init_static_translocator(state, pos);
+        }
+        "Commands" | "GuiConfigurableCommands" | "Conditional" | "Ticker" => {
+            crate::commandblocks::on_placed(state, pos, &classname);
+        }
+        "Teleporter" => {
+            let location = crate::teleporters::ensure_location(state, pos);
+            crate::extra::update_tree(state, pos, |tree| {
+                tree_set(
+                    tree,
+                    "sourceName",
+                    Attr::Str(location.source_name.clone()),
+                );
+                tree_set(
+                    tree,
+                    "targetName",
+                    Attr::Str(location.target_name.clone()),
+                );
             });
         }
         "Lantern" => {
@@ -2381,4 +2478,837 @@ fn step_base_return(state: &ServerState, pos: (i32, i32, i32)) -> bool {
         let _ = crate::session::ensure_station_for_block(state, pos);
     }
     true
+}
+
+// ---------------------------------------------------------------------------
+// Locust nest spawner
+// ---------------------------------------------------------------------------
+
+fn init_locust_nest(state: &ServerState, pos: (i32, i32, i32)) {
+    let now = state.world.total_seconds() as f64 / 3600.0;
+    let corrupt = pos.1 < 60 || (pos.0 as i64).wrapping_mul(31) % 3 == 0;
+    update_tree(state, pos, |tree| {
+        tree_set(
+            tree,
+            "entityCode",
+            Attr::Str(if corrupt {
+                "locust-corrupt".to_string()
+            } else {
+                "locust-bronze".to_string()
+            }),
+        );
+        tree_set(tree, "insideLocustCount", Attr::Int(7));
+        tree_set(tree, "maxCount", Attr::Int(10));
+        tree_set(tree, "groupSize", Attr::Int(4));
+        tree_set(tree, "intervalHours", Attr::Float(0.5));
+        tree_set(tree, "nextSpawnHours", Attr::Double(now + 0.1));
+        tree_set(tree, "lastLocustCheckHours", Attr::Double(now));
+    });
+}
+
+fn step_locust_nest(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    let Some(station) = state.stations.station(pos) else {
+        return false;
+    };
+    let tree = stored_tree(&station.data());
+    let now = state.world.total_seconds() as f64 / 3600.0;
+    let last = tree_double(&tree, "lastLocustCheckHours").unwrap_or(now);
+    if now - last < 10.0 / 3600.0 {
+        return false;
+    }
+    let next = tree_double(&tree, "nextSpawnHours").unwrap_or(now);
+    let mut inside = tree_int(&tree, "insideLocustCount").unwrap_or(0);
+    let max = tree_int(&tree, "maxCount").unwrap_or(10).max(1);
+    let group = tree_int(&tree, "groupSize").unwrap_or(4).max(1) as usize;
+    let interval = tree_float(&tree, "intervalHours").unwrap_or(0.5).max(0.1);
+    let code = tree_string(&tree, "entityCode")
+        .unwrap_or_else(|| "locust-bronze".to_string());
+    let near_player = state.world.players().iter().any(|player| {
+        let p = player.position();
+        ((p.x - pos.0 as f64).powi(2) + (p.z - pos.2 as f64).powi(2)).sqrt() < 36.0
+    });
+    if near_player && now >= next && inside > 0 {
+        let direction = ((pos.0 as i64).wrapping_mul(17) + (now * 10.0) as i64).rem_euclid(360) as f64;
+        let dx = direction.to_radians().cos() * 2.5;
+        let dz = direction.to_radians().sin() * 2.5;
+        let spawn_pos = crate::world::Position {
+            x: pos.0 as f64 + 0.5 + dx,
+            y: pos.1 as f64 + 0.5,
+            z: pos.2 as f64 + 0.5 + dz,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        let spawned = state.mobs.spawn_group(&code, spawn_pos, group.min(inside as usize));
+        inside = (inside - spawned.len() as i32).max(0);
+        update_tree(state, pos, |tree| {
+            tree_set(tree, "insideLocustCount", Attr::Int(inside));
+            tree_set(tree, "nextSpawnHours", Attr::Double(now + interval as f64));
+            tree_set(tree, "lastLocustCheckHours", Attr::Double(now));
+        });
+        broadcast(state, pos);
+        return true;
+    }
+    let recharge = ((now - last) * 0.1).floor() as i32;
+    let next_inside = (inside + recharge).min(max.max(15));
+    update_tree_silent(state, pos, |tree| {
+        tree_set(tree, "insideLocustCount", Attr::Int(next_inside));
+        tree_set(tree, "lastLocustCheckHours", Attr::Double(now));
+    });
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Omok table
+// ---------------------------------------------------------------------------
+
+fn interact_omok(
+    state: &ServerState,
+    player: &PlayerHandle,
+    pos: (i32, i32, i32),
+    selection_box: Option<i32>,
+) -> bool {
+    let Some(station) = state.stations.station(pos) else {
+        return false;
+    };
+    let mut data = station.data();
+    if data.kind != StationKind::Extra || data.entity_class != "OmokTable" {
+        return false;
+    }
+    if data.inventory.len() < 225 {
+        data.inventory.resize(225, None);
+    }
+    let index = selection_box.unwrap_or(0).clamp(0, 224) as usize;
+    let held = player.inventory().active_stack().cloned();
+    let placeable = held
+        .as_ref()
+        .is_some_and(|stack| item_has_attribute(state, stack, "omokpiece"));
+    let mut handled = false;
+    if placeable {
+        if data.inventory[index].is_none() {
+            let mut one = held.unwrap();
+            one.stack_size = Some(1);
+            data.inventory[index] = Some(one);
+            let _ = take_active(player, 1);
+            handled = true;
+        }
+    } else if let Some(stack) = data.inventory[index].take() {
+        give_or_drop(state, player, stack, pos);
+        handled = true;
+    }
+    if handled {
+        data.dirty = true;
+    }
+    drop(data);
+    if handled {
+        persist_player(state, player);
+        broadcast(state, pos);
+    }
+    handled
+}
+
+// ---------------------------------------------------------------------------
+// Static translocators
+// ---------------------------------------------------------------------------
+
+fn init_static_translocator(state: &ServerState, pos: (i32, i32, i32)) {
+    update_tree(state, pos, |tree| {
+        if tree_int(tree, "repairState").is_none() {
+            tree_set(tree, "repairState", Attr::Int(0));
+        }
+        if tree_bool(tree, "canTele").is_none() {
+            tree_set(tree, "canTele", Attr::Bool(false));
+        }
+        if tree_bool(tree, "activated").is_none() {
+            tree_set(tree, "activated", Attr::Bool(false));
+        }
+        if tree_bool(tree, "findNextChunk").is_none() {
+            tree_set(tree, "findNextChunk", Attr::Bool(true));
+        }
+    });
+}
+
+fn static_target(state: &ServerState, pos: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
+    let mut best: Option<(f64, (i32, i32, i32))> = None;
+    for other in state.stations.all_positions() {
+        if other == pos {
+            continue;
+        }
+        let Some(station) = state.stations.station(other) else {
+            continue;
+        };
+        if station.data().entity_class != "StaticTranslocator" {
+            continue;
+        }
+        let dx = f64::from(other.0 - pos.0);
+        let dz = f64::from(other.2 - pos.2);
+        let distance = (dx * dx + dz * dz).sqrt();
+        if !(400.0..=8000.0).contains(&distance) {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(best, _)| distance < *best) {
+            best = Some((distance, other));
+        }
+    }
+    best.map(|(_, pos)| pos)
+}
+
+fn link_static(state: &ServerState, pos: (i32, i32, i32), target: (i32, i32, i32)) {
+    update_tree(state, pos, |tree| {
+        tree_set(tree, "canTele", Attr::Bool(true));
+        tree_set(tree, "findNextChunk", Attr::Bool(false));
+        tree_set(tree, "activated", Attr::Bool(true));
+        tree_set(tree, "teleX", Attr::Int(target.0));
+        tree_set(tree, "teleY", Attr::Int(target.1));
+        tree_set(tree, "teleZ", Attr::Int(target.2));
+    });
+    update_tree(state, target, |tree| {
+        tree_set(tree, "canTele", Attr::Bool(true));
+        tree_set(tree, "findNextChunk", Attr::Bool(false));
+        tree_set(tree, "activated", Attr::Bool(true));
+        tree_set(tree, "teleX", Attr::Int(pos.0));
+        tree_set(tree, "teleY", Attr::Int(pos.1));
+        tree_set(tree, "teleZ", Attr::Int(pos.2));
+    });
+    broadcast(state, pos);
+    broadcast(state, target);
+}
+
+fn interact_static_translocator(
+    state: &ServerState,
+    player: &PlayerHandle,
+    pos: (i32, i32, i32),
+) -> bool {
+    let Some(station) = state.stations.station(pos) else {
+        return false;
+    };
+    let tree = stored_tree(&station.data());
+    let repaired = tree_int(&tree, "repairState").unwrap_or(0) >= 4;
+    let held = player.inventory().active_stack().cloned();
+    let code = held
+        .as_ref()
+        .and_then(|stack| held_item_code(state, stack))
+        .unwrap_or_default();
+    let mut handled = false;
+    if !repaired {
+        if code == "metal-parts" {
+            let count = held.as_ref().and_then(|stack| stack.stack_size).unwrap_or(0);
+            if count >= 2 {
+                let _ = take_active(player, 2);
+                let next = if code.contains("broken") {
+                    block_code_with_part(state, pos, "broken", "normal")
+                } else {
+                    None
+                };
+                if let Some(next) = next {
+                    state.world.exchange_block(pos, next);
+                    state.world.broadcast_block_edit(pos, next, None);
+                }
+                update_tree(state, pos, |tree| {
+                    tree_set(tree, "repairState", Attr::Int(1));
+                });
+                handled = true;
+            }
+        } else if code.starts_with("gear-temporal") {
+            let repair = tree_int(&tree, "repairState").unwrap_or(1);
+            if repair >= 1 {
+                let _ = take_active(player, 1);
+                update_tree(state, pos, |tree| {
+                    tree_set(tree, "repairState", Attr::Int(repair + 1));
+                });
+                handled = true;
+            }
+        }
+    } else if held.is_none() || code.starts_with("gear-rusty") {
+        if !tree_bool(&tree, "activated").unwrap_or(false) {
+            if code.starts_with("gear-rusty") && player.game_mode() != 2 {
+                let _ = take_active(player, 1);
+            }
+            if let Some(target) = static_target(state, pos) {
+                link_static(state, pos, target);
+            } else {
+                update_tree(state, pos, |tree| {
+                    tree_set(tree, "canTele", Attr::Bool(false));
+                    tree_set(tree, "findNextChunk", Attr::Bool(true));
+                });
+            }
+            handled = true;
+        } else {
+            update_tree(state, pos, |tree| {
+                tree_set(tree, "activated", Attr::Bool(false));
+            });
+            broadcast(state, pos);
+            handled = true;
+        }
+    }
+    if handled {
+        persist_player(state, player);
+        broadcast(state, pos);
+    }
+    handled
+}
+
+fn step_static_translocator(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    let Some(station) = state.stations.station(pos) else {
+        return false;
+    };
+    let tree = stored_tree(&station.data());
+    if tree_int(&tree, "repairState").unwrap_or(0) < 4
+        || !tree_bool(&tree, "canTele").unwrap_or(false)
+        || !tree_bool(&tree, "activated").unwrap_or(false)
+    {
+        return false;
+    }
+    let (Some(tele_x), Some(tele_y), Some(tele_z)) = (
+        tree_int(&tree, "teleX"),
+        tree_int(&tree, "teleY"),
+        tree_int(&tree, "teleZ"),
+    ) else {
+        return false;
+    };
+    let target = (tele_x, tele_y, tele_z);
+    let Some(player) = nearest_player_at(state, pos, 0.9) else {
+        if tree_bool(&tree, "somebodyIsTeleporting").unwrap_or(false) {
+            update_tree(state, pos, |tree| {
+                tree_set(tree, "somebodyIsTeleporting", Attr::Bool(false));
+                tree_set(tree, "teleportStartHours", Attr::Double(0.0));
+            });
+            broadcast(state, pos);
+        }
+        return false;
+    };
+    let hours = state.world.total_seconds() as f64 / 3600.0;
+    let start = tree_double(&tree, "teleportStartHours").unwrap_or(0.0);
+    if start <= 0.0 {
+        update_tree(state, pos, |tree| {
+            tree_set(tree, "teleportStartHours", Attr::Double(hours));
+            tree_set(tree, "somebodyIsTeleporting", Attr::Bool(true));
+        });
+        broadcast(state, pos);
+        return true;
+    }
+    if hours - start < 4.4 / 3600.0 {
+        return false;
+    }
+    let destination = crate::world::Position {
+        x: f64::from(target.0) - 0.3,
+        y: f64::from(target.1) + 1.0,
+        z: f64::from(target.2) - 0.3,
+        yaw: player.position().yaw,
+        pitch: player.position().pitch,
+    };
+    crate::session::teleport_player(state, &player, destination);
+    update_tree(state, pos, |tree| {
+        tree_set(tree, "teleportStartHours", Attr::Double(0.0));
+        tree_set(tree, "somebodyIsTeleporting", Attr::Bool(false));
+    });
+    broadcast(state, pos);
+    true
+}
+
+fn nearest_player_at(
+    state: &ServerState,
+    pos: (i32, i32, i32),
+    range: f64,
+) -> Option<std::sync::Arc<PlayerHandle>> {
+    let center = crate::world::Position {
+        x: pos.0 as f64 + 0.5,
+        y: pos.1 as f64 + 0.5,
+        z: pos.2 as f64 + 0.5,
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+    let mut best = None;
+    for player in state.world.players() {
+        let p = player.position();
+        if (p.x - center.x).abs() > range || (p.z - center.z).abs() > range {
+            continue;
+        }
+        if p.y < center.y - 1.0 || p.y > center.y + 2.0 {
+            continue;
+        }
+        let distance = (p.x - center.x).powi(2) + (p.z - center.z).powi(2);
+        if best.as_ref().is_none_or(|(best, _)| distance < *best) {
+            best = Some((distance, std::sync::Arc::clone(&player)));
+        }
+    }
+    best.map(|(_, player)| player)
+}
+
+// ---------------------------------------------------------------------------
+// Rift ward
+// ---------------------------------------------------------------------------
+
+pub fn rift_ward_blocks(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    if state.world.total_seconds() % 40 != 0 {
+        // Vanilla has a 97.5% block chance per rift; approximate the roll
+        // deterministically so repeated calls for the same candidate agree.
+    }
+    for ward_pos in state.stations.all_positions() {
+        let Some(station) = state.stations.station(ward_pos) else {
+            continue;
+        };
+        if station.data().entity_class != "RiftWard" {
+            continue;
+        }
+        let tree = stored_tree(&station.data());
+        if !tree_bool(&tree, "on").unwrap_or(false)
+            || tree_double(&tree, "fuelUntilTotalDays").unwrap_or(0.0) <= 0.0
+        {
+            continue;
+        }
+        let protection = block_attributes(state, ward_pos)
+            .get("protectionDistance")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(50.0);
+        let dx = f64::from(pos.0 - ward_pos.0);
+        let dz = f64::from(pos.2 - ward_pos.2);
+        if dx * dx + dz * dz < protection * protection {
+            let roll = ((pos.0 as i64).wrapping_mul(31)
+                ^ (pos.2 as i64).wrapping_mul(17)
+                ^ state.world.total_seconds()) as u64
+                % 1000;
+            if roll < 975 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn interact_rift_ward(state: &ServerState, player: &PlayerHandle, pos: (i32, i32, i32)) -> bool {
+    let Some(station) = state.stations.station(pos) else {
+        return false;
+    };
+    let tree = stored_tree(&station.data());
+    let held = player.inventory().active_stack().cloned();
+    let fuel_attr = held
+        .as_ref()
+        .and_then(|stack| {
+            state
+                .assets
+                .as_deref()
+                .and_then(|assets| crate::food::collectible_attributes(assets, stack))
+        })
+        .filter(|value| {
+            value
+                .get("riftwardFuel")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        });
+    if let Some(attrs) = fuel_attr {
+        let days = attrs
+            .get("rifwardfuelDays")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(21.0);
+        update_tree(state, pos, |tree| {
+            let fuel = tree_double(tree, "fuelUntilTotalDays").unwrap_or(0.0);
+            tree_set(tree, "fuelUntilTotalDays", Attr::Double(fuel + days));
+            tree_set(tree, "on", Attr::Bool(true));
+            tree_set(
+                tree,
+                "lastUpdateTotalDays",
+                Attr::Double(state.world.total_seconds() as f64 / 86_400.0),
+            );
+        });
+        let _ = take_active(player, 1);
+        persist_player(state, player);
+        broadcast(state, pos);
+        return true;
+    }
+    if held.is_none() {
+        let on = tree_bool(&tree, "on").unwrap_or(false);
+        let fuel = tree_double(&tree, "fuelUntilTotalDays").unwrap_or(0.0);
+        update_tree(state, pos, |tree| {
+            tree_set(tree, "on", Attr::Bool(!on && fuel > 0.0));
+            tree_set(
+                tree,
+                "lastUpdateTotalDays",
+                Attr::Double(state.world.total_seconds() as f64 / 86_400.0),
+            );
+        });
+        broadcast(state, pos);
+        return true;
+    }
+    false
+}
+
+fn step_rift_ward(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    let Some(station) = state.stations.station(pos) else {
+        return false;
+    };
+    let tree = stored_tree(&station.data());
+    let on = tree_bool(&tree, "on").unwrap_or(false);
+    if !on {
+        return false;
+    }
+    let now_days = state.world.total_seconds() as f64 / 86_400.0;
+    let last = tree_double(&tree, "lastUpdateTotalDays").unwrap_or(now_days);
+    let mut fuel = tree_double(&tree, "fuelUntilTotalDays").unwrap_or(0.0);
+    fuel = (fuel - (now_days - last).max(0.0)).max(0.0);
+    update_tree(state, pos, |tree| {
+        tree_set(tree, "fuelUntilTotalDays", Attr::Double(fuel));
+        tree_set(tree, "lastUpdateTotalDays", Attr::Double(now_days));
+        if fuel <= 0.0 {
+            tree_set(tree, "on", Attr::Bool(false));
+        }
+    });
+    broadcast(state, pos);
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Resonator
+// ---------------------------------------------------------------------------
+
+fn interact_resonator(
+    state: &ServerState,
+    player: &PlayerHandle,
+    pos: (i32, i32, i32),
+) -> bool {
+    let Some(station) = state.stations.station(pos) else {
+        return false;
+    };
+    let mut data = station.data();
+    if data.inventory.is_empty() {
+        data.inventory.resize(1, None);
+    }
+    let held = player.inventory().active_stack().cloned();
+    let mut handled = false;
+    if let Some(stack) = data.inventory[0].take() {
+        give_or_drop(state, player, stack, pos);
+        handled = true;
+    } else if let Some(held) = held {
+        if item_has_attribute(state, &held, "isPlayableDisc") {
+            let mut one = held;
+            one.stack_size = Some(1);
+            data.inventory[0] = Some(one);
+            let _ = take_active(player, 1);
+            handled = true;
+        }
+    }
+    if handled {
+        data.dirty = true;
+    }
+    drop(data);
+    if handled {
+        persist_player(state, player);
+        broadcast(state, pos);
+    }
+    handled
+}
+
+// ---------------------------------------------------------------------------
+// Corpse return teleporter
+// ---------------------------------------------------------------------------
+
+fn step_corpse_teleporter(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    let Some(station) = state.stations.station(pos) else {
+        return false;
+    };
+    let tree = stored_tree(&station.data());
+    let Some(player) = nearest_player_at(state, pos, 1.0) else {
+        return false;
+    };
+    let Some(target) = state.world.last_death(&player.uid) else {
+        return false;
+    };
+    let hours = state.world.total_seconds() as f64 / 3600.0;
+    let start = tree_double(&tree, "teleportStartHours").unwrap_or(0.0);
+    if start <= 0.0 {
+        update_tree(state, pos, |tree| {
+            tree_set(tree, "teleportStartHours", Attr::Double(hours));
+            tree_set(tree, "somebodyIsTeleporting", Attr::Bool(true));
+        });
+        broadcast(state, pos);
+        return true;
+    }
+    if hours - start < 4.4 / 3600.0 {
+        return false;
+    }
+    let destination = crate::world::Position {
+        x: f64::from(target.0) + 0.5,
+        y: f64::from(target.1) + 1.0,
+        z: f64::from(target.2) + 0.5,
+        yaw: player.position().yaw,
+        pitch: player.position().pitch,
+    };
+    crate::session::teleport_player(state, &player, destination);
+    update_tree(state, pos, |tree| {
+        tree_set(tree, "teleportStartHours", Attr::Double(0.0));
+        tree_set(tree, "somebodyIsTeleporting", Attr::Bool(false));
+    });
+    broadcast(state, pos);
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Stone coffin cementation furnace
+// ---------------------------------------------------------------------------
+
+fn stone_coffin_tick(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    let Some(station) = state.stations.station(pos) else {
+        return false;
+    };
+    let mut data = station.data();
+    if data.kind != StationKind::Extra || data.entity_class != "StoneCoffin" {
+        return false;
+    }
+    if data.inventory.len() < 2 {
+        data.inventory.resize(2, None);
+    }
+    let now = state.world.total_seconds() as f64 / 3600.0;
+    let mut tree = decode_tree(&data.extra);
+    let coal_layers = data.inventory[0]
+        .as_ref()
+        .and_then(|stack| stack.stack_size)
+        .unwrap_or(0)
+        / 8;
+    let ingot_count = data.inventory[1]
+        .as_ref()
+        .and_then(|stack| stack.stack_size)
+        .unwrap_or(0);
+    let full = coal_layers >= 5 && ingot_count >= 16;
+    let orientation = match variant_state(state, pos).as_str() {
+        "north" => 0,
+        "east" => 1,
+        "south" => 2,
+        "west" => 3,
+        _ => 0,
+    };
+    let (dx, dz) = match orientation {
+        0 => (0, -1),
+        1 => (1, 0),
+        2 => (0, 1),
+        _ => (-1, 0),
+    };
+    let fuel_positions = [
+        (pos.0, pos.1 - 2, pos.2),
+        (pos.0 - dx, pos.1 - 2, pos.2 - dz),
+    ];
+    let mut heat = false;
+    for fuel in fuel_positions {
+        if let Some(station) = state.stations.station(fuel) {
+            let data = station.data();
+            if matches!(data.kind, StationKind::CoalPile | StationKind::GroundStorage)
+                && data.gs_burning
+            {
+                heat = true;
+            }
+        }
+    }
+    let lid_above = state
+        .assets
+        .as_deref()
+        .and_then(|assets| {
+            assets.block(crate::blocks::effective_block_id(
+                state,
+                (pos.0, pos.1 + 1, pos.2),
+            ))
+        })
+        .and_then(|block| block.code.as_deref())
+        .is_some_and(|code| code.contains("stonecoffinlid"));
+    let last = tree_double(&tree, "totalHoursLastUpdate").unwrap_or(now);
+    let hours_passed = (now - last).max(0.0);
+    if tree_bool(&tree, "processComplete").unwrap_or(false) {
+        return false;
+    }
+    let mut progress = tree_double(&tree, "progress").unwrap_or(0.0);
+    let mut changed = false;
+    if full && heat && lid_above {
+        progress = (progress + hours_passed / 160.0).min(1.0);
+        if let Some(ingot) = data.inventory[1].as_mut() {
+            let temp = crate::heating::stack_temperature(ingot, now);
+            crate::heating::set_stack_temperature(
+                ingot,
+                (temp + hours_passed as f32 * 500.0).min(800.0),
+                now,
+                false,
+            );
+        }
+        changed = true;
+    }
+    if progress >= 0.995 && full {
+        let item = data.inventory[1].clone();
+        if let Some(mut ingot) = item {
+            let attrs = state
+                .assets
+                .as_deref()
+                .and_then(|assets| crate::food::collectible_attributes(assets, &ingot));
+            let output = attrs
+                .as_ref()
+                .and_then(|value| value.get("carburizableProps"))
+                .and_then(|value| value.get("carburizedOutput"))
+                .and_then(|value| value.get("code"))
+                .and_then(serde_json::Value::as_str);
+            if let Some(code) = output {
+                if let Some(id) = item_id_for_code(state, code, 1) {
+                    let size = ingot.stack_size.unwrap_or(1);
+                    let temp = crate::heating::stack_temperature(&ingot, now);
+                    ingot.item_id = Some(id);
+                    ingot.stack_size = Some(size);
+                    crate::heating::set_stack_temperature(&mut ingot, temp, now, false);
+                    data.inventory[1] = Some(ingot);
+                }
+            }
+            if let Some(coal) = data.inventory[0].as_mut() {
+                let left = coal.stack_size.unwrap_or(0) - 8;
+                coal.stack_size = Some(left.max(0));
+                if left <= 0 {
+                    data.inventory[0] = None;
+                }
+            }
+            tree_set(&mut tree, "processComplete", Attr::Bool(true));
+            tree_set(&mut tree, "progress", Attr::Double(1.0));
+        }
+    }
+    tree_set(&mut tree, "receivesHeat", Attr::Bool(heat));
+    tree_set(&mut tree, "structureComplete", Attr::Bool(lid_above));
+    tree_set(&mut tree, "tempStoneCoffin", Attr::Int(
+        data.inventory[1]
+            .as_ref()
+            .map(|stack| crate::heating::stack_temperature(stack, now) as i32)
+            .unwrap_or(0),
+    ));
+    tree_set(&mut tree, "progress", Attr::Double(progress));
+    tree_set(&mut tree, "totalHoursLastUpdate", Attr::Double(now));
+    data.extra = crate::treeattr::encode(&tree);
+    data.dirty = changed;
+    drop(data);
+    if changed {
+        broadcast(state, pos);
+    }
+    changed
+}
+
+fn interact_stone_coffin(
+    state: &ServerState,
+    player: &PlayerHandle,
+    pos: (i32, i32, i32),
+) -> bool {
+    if !player.shift_key() {
+        return false;
+    }
+    let Some(station) = state.stations.station(pos) else {
+        return false;
+    };
+    let mut data = station.data();
+    if data.kind != StationKind::Extra || data.entity_class != "StoneCoffin" {
+        return false;
+    }
+    if data.inventory.len() < 2 {
+        data.inventory.resize(2, None);
+    }
+    let held = player.inventory().active_stack().cloned();
+    let Some(held) = held else {
+        return true;
+    };
+    let coal_layers = data.inventory[0]
+        .as_ref()
+        .and_then(|stack| stack.stack_size)
+        .unwrap_or(0)
+        / 8;
+    let ingot_count = data.inventory[1]
+        .as_ref()
+        .and_then(|stack| stack.stack_size)
+        .unwrap_or(0);
+    let code = held_item_code(state, &held).unwrap_or_default();
+    let mut handled = false;
+    if ingot_count / 4 >= coal_layers {
+        let burn_temp = state
+            .assets
+            .as_deref()
+            .and_then(|assets| crate::heating::combustible(assets, &held))
+            .and_then(|props| props.burn_temperature)
+            .unwrap_or(0);
+        if burn_temp >= 1300 && held.stack_size.unwrap_or(0) >= 8 {
+            let same = data.inventory[0]
+                .as_ref()
+                .is_none_or(|stack| stack.item_class == held.item_class && stack.item_id == held.item_id);
+            if same {
+                if data.inventory[0].is_none() {
+                    data.inventory[0] = Some(held.clone());
+                }
+                let current = data.inventory[0].as_ref().and_then(|stack| stack.stack_size).unwrap_or(0);
+                data.inventory[0].as_mut().unwrap().stack_size = Some(current + 8);
+                let _ = take_active(player, 8);
+                handled = true;
+            }
+        }
+    } else {
+        let carburizable = state
+            .assets
+            .as_deref()
+            .and_then(|assets| crate::food::collectible_attributes(assets, &held))
+            .and_then(|value| value.get("carburizableProps").cloned())
+            .is_some();
+        if carburizable {
+            let same = data.inventory[1]
+                .as_ref()
+                .is_none_or(|stack| stack.item_class == held.item_class && stack.item_id == held.item_id);
+            if same {
+                if data.inventory[1].is_none() {
+                    let mut one = held.clone();
+                    one.stack_size = Some(0);
+                    data.inventory[1] = Some(one);
+                }
+                let current = data.inventory[1].as_ref().and_then(|stack| stack.stack_size).unwrap_or(0);
+                data.inventory[1].as_mut().unwrap().stack_size = Some(current + 1);
+                let _ = take_active(player, 1);
+                handled = true;
+            }
+        }
+    }
+    let _ = code;
+    if handled {
+        data.dirty = true;
+    }
+    drop(data);
+    if handled {
+        persist_player(state, player);
+        broadcast(state, pos);
+    }
+    handled
+}
+
+/// `BEBehaviorAttractsLightning`: redirect a lightning impact to a nearby
+/// exposed lightning rod using the vanilla elevation attractiveness rule.
+pub fn redirect_lightning(
+    state: &ServerState,
+    flash: (f64, f64, f64, i32),
+) -> (f64, f64, f64, i32) {
+    let impact_x = flash.0.floor() as i32;
+    let impact_z = flash.2.floor() as i32;
+    let impact_height = state.world.rain_height_at(impact_x, impact_z).unwrap_or(0);
+    let mut best = flash;
+    for pos in state.stations.all_positions() {
+        let Some(station) = state.stations.station(pos) else {
+            continue;
+        };
+        if station.data().entity_class != "LightningRod" {
+            continue;
+        }
+        let code = block_code(state, pos);
+        if !code.starts_with("lightningrod") {
+            continue;
+        }
+        let Some(rod_height) = state.world.rain_height_at(pos.0, pos.2) else {
+            continue;
+        };
+        if rod_height != pos.1 {
+            continue;
+        }
+        let artificial = block_attributes(state, pos)
+            .get("entityBehaviors")
+            .and_then(|_| None::<f64>)
+            .unwrap_or(5.0);
+        let multiplier = 2.0;
+        let y_diff = ((artificial + f64::from(rod_height - impact_height)) * multiplier).min(40.0);
+        let distance = (f64::from(pos.0 - impact_x).powi(2)
+            + f64::from(pos.2 - impact_z).powi(2))
+        .sqrt();
+        if distance <= y_diff {
+            best = (pos.0 as f64, flash.1, pos.2 as f64, flash.3);
+        }
+    }
+    best
 }

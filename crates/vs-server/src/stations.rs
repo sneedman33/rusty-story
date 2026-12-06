@@ -87,7 +87,9 @@ impl StationKind {
             "Firepit" | "Stove" => Some(Self::Firepit),
             "Oven" => Some(Self::Oven),
             "Barrel" => Some(Self::Barrel),
-            "GenericTypedContainer" | "Crate" | "Bookshelf" => Some(Self::Container),
+            "GenericTypedContainer" | "Crate" | "Bookshelf" | "ItemFlow" | "LabeledChest" => {
+                Some(Self::Container)
+            }
             "Toolrack" | "ToolRack" => Some(Self::ToolRack),
             "DisplayCase" => Some(Self::DisplayCase),
             "Clutch" => Some(Self::Clutch),
@@ -358,6 +360,35 @@ fn container_spec_with_type(
             14,
             false,
         ),
+        "LabeledChest" => {
+            let slots = value
+                .get("quantitySlots")
+                .and_then(|quantity| match quantity {
+                    serde_json::Value::Object(_) => typed_property(quantity, type_name)
+                        .and_then(|value| value.as_u64()),
+                    _ => quantity.as_u64(),
+                })
+                .unwrap_or(16) as usize;
+            ("chest".to_string(), "Chest".to_string(), 4u8, slots, false)
+        }
+        "ItemFlow" => {
+            let inventory_class = value
+                .get("inventoryClassName")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("hopper")
+                .to_string();
+            let slots = value
+                .get("quantitySlots")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1)
+                .max(1) as usize;
+            let title = if inventory_class == "chute" || block_code.contains("chute") {
+                "Chute"
+            } else {
+                "Hopper"
+            };
+            (inventory_class, title.to_string(), 4u8, slots, false)
+        }
         "Toolrack" | "ToolRack" => (
             "toolrack".to_string(),
             "Tool rack".to_string(),
@@ -1073,6 +1104,9 @@ impl StationManager {
                         .unwrap_or(100) as i32;
                 }
             }
+        }
+        if kind == StationKind::Container && classname == "LabeledChest" {
+            data.extra = entity.data.clone().unwrap_or_default();
         }
         if kind == StationKind::Container {
             if let Some(type_name) = treeattr::get_string_path(&tree, "type") {
@@ -3356,10 +3390,16 @@ impl StationManager {
                 ));
             }
             StationKind::Container => {
-                tree.push((
-                    "inventory".to_string(),
-                    Attr::Tree(inventory_tree(&data.inventory)),
-                ));
+                if data.entity_class == "ItemFlow" {
+                    for entry in inventory_tree(&data.inventory) {
+                        tree.push(entry);
+                    }
+                } else {
+                    tree.push((
+                        "inventory".to_string(),
+                        Attr::Tree(inventory_tree(&data.inventory)),
+                    ));
+                }
                 tree.push(("forBlockCode".to_string(), Attr::Str(block_code.to_string())));
                 if !data.container_type.is_empty() {
                     tree.push((
@@ -3393,6 +3433,21 @@ impl StationManager {
                     ));
                 }
                 tree.push(("meshAngle".to_string(), Attr::Float(0.0)));
+                if data.entity_class == "LabeledChest" {
+                    let label = crate::extra::decode_tree(&data.extra);
+                    tree.push((
+                        "text".to_string(),
+                        Attr::Str(crate::extra::tree_string(&label, "text").unwrap_or_default()),
+                    ));
+                    tree.push((
+                        "color".to_string(),
+                        Attr::Int(crate::extra::tree_int(&label, "color").unwrap_or(-16777216)),
+                    ));
+                    tree.push((
+                        "fontSize".to_string(),
+                        Attr::Float(crate::extra::tree_float(&label, "fontSize").unwrap_or(20.0)),
+                    ));
+                }
             }
             StationKind::ToolRack => {
                 tree.push((

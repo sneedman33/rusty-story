@@ -7,6 +7,7 @@ mod blocklog;
 mod blocks;
 mod chunkcache;
 mod claims;
+mod commandblocks;
 mod climate;
 mod collision;
 mod commands;
@@ -17,16 +18,19 @@ mod creative;
 mod fixtures;
 mod flatmaps;
 mod flatworld;
+mod fruittree;
 mod food;
 mod generic_entities;
 mod groups;
 mod heartbeat;
 mod heating;
 mod item_entities;
+mod itemflow;
 mod light;
 mod macros;
 mod mechanical;
 mod metalworking;
+mod metalworks;
 mod metrics;
 mod monitor;
 mod microblock;
@@ -59,6 +63,7 @@ mod spoilage;
 mod stations;
 mod storms;
 mod support_beams;
+mod teleporters;
 mod timeswitch;
 mod survival;
 mod trading;
@@ -2004,6 +2009,37 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         }
     });
 
+    // Command blocks run their queued lines on the console command parser.
+    let commandblock_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(50));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            let pending = {
+                let mut queue = commandblock_state
+                    .pending_block_commands
+                    .lock()
+                    .expect("block command queue");
+                std::mem::take(&mut *queue)
+            };
+            for (line, pos) in pending {
+                let outcome =
+                    crate::commands::execute_block(&commandblock_state, &line, pos).await;
+                if !outcome.replies.is_empty() {
+                    tracing::debug!(
+                        "command block at {}/{}/{} '{}': {}",
+                        pos.0,
+                        pos.1,
+                        pos.2,
+                        line,
+                        outcome.replies.join(" | ")
+                    );
+                }
+            }
+        }
+    });
+
     // Creative spawners use the vanilla 2 s block-entity cadence.
     let spawner_state = Arc::clone(&state);
     tokio::spawn(async move {
@@ -2030,6 +2066,7 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
                 .stations
                 .step(&station_state.world, assets, 0.1);
             changed.extend(crate::extra::step(&station_state, 0.1));
+            changed.extend(crate::itemflow::step(&station_state, 0.1));
             changed.extend(
                 station_state
                     .stations
