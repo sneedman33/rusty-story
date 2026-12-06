@@ -922,6 +922,27 @@ impl BlockSchematic {
         }
     }
 
+    /// `BlockSchematicPartial.PlacePartial`: only entities whose world X/Z
+    /// lies inside the target chunk are added for this partial placement.
+    pub fn place_entities_in_chunk<W: SchematicWorld>(
+        &self,
+        world: &mut W,
+        start: (i32, i32, i32),
+        chunk_x: i32,
+        chunk_z: i32,
+    ) {
+        for data in &self.entities {
+            if let Some((x, _, z)) = crate::generator::schematic_entity_position(data) {
+                let wx = start.0 + x.floor() as i32;
+                let wz = start.2 + z.floor() as i32;
+                if wx.div_euclid(32) != chunk_x || wz.div_euclid(32) != chunk_z {
+                    continue;
+                }
+            }
+            world.add_schematic_entity(start, data);
+        }
+    }
+
     /// Place every decor stored in the schematic. This mirrors
     /// `BlockSchematic.PlaceDecors`.
     pub fn place_decors<W: SchematicWorld>(&self, world: &mut W, start: (i32, i32, i32)) {
@@ -1335,11 +1356,7 @@ impl BlockSchematic {
         }
         self.place_decors(world, opts.start);
         self.place_block_entities(world, opts.start, None);
-        if opts.chunk_x == opts.start.0.div_euclid(32)
-            && opts.chunk_z == opts.start.2.div_euclid(32)
-        {
-            self.place_entities(world, opts.start);
-        }
+        self.place_entities_in_chunk(world, opts.start, opts.chunk_x, opts.chunk_z);
         placed
     }
 

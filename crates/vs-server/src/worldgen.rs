@@ -2205,6 +2205,15 @@ impl GenWorker {
             }
             _ => tracing::warn!("timeswitch: schematic {pattern} not found"),
         }
+        // Dimension-2 entities keep the vanilla internal Y convention
+        // (`Y + dimension * 32768`), the same offset used for block entities
+        // and chunk keys below.
+        let block_offset = crate::dimensions::ALT_WORLD * crate::dimensions::DIMENSION_BLOCKS;
+        for column in world.columns.values_mut() {
+            for (start, _) in &mut column.column.entities {
+                start.1 += block_offset;
+            }
+        }
         self.finish_alt_dimension(&world, &columns, base)
     }
 
@@ -2371,13 +2380,6 @@ impl GenWorker {
                 self.cache_encoded(key, field);
                 generated.push(key);
             }
-        }
-        let schematic_entities: usize =
-            world.columns.values().map(|column| column.column.entities.len()).sum();
-        if schematic_entities > 0 {
-            tracing::debug!(
-                "timeswitch: {schematic_entities} schematic entities in the past are not spawned"
-            );
         }
         if let Some(save) = &self.vanilla_save {
             if let Err(err) = save.write_generated_chunks(&save_rows) {
