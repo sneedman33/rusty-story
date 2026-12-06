@@ -109,6 +109,7 @@ resource-based shutdown guards.
 | `allow_map` | bool | `true` | Vanilla `allowMap`: allow the world map and waypoint commands |
 | `allow_deathwaypointing` | bool | `true` | Vanilla `allowDeathwaypointing`: create automatic death waypoints |
 | `body_temp_resistance` | number | `0.0` | Ambient C at which an unclothed player starts cooling |
+| `lung_capacity` | integer | `40000` | Vanilla `lungCapacity`: player oxygen capacity |
 | `harsh_winters` | bool | `true` | Freezing damage and stronger winter cooling |
 | `temporal_stability` | bool | `true` | Stability drain, glitches and instability damage |
 | `temporal_storms` | string | `sometimes` | `off`, `veryrare`, `rare`, `sometimes`, `often`, `veryoften` |

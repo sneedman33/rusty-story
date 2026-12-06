@@ -494,6 +494,10 @@ pub struct Config {
     #[arg(long, env = "VS_BODY_TEMP_RESISTANCE", default_value_t = 0.0)]
     pub body_temp_resistance: f32,
 
+    /// Vanilla `lungCapacity` world setting: player oxygen capacity.
+    #[arg(long, env = "VS_LUNG_CAPACITY", default_value_t = 40_000)]
+    pub lung_capacity: i32,
+
     /// Apply freezing damage and harsher winter cooling.
     #[arg(long, env = "VS_HARSH_WINTERS", default_value_t = true)]
     pub harsh_winters: bool,
@@ -1016,6 +1020,7 @@ pub fn apply_file() -> Result<LoadedConfig> {
         "VS_BODY_TEMP_RESISTANCE",
         &file.body_temp_resistance,
     ));
+    applied += usize::from(apply_value("VS_LUNG_CAPACITY", &file.lung_capacity));
     applied += usize::from(apply_value("VS_HARSH_WINTERS", &file.harsh_winters));
     applied += usize::from(apply_value(
         "VS_TEMPORAL_STABILITY",
@@ -1306,6 +1311,7 @@ fn apply_world_configuration(
                 | "playerHungerSpeed"
                 | "playerHealthRegenSpeed"
                 | "bodyTemperatureResistance"
+                | "lungCapacity"
                 | "harshWinters"
                 | "temporalStability"
                 | "temporalStorms"
@@ -1374,6 +1380,10 @@ fn apply_world_configuration(
             "bodyTemperatureResistance" if file.body_temp_resistance.is_none() => {
                 json_f32(value).map(|value| ("VS_BODY_TEMP_RESISTANCE", value.to_string()))
             }
+            "lungCapacity" if file.lung_capacity.is_none() => value
+                .as_i64()
+                .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+                .map(|value| ("VS_LUNG_CAPACITY", (value as i32).to_string())),
             "harshWinters" if file.harsh_winters.is_none() => {
                 json_bool(value).map(|value| ("VS_HARSH_WINTERS", value.to_string()))
             }
@@ -1596,6 +1606,8 @@ struct FileConfig {
     health_regen_speed: Option<f32>,
     #[serde(default)]
     body_temp_resistance: Option<f32>,
+    #[serde(default, alias = "LungCapacity")]
+    lung_capacity: Option<i32>,
     #[serde(default)]
     harsh_winters: Option<bool>,
     #[serde(default)]

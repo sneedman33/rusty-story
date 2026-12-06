@@ -6920,7 +6920,19 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 handle.set_move_speed(player.move_speed);
                 handle.set_muted(state.world.is_muted(&player.uid));
                 handle.sync_health_from_attributes();
-                let mut survival = state.world.survival_state(&player.uid).unwrap_or_default();
+                let mut survival = match state.world.survival_state(&player.uid) {
+                    Some(saved) => saved,
+                    None => {
+                        let mut survival = crate::survival::SurvivalState::default();
+                        survival.max_oxygen = state.config.lung_capacity.max(1) as f32;
+                        survival.oxygen = survival.max_oxygen;
+                        survival
+                    }
+                };
+                if survival.max_oxygen <= 0.0 {
+                    survival.max_oxygen = state.config.lung_capacity.max(1) as f32;
+                    survival.oxygen = survival.max_oxygen;
+                }
                 survival.base_max_health = state.config.player_health_points.max(1.0);
                 let saved_health = survival.health;
                 handle.set_survival_state(survival);

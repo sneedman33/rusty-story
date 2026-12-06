@@ -1685,6 +1685,20 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         }
     });
 
+    // Vanilla `EntityBehaviorBreathe`: oxygen drains at 1000/s underwater and
+    // regenerates at 10000/s, with a 0.5 hp suffocation hit every 0.75 s once
+    // empty. Runs at the server frame rate so the damage cadence matches.
+    let oxygen_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        let frame_seconds = f64::from(oxygen_state.config.tick_time.max(1.0)) / 1000.0;
+        let mut interval = tokio::time::interval(Duration::from_secs_f64(frame_seconds));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            crate::survival::tick_oxygen(&oxygen_state);
+        }
+    });
+
     // Creative/spectator clients simulate temporal stability locally; keep
     // their watched value pinned so rifts or low-stability areas cannot drain
     // them between the one-second survival ticks.

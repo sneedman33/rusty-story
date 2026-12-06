@@ -920,8 +920,12 @@ startup warning; the comment explains the missing subsystem.
   and wetness terms, rain-map exposure and ten-second frostbite check. Fall
   damage uses the vanilla `EntityBehaviorHealth.OnFallToGround`
   threshold/motion-loss formula and tracks fast falls via the server position
-  version instead of treating every large Y drop as a teleport. Drowning and
-  mob fire/lava damage are implemented. Players standing in
+  version instead of treating every large Y drop as a teleport. Underwater
+  breathing follows `EntityBehaviorBreathe`: `lungCapacity` oxygen, an eye
+  check against liquid surfaces and `asphyxiating` block collision boxes,
+  1000/s drain, 10000/s regeneration and a 0.5 hp suffocation hit every 0.75 s
+  through the watched `oxygen` tree the client HUD reads. Mob fire/lava damage
+  is implemented. Players standing in
   lava ignite, non-lava liquids or the vanilla 12-second timeout extinguish
   them, and burning players take 0.5 damage per second through the watched
   `onFire` attribute used by the client flame overlay.

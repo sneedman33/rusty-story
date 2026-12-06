@@ -22,6 +22,8 @@ use crate::world::{PlayerHandle, Position};
 
 pub const BASE_MAX_HEALTH: f32 = 15.0;
 pub const DEFAULT_MAX_SATURATION: f32 = 1500.0;
+/// Vanilla `lungCapacity` default and `EntityBehaviorBreathe` fallback.
+pub const DEFAULT_MAX_OXYGEN: f32 = 40_000.0;
 pub const NORMAL_BODY_TEMP: f32 = 37.0;
 pub const INITIAL_BODY_TEMP: f32 = 41.0;
 const SEA_LEVEL: i32 = 110;
@@ -479,6 +481,10 @@ pub struct SurvivalState {
     /// Vanilla watched attribute `onFire`; persisted across reconnects.
     #[serde(default)]
     pub on_fire: bool,
+    /// Vanilla watched attribute tree `oxygen`.
+    pub oxygen: f32,
+    pub max_oxygen: f32,
+    pub has_air: bool,
 
     #[serde(skip)]
     pub in_lava: bool,
@@ -511,8 +517,14 @@ pub struct SurvivalState {
     pub in_water: bool,
     #[serde(skip)]
     pub near_heat: f32,
+    /// `EntityBehaviorBreathe.breathAccum`: time until the next eye check.
     #[serde(skip)]
-    pub water_seconds: f32,
+    pub breath_accum: f32,
+    /// `EntityBehaviorBreathe.damageAccum`: time since the last suffocation hit.
+    #[serde(skip)]
+    pub suffocation_damage_accum: f32,
+    #[serde(skip)]
+    pub last_oxygen_tick: Option<Instant>,
     #[serde(skip)]
     pub fall_distance: f64,
     #[serde(skip)]
@@ -559,6 +571,9 @@ impl Default for SurvivalState {
             psychedelic: 0.0,
             ambient_temperature: 20.0,
             on_fire: false,
+            oxygen: DEFAULT_MAX_OXYGEN,
+            max_oxygen: DEFAULT_MAX_OXYGEN,
+            has_air: true,
             in_lava: false,
             fire_seconds: 0.0,
             fire_damage_accum: 0.0,
@@ -573,7 +588,9 @@ impl Default for SurvivalState {
             room_closed: false,
             in_water: false,
             near_heat: 0.0,
-            water_seconds: 0.0,
+            breath_accum: 0.0,
+            suffocation_damage_accum: 0.0,
+            last_oxygen_tick: None,
             fall_distance: 0.0,
             fall_motion_y: 0.0,
             last_y: f64::NAN,
@@ -608,7 +625,8 @@ impl SurvivalState {
         self.freezing_seconds = 0.0;
         self.frost_damage_cooldown = 0.0;
         self.stability_damage_cooldown = 0.0;
-        self.water_seconds = 0.0;
+        // `EntityBehaviorBreathe.OnEntityRevive` only refills the lungs.
+        self.oxygen = self.max_oxygen;
         self.fall_distance = 0.0;
         self.fall_motion_y = 0.0;
         self.last_y = f64::NAN;
@@ -1364,7 +1382,6 @@ fn tick_player(state: &ServerState, player: &PlayerHandle, now: Instant, total_s
     let mut starvation_damage = 0.0;
     let mut frost_damage = 0.0;
     let mut stability_damage = 0.0;
-    let mut drowning_damage = 0.0;
     let mut fall_damage = 0.0;
     let mut fire_damage = 0.0;
     let was_on_fire = player.survival_state().on_fire;
@@ -1533,17 +1550,6 @@ fn tick_player(state: &ServerState, player: &PlayerHandle, now: Instant, total_s
             survival.temporal_stability = 1.0;
         }
 
-        // Drowning: only after twenty seconds fully submerged, then one
-        // tenth of a hit point every two seconds.
-        if in_water {
-            survival.water_seconds += 1.0;
-            if survival.water_seconds > 20.0 && (survival.water_seconds as i32) % 2 == 0 {
-                drowning_damage += 0.1;
-            }
-        } else {
-            survival.water_seconds = 0.0;
-        }
-
         // Port of `EntityBehaviorHealth.OnFallToGround`. Track the fall at
         // the survival tick rate, but use the position version to distinguish
         // a server teleport from a fast fall (a terminal-velocity tick can
@@ -1647,9 +1653,7 @@ fn tick_player(state: &ServerState, player: &PlayerHandle, now: Instant, total_s
             stability_damage,
         );
     }
-    if drowning_damage > 0.0 {
-        session::apply_environmental_damage(state, player, "drowning", drowning_damage);
-    }
+
     if fall_damage > 0.0 {
         session::apply_fall_damage(state, player, fall_damage as f32);
     }
@@ -1921,6 +1925,210 @@ pub fn tick(state: &Arc<ServerState>) {
     let total_seconds = state.world.total_seconds();
     for player in state.world.players() {
         tick_player(state, &player, now, total_seconds);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Underwater oxygen (`EntityBehaviorBreathe`)
+// ---------------------------------------------------------------------------
+
+/// One `EntityBehaviorBreathe.OnGameTick` step. Returns the suffocation damage
+/// accrued during `dt` seconds.
+fn step_oxygen(survival: &mut SurvivalState, has_air: bool, dt: f32) -> f32 {
+    let mut damage = 0.0;
+    if !has_air {
+        survival.oxygen = (survival.oxygen - dt * 1000.0).max(0.0);
+        if survival.oxygen <= 0.0 {
+            survival.suffocation_damage_accum += dt;
+            if survival.suffocation_damage_accum > 0.75 {
+                // Vanilla resets `damageAccum` to zero, it does not subtract
+                // the threshold.
+                survival.suffocation_damage_accum = 0.0;
+                damage = 0.5;
+            }
+        }
+    } else if survival.oxygen < survival.max_oxygen {
+        survival.oxygen = (survival.oxygen + dt * 10_000.0).min(survival.max_oxygen);
+    }
+    damage
+}
+
+fn player_eye_height(state: &ServerState, swimming: bool) -> f64 {
+    let Some(assets) = state.assets.as_deref() else {
+        return 1.7;
+    };
+    let Some(entity) = assets.entity_by_code("player") else {
+        return 1.7;
+    };
+    let raw = if swimming {
+        entity.swimming_eye_height.or(entity.eye_height)
+    } else {
+        entity.eye_height
+    };
+    raw.map(|value| f64::from(value) / 1024.0).unwrap_or(1.7)
+}
+
+fn block_asphyxiating(block: &proto::BlockType) -> bool {
+    block
+        .attributes
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|value| {
+            value
+                .get("asphyxiating")
+                .and_then(serde_json::Value::as_bool)
+        })
+        .unwrap_or(true)
+}
+
+/// `EntityBehaviorBreathe.Check`: the eye suffocates inside a solid block's
+/// collision box (0.1 padding) or below a liquid surface.
+fn has_air_at_eye(state: &ServerState, player: &PlayerHandle, survival: &SurvivalState) -> bool {
+    let position = player.position();
+    let eye_height = player_eye_height(state, survival.in_water);
+    let eye_x = position.x;
+    let eye_y = position.y + eye_height;
+    let eye_z = position.z;
+    let block_x = eye_x.floor() as i32;
+    let block_y = eye_y.floor() as i32;
+    let block_z = eye_z.floor() as i32;
+    let id = crate::blocks::effective_block_for(
+        &state.world,
+        state.assets.as_deref(),
+        state.config.flat_world,
+        state.config.ground_y,
+        (block_x, block_y, block_z),
+    );
+    let Some(assets) = state.assets.as_deref() else {
+        return true;
+    };
+    let Some(block) = assets.block(id) else {
+        return true;
+    };
+
+    if block_asphyxiating(block) {
+        // Net cube coordinates are 1/10000 of a block. Vanilla shrinks each
+        // collision box by 0.1 before testing the eye.
+        const CUBE_SCALE: f64 = 10_000.0;
+        const PADDING: f64 = 0.1;
+        let local_x = eye_x - f64::from(block_x);
+        let local_y = eye_y - f64::from(block_y);
+        let local_z = eye_z - f64::from(block_z);
+        for cube in &block.collision_boxes {
+            let min_x = f64::from(cube.minx.unwrap_or(0)) / CUBE_SCALE + PADDING;
+            let min_y = f64::from(cube.miny.unwrap_or(0)) / CUBE_SCALE + PADDING;
+            let min_z = f64::from(cube.minz.unwrap_or(0)) / CUBE_SCALE + PADDING;
+            let max_x = f64::from(cube.maxx.unwrap_or(0)) / CUBE_SCALE - PADDING;
+            let max_y = f64::from(cube.maxy.unwrap_or(0)) / CUBE_SCALE - PADDING;
+            let max_z = f64::from(cube.maxz.unwrap_or(0)) / CUBE_SCALE - PADDING;
+            if local_x >= min_x
+                && local_x <= max_x
+                && local_y >= min_y
+                && local_y <= max_y
+                && local_z >= min_z
+                && local_z <= max_z
+            {
+                return false;
+            }
+        }
+    }
+
+    // `Block.IsLiquid()` plus the vanilla surface test. `MatterState` 1 is
+    // `EnumMatterState.Liquid`.
+    if block.matter_state == Some(1) {
+        let surface = f64::from(block.liquid_level.unwrap_or(0)) / 7.0;
+        if surface > eye_y.rem_euclid(1.0) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Mirror the oxygen tree into the player's watched attributes, which is what
+/// the official client HUD reads.
+fn publish_oxygen(player: &PlayerHandle, survival: &SurvivalState) {
+    player.update_attributes(|tree| {
+        tree.retain(|(key, _)| key != "oxygen");
+        tree.push((
+            "oxygen".to_string(),
+            Attr::Tree(vec![
+                ("maxoxygen".to_string(), Attr::Float(survival.max_oxygen)),
+                (
+                    "currentoxygen".to_string(),
+                    Attr::Float(survival.oxygen),
+                ),
+                ("hasair".to_string(), Attr::Bool(survival.has_air)),
+            ]),
+        ));
+    });
+    if let Some(frame) = player.attributes_frame() {
+        player
+            .outbound
+            .push(crate::outbound::Outbound::Frame(frame));
+    }
+}
+
+/// Server tick of vanilla `EntityBehaviorBreathe` for every player. Runs at
+/// the configured server tick rate so the 0.75 s damage cadence matches.
+pub fn tick_oxygen(state: &Arc<ServerState>) {
+    if !state.config.survival_enabled {
+        return;
+    }
+    let now = Instant::now();
+    let mut damages: Vec<(Arc<PlayerHandle>, f32)> = Vec::new();
+    for player in state.world.players() {
+        if !player.is_ready() || !player.alive.load(std::sync::atomic::Ordering::Acquire) {
+            continue;
+        }
+        let mut survival = player.survival_state();
+        let first = survival.last_oxygen_tick.is_none();
+        let dt = survival
+            .last_oxygen_tick
+            .map(|last| now.duration_since(last).as_secs_f32())
+            .unwrap_or(0.0)
+            .clamp(0.0, 0.5);
+        survival.last_oxygen_tick = Some(now);
+        if first {
+            // Vanilla randomizes `breathAccum` in `Initialize`, so new players
+            // do not all run the eye check on the same tick.
+            survival.breath_accum = crate::world::world_random() as f32;
+        }
+        if survival.max_oxygen <= 0.0 {
+            survival.max_oxygen = state.config.lung_capacity.max(1) as f32;
+            survival.oxygen = survival.max_oxygen;
+            survival.has_air = true;
+        }
+        let line_before = (survival.oxygen / 1000.0).floor() as i32;
+        let air_before = survival.has_air;
+
+        if matches!(player.game_mode(), 2 | 3) {
+            // Creative/spectator: `Check` forces HasAir and OnGameTick keeps
+            // regenerating, without ever draining the lungs.
+            survival.has_air = true;
+        } else if dt > 0.0 {
+            survival.breath_accum += dt;
+            if survival.breath_accum > 1.0 {
+                survival.breath_accum = 0.0;
+                survival.has_air = has_air_at_eye(state, &player, &survival);
+            }
+        }
+        if dt > 0.0 {
+            let has_air = survival.has_air;
+            let damage = step_oxygen(&mut survival, has_air, dt);
+            if damage > 0.0 {
+                damages.push((Arc::clone(&player), damage));
+            }
+        }
+
+        let line_after = (survival.oxygen / 1000.0).floor() as i32;
+        let publish = first || line_before != line_after || air_before != survival.has_air;
+        player.set_survival_state(survival.clone());
+        if publish {
+            publish_oxygen(&player, &survival);
+        }
+    }
+    for (player, damage) in damages {
+        session::apply_environmental_damage(state, &player, "suffocation", damage);
     }
 }
 
@@ -2699,6 +2907,137 @@ mod tests {
         let env = environment(&state, position);
         assert!(!env.in_enclosed_room);
         assert_eq!(env.near_heat, 0.0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn oxygen_drains_regenerates_and_suffocates_at_vanilla_rates() {
+        let mut survival = SurvivalState::default();
+        survival.max_oxygen = 40_000.0;
+        survival.oxygen = 40_000.0;
+
+        // `EntityBehaviorBreathe.OnGameTick`: 1000 oxygen/s underwater.
+        assert_eq!(step_oxygen(&mut survival, false, 1.0), 0.0);
+        assert!((survival.oxygen - 39_000.0).abs() < 0.01);
+        // Regeneration is 10000 oxygen/s.
+        assert_eq!(step_oxygen(&mut survival, true, 1.0), 0.0);
+        assert!((survival.oxygen - 40_000.0).abs() < 0.01);
+
+        // Once empty, 0.75 s of accumulated time deals one 0.5 hp hit.
+        survival.oxygen = 0.0;
+        survival.suffocation_damage_accum = 0.0;
+        let tick = 1.0 / 30.0;
+        let mut damage = 0.0;
+        for _ in 0..22 {
+            damage += step_oxygen(&mut survival, false, tick);
+        }
+        assert_eq!(damage, 0.0);
+        damage += step_oxygen(&mut survival, false, tick);
+        assert!((damage - 0.5).abs() < 1e-6);
+        // The accumulator resets rather than keeping the remainder.
+        damage = 0.0;
+        for _ in 0..23 {
+            damage += step_oxygen(&mut survival, false, tick);
+        }
+        assert!((damage - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn breath_check_uses_liquid_surface_and_asphyxiating_blocks() {
+        let (state, dir) = test_state("breathe");
+        let player = test_player(&state, 1, 11, "breathe");
+        let survival = SurvivalState::default();
+        // Flat ground is y=100; the player stands at 101 so the eye at 1.7 is
+        // in block y=102.
+        assert!(has_air_at_eye(&state, &player, &survival));
+
+        let assets = state.assets.as_ref().expect("assets");
+        let water = assets
+            .block_by_code("water-still-7")
+            .and_then(|block| block.block_id)
+            .expect("water block");
+        state.world.set_block((0, 102, 0), water);
+        assert!(!has_air_at_eye(&state, &player, &survival));
+
+        state.world.set_block((0, 102, 0), 0);
+        assert!(has_air_at_eye(&state, &player, &survival));
+
+        let rock = assets
+            .block_by_code("rock-granite")
+            .and_then(|block| block.block_id)
+            .expect("granite block");
+        state.world.set_block((0, 102, 0), rock);
+        assert!(!has_air_at_eye(&state, &player, &survival));
+
+        // Branchy leaves set `asphyxiating: false`; they cannot suffocate.
+        state.world.set_block((0, 102, 0), 0);
+        let leaves = assets
+            .block_by_code("leavesbranchy-grown-birch")
+            .and_then(|block| block.block_id)
+            .expect("leaves block");
+        state.world.set_block((0, 102, 0), leaves);
+        assert!(has_air_at_eye(&state, &player, &survival));
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn oxygen_tick_publishes_the_watched_tree_the_hud_reads() {
+        let (state, dir) = test_state("oxygen-tick");
+        let player = test_player(&state, 1, 11, "oxygen-tick");
+        let assets = state.assets.as_ref().expect("assets");
+        let water = assets
+            .block_by_code("water-still-7")
+            .and_then(|block| block.block_id)
+            .expect("water block");
+        state.world.set_block((0, 102, 0), water);
+
+        let mut survival = player.survival_state();
+        survival.max_oxygen = 40_000.0;
+        survival.oxygen = 40_000.0;
+        survival.breath_accum = 2.0;
+        survival.last_oxygen_tick =
+            Some(Instant::now() - std::time::Duration::from_millis(100));
+        player.set_survival_state(survival);
+
+        tick_oxygen(&state);
+
+        let after = player.survival_state();
+        assert!(!after.has_air, "the eye is inside a full water block");
+        assert!(
+            after.oxygen < 40_000.0,
+            "oxygen should drain underwater: {}",
+            after.oxygen
+        );
+
+        use prost::Message;
+        let decode = |frame: Arc<[u8]>| proto::Server::decode(&frame[4..]).unwrap();
+        let partial = decode(player.attributes_frame().expect("attributes frame"));
+        assert_eq!(
+            partial.id,
+            Some(proto::server_id::ENTITY_ATTRIBUTE_UPDATE)
+        );
+        let update = partial.entity_attribute_update.unwrap();
+        let oxygen = update
+            .attributes
+            .iter()
+            .find(|attribute| attribute.path.as_deref() == Some("oxygen"))
+            .and_then(|attribute| attribute.data.as_deref())
+            .expect("oxygen update data");
+        assert_eq!(oxygen[0], 6, "payload starts with the Tree attribute id");
+        let (tree, _) = treeattr::decode(&oxygen[1..]).unwrap();
+        assert_eq!(treeattr::get_float_path(&tree, "currentoxygen"), Some(after.oxygen));
+        assert_eq!(treeattr::get_float_path(&tree, "maxoxygen"), Some(40_000.0));
+        assert_eq!(
+            tree.iter()
+                .find(|(key, _)| key == "hasair")
+                .and_then(|(_, value)| match value {
+                    Attr::Bool(value) => Some(*value),
+                    _ => None,
+                }),
+            Some(false)
+        );
+
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
