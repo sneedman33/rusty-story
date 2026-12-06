@@ -1429,6 +1429,32 @@ impl GenWorker {
 
         let patches = load_json_patches(&assets_root);
         let world_config = world_config_map(official.as_ref());
+        let configured_bool = |key: &str, default: bool| match world_config.get(key) {
+            Some(serde_json::Value::Bool(value)) => *value,
+            Some(serde_json::Value::String(value)) => to_bool(value, default),
+            _ => default,
+        };
+        let configured_f32 = |key: &str, default: f32| match world_config.get(key) {
+            Some(serde_json::Value::Number(value)) => {
+                value.as_f64().unwrap_or(default as f64) as f32
+            }
+            Some(serde_json::Value::String(value)) => value.parse().unwrap_or(default),
+            _ => default,
+        };
+        let configured_i32 = |key: &str, default: i32| match world_config.get(key) {
+            Some(serde_json::Value::Number(value)) => {
+                value.as_i64().unwrap_or(default as i64) as i32
+            }
+            Some(serde_json::Value::String(value)) => value.parse().unwrap_or(default),
+            _ => default,
+        };
+        let configured_str = |key: &str, default: &str| {
+            world_config
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(default)
+                .to_string()
+        };
         let block_layers: BlockLayerConfigJson = serde_json::from_value(patched_json(
             vs_worldgen::data::block_layers_json(),
             "blocklayers",
@@ -1447,15 +1473,19 @@ impl GenWorker {
         ))
         .context("parse patched deposits.json")?;
 
+        let starting_climate = configured_str("startingClimate", &config.starting_climate);
         let mut climate = ClimateConfig::realistic(
             seed,
             map_size_z,
-            config.polar_equator_distance,
-            &config.starting_climate,
+            configured_i32("polarEquatorDistance", config.polar_equator_distance),
+            &starting_climate,
         );
-        climate.global_temperature = config.global_temperature;
-        climate.global_precipitation = config.global_precipitation;
-        climate.geologic_activity = config.geologic_activity;
+        climate.patchy = configured_str("worldClimate", &config.world_climate) == "patchy";
+        climate.global_temperature = configured_f32("globalTemperature", config.global_temperature);
+        climate.global_precipitation =
+            configured_f32("globalPrecipitation", config.global_precipitation);
+        climate.geologic_activity =
+            configured_f32("geologicActivity", config.geologic_activity);
 
         let id = |code: &str| {
             registry
@@ -1469,10 +1499,13 @@ impl GenWorker {
             map_size_z,
             sea_level: config.sea_level,
             climate,
-            landform_scale: config.landform_scale,
-            landcover: config.landcover,
-            oceanscale: config.oceanscale,
-            upheavel_commonness: config.upheavel_commonness,
+            landform_scale: configured_f32("landformScale", config.landform_scale),
+            landcover: configured_f32("landcover", config.landcover),
+            oceanscale: configured_f32("oceanscale", config.oceanscale),
+            upheavel_commonness: configured_f32(
+                "upheavelCommonness",
+                config.upheavel_commonness,
+            ),
             region_x: (config.spawn_x as i32).div_euclid(REGION_BLOCKS),
             region_z: (config.spawn_z as i32).div_euclid(REGION_BLOCKS),
             block_ids: GeneratorBlockIds {
@@ -1488,16 +1521,6 @@ impl GenWorker {
             },
         };
 
-        let configured_bool = |key: &str, default: bool| match world_config.get(key) {
-            Some(serde_json::Value::Bool(value)) => *value,
-            Some(serde_json::Value::String(value)) => to_bool(value, default),
-            _ => default,
-        };
-        let configured_f32 = |key: &str, default: f32| match world_config.get(key) {
-            Some(serde_json::Value::Number(value)) => value.as_f64().unwrap_or(default as f64) as f32,
-            Some(serde_json::Value::String(value)) => value.parse().unwrap_or(default),
-            _ => default,
-        };
         let global_forestation = configured_f32("globalForestation", config.global_forestation);
         let snow_accum = configured_bool("snowAccum", config.snow_accum);
         let mut generator = ColumnGenerator::new(
@@ -4189,6 +4212,7 @@ impl GenWorker {
                 global_temperature: 1.0,
                 global_precipitation: 1.0,
                 geologic_activity: 0.1,
+                patchy: false,
             }))
         };
         let message = match kind {

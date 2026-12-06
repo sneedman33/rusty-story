@@ -21,6 +21,8 @@ pub struct ClimateConfig {
     pub global_temperature: f32,
     pub global_precipitation: f32,
     pub geologic_activity: f32,
+    /// Vanilla `worldClimate: "patchy"` selects `NoiseClimatePatchy`.
+    pub patchy: bool,
 }
 
 impl ClimateConfig {
@@ -46,6 +48,7 @@ impl ClimateConfig {
             global_temperature: 1.0,
             global_precipitation: 1.0,
             geologic_activity: 0.05,
+            patchy: false,
         }
     }
 }
@@ -153,10 +156,16 @@ impl NoiseClimateRealistic {
 
 /// Port of `MapLayerClimate` followed by its vanilla perlin wobble.
 pub fn generate_climate_map(config: &ClimateConfig, region_x: i32, region_z: i32) -> Vec<i32> {
-    let noise = NoiseClimateRealistic::new(config);
-    let parent = ClimateLayer {
-        noise: ClimateNoise::Realistic(noise),
-        map_seed: config.seed + 2,
+    let parent = if config.patchy {
+        ClimateLayer {
+            noise: ClimateNoise::Patchy(NoiseClimatePatchy::new(config.seed)),
+            map_seed: config.seed + 2,
+        }
+    } else {
+        ClimateLayer {
+            noise: ClimateNoise::Realistic(NoiseClimateRealistic::new(config)),
+            map_seed: config.seed + 2,
+        }
     };
     let mut wobble = PerlinWobble::new(config.seed + 3, parent, 6, 0.7, 192.0, 192.0 * 0.15);
     let size = (REGION_SIZE / CLIMATE_MAP_SCALE) + 2 * CLIMATE_MAP_PADDING;
