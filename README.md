@@ -11,13 +11,16 @@ Rusty Story is in active development and already runs the official Vintage
 Story 1.22.7 client against official `.vcdbs` saves.
 
 * **Implemented:** protocol/login, native save read/write, chunk and map
-  streaming, survival and inventory, crafting and stations, containers, land
-  claims, waypoints and prospecting, core mobs and combat, persistence, metrics and
-  load tooling.
-* **Partial:** native worldgen edge cases, dynamic lighting, scripted boss
-  phases, locator-map consumption persistence and uncommon villager actions,
-  and large-scale production validation.
-* **Pending:** native Rust server modding, additional dimensions and the
+  streaming, survival and inventory, crafting, smithing and stations,
+  containers, land claims, waypoints and prospecting, trading with the
+  auction house and treasure locator maps, mechanical power, boats and
+  elevators, chiseled blocks and microblocks, mobs and combat including
+  boss phases, dynamic block lighting, the timeswitch past dimension,
+  persistence, metrics and load tooling.
+* **Partial:** native worldgen edge cases (residual block-patch and
+  story-grass differences), some uncommon mob actions, and large-scale
+  production validation.
+* **Pending:** native Rust server modding, zone-actor scaling and the
   1k/256 and 5k/512 production targets. Vanilla Vintage Story mods are
   intentionally not supported; see [FAQ.md](FAQ.md).
 
