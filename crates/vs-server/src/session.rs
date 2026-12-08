@@ -9241,6 +9241,7 @@ async fn grant_block_drops_scaled(
     let drops = match dead_drops {
         Some((drops, _)) => drops,
         None => crate::extra::block_break_drops(state, pos)
+            .or_else(|| crate::extra::loot_vessel_drops(state, player, block_id))
             .unwrap_or_else(|| block_drop_stacks_with_tool(state, block_id, held_tool(state, player))),
     };
     if drops.is_empty() {
@@ -9478,6 +9479,19 @@ fn expected_break_seconds(
 ) -> Option<f64> {
     let assets = state.assets.as_deref()?;
     let block = assets.block(block_id)?;
+    // `BlockLootVessel.OnGettingBroken` chips a flat 0.05 resistance per
+    // client tick (>=40ms apart) for the seven mining tools, ignoring tool
+    // speed. Wire resistance is x64-encoded by `CollectibleNet.SerializeFloat`.
+    if block.blockclass.as_deref() == Some("BlockLootVessel")
+        && held_tool(state, player).is_some_and(|tool| matches!(tool, 1..=6 | 10))
+    {
+        let resistance = block.resistance.unwrap_or(0).max(0) as f64 / 64.0;
+        return Some(if resistance <= 0.0 {
+            0.0
+        } else {
+            (resistance / 0.05).ceil() * 0.04
+        });
+    }
     let resistance = block.resistance.unwrap_or(200).max(0) as f64 / 100.0;
     if resistance <= 0.0 {
         return Some(0.0);
@@ -32009,6 +32023,95 @@ mod tests {
         player.with_inventory(|inventory| inventory.hotbar[0] = None);
         let bare = expected_break_seconds(&state, &player, granite).unwrap();
         assert!((bare - 5.12).abs() < 0.05, "bare={bare}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn loot_vessel_drops_roll_the_vessel_contents() {
+        let (state, dir) = real_asset_state("loot-vessel-drops");
+        let assets = state.assets.as_ref().unwrap();
+        let vessel = assets
+            .block_by_code("lootvessel-ore")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        let player = test_player_handle(&state, 1, 12, "Digger", "digger-uid");
+        // A plain player has `wholeVesselLootChance = 1`, so the self-drop roll
+        // (`rand < chance - 1`) never fires, and `lootTries = 1.35` truncates
+        // to exactly one contents stack per break.
+        for _ in 0..64 {
+            let drops = crate::extra::loot_vessel_drops(&state, &player, vessel).unwrap();
+            assert_eq!(drops.len(), 1, "exactly one stack per break");
+            let stack = &drops[0];
+            assert_eq!(stack.item_class, Some(1));
+            assert!(stack.stack_size.unwrap_or(0) >= 2);
+            let item = assets.item(stack.item_id.unwrap()).unwrap();
+            let code = item.code.as_deref().unwrap_or_default();
+            assert!(!code.starts_with("lootvessel"));
+            assert!(code.starts_with("ore-") || code.starts_with("nugget-"));
+        }
+        let granite = assets
+            .block_by_code("rock-granite")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        assert!(crate::extra::loot_vessel_drops(&state, &player, granite).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn loot_vessel_self_drop_requires_trait_stats() {
+        let (state, dir) = real_asset_state("loot-vessel-selfdrop");
+        let assets = state.assets.as_ref().unwrap();
+        let vessel = assets
+            .block_by_code("lootvessel-food")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        let player = test_player_handle(&state, 1, 13, "Pilferer", "pilferer-uid");
+        let mut stats = std::collections::HashMap::new();
+        stats.insert("wholeVesselLootChance".to_string(), 1.12f32);
+        player.set_stats(stats);
+        // With `wholeVesselLootChance = 1.12` the intact vessel drops on ~12%
+        // of breaks; 512 rolls without a single one is ~0.88^512 and
+        // effectively impossible.
+        let mut self_drops = 0;
+        for _ in 0..512 {
+            let drops = crate::extra::loot_vessel_drops(&state, &player, vessel).unwrap();
+            if drops
+                .iter()
+                .any(|stack| stack.item_class == Some(0) && stack.item_id == Some(vessel))
+            {
+                self_drops += 1;
+            }
+        }
+        assert!(self_drops > 0, "pilferer never kept a vessel in 512 breaks");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn loot_vessel_break_time_is_flat_tool_ticks() {
+        let (state, dir) = real_asset_state("loot-vessel-timing");
+        let assets = state.assets.as_ref().unwrap();
+        let vessel = assets
+            .block_by_code("lootvessel-ore")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        let pickaxe = assets
+            .item_by_code("pickaxe-copper")
+            .and_then(|item| item.item_id)
+            .unwrap();
+        let player = test_player_handle(&state, 1, 14, "Miner", "miner-timing-uid");
+        player.with_inventory(|inventory| {
+            inventory.active_slot = 0;
+            inventory.hotbar[0] = Some(proto::ItemStack {
+                item_class: Some(1),
+                item_id: Some(pickaxe),
+                stack_size: Some(1),
+                attributes: None,
+            });
+        });
+        // Frame resistance 28 decodes to 28/64 = 0.4375; the client chips 0.05
+        // per >=40ms tick, so 9 ticks = 0.36s regardless of the tool.
+        let expected = expected_break_seconds(&state, &player, vessel).unwrap();
+        assert!((expected - 0.36).abs() < 0.001, "expected={expected}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

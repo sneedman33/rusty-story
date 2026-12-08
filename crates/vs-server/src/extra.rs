@@ -1640,6 +1640,165 @@ pub fn block_break_drops(
     None
 }
 
+/// One `LootItem` entry of a vessel's `lootList` attribute.
+struct LootItemDef {
+    is_block: bool,
+    chance: f32,
+    min_quantity: f32,
+    max_quantity: f32,
+    codes: Vec<String>,
+}
+
+fn resolve_loot_item(assets: &AssetRegistry, code: &str) -> Option<i32> {
+    // Loot codes may carry a domain prefix; the frame indexes short codes.
+    let short = code.rsplit(':').next().unwrap_or(code);
+    let item = assets.item_by_code(code).or_else(|| assets.item_by_code(short))?;
+    item.item_id.filter(|id| *id > 0)
+}
+
+fn resolve_loot_block(assets: &AssetRegistry, code: &str) -> Option<i32> {
+    let short = code.rsplit(':').next().unwrap_or(code);
+    let block = assets.block_by_code(code).or_else(|| assets.block_by_code(short))?;
+    block.block_id.filter(|id| *id > 0)
+}
+
+/// Vanilla `BlockLootVessel.GetDrops`: a small blended chance keeps the intact
+/// vessel, otherwise `LootList.GenerateLoot` rolls the contents. `None` for
+/// blocks that are not loot vessels, so the caller falls through to the
+/// regular block drops.
+pub fn loot_vessel_drops(
+    state: &ServerState,
+    player: &PlayerHandle,
+    block_id: i32,
+) -> Option<Vec<proto::ItemStack>> {
+    let assets = state.assets.as_deref()?;
+    let block = assets.block(block_id)?;
+    if block.blockclass.as_deref() != Some("BlockLootVessel") {
+        return None;
+    }
+    // `GetBlended("wholeVesselLootChance") - 1` is zero for plain players, so
+    // only trait-modified stats (pilferer) ever keep the vessel intact.
+    let selfdrop_rate = player.stat("wholeVesselLootChance") - 1.0;
+    if crate::world::world_random() < selfdrop_rate as f64 {
+        return Some(vec![proto::ItemStack {
+            item_class: Some(0),
+            item_id: Some(block_id),
+            stack_size: Some(1),
+            attributes: None,
+        }]);
+    }
+    // `LootList.Create(Attributes["lootTries"].AsInt(),
+    // Attributes["lootList"].AsObject<LootItem[]>())`.
+    let Some(attributes) = block.attributes.as_deref() else {
+        return Some(Vec::new());
+    };
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(attributes) else {
+        return Some(Vec::new());
+    };
+    // `JsonObject.AsInt` truncates toward zero: 1.35 -> 1, 2.5 -> 2, so a
+    // vessel always drops exactly `floor(lootTries)` stacks.
+    let tries = parsed
+        .get("lootTries")
+        .and_then(|value| value.as_f64())
+        .map(|value| value as i32)
+        .unwrap_or(0);
+    let mut items: Vec<LootItemDef> = Vec::new();
+    if let Some(list) = parsed.get("lootList").and_then(|value| value.as_array()) {
+        for entry in list {
+            let Some(codes) = entry.get("codes").and_then(|value| value.as_array()) else {
+                continue;
+            };
+            let codes = codes
+                .iter()
+                .filter_map(|code| code.as_str().map(str::to_string))
+                .collect::<Vec<_>>();
+            if codes.is_empty() {
+                continue;
+            }
+            items.push(LootItemDef {
+                is_block: entry.get("type").and_then(|value| value.as_str()) == Some("block"),
+                chance: entry
+                    .get("chance")
+                    .and_then(|value| value.as_f64())
+                    .unwrap_or(0.0) as f32,
+                min_quantity: entry
+                    .get("minQuantity")
+                    .and_then(|value| value.as_f64())
+                    .unwrap_or(0.0) as f32,
+                max_quantity: entry
+                    .get("maxQuantity")
+                    .and_then(|value| value.as_f64())
+                    .unwrap_or(0.0) as f32,
+                codes,
+            });
+        }
+    }
+    // `LootList.Create` accumulates `TotalChance` in f32, in list order.
+    let total_chance: f32 = items.iter().map(|item| item.chance).sum();
+    // `variant = world.Rand.Next()` is drawn once per break and reused for
+    // every stack as `codes[variant % codes.Length]`.
+    let variant = (crate::world::world_random() * ((i32::MAX as f64) + 1.0)) as i32;
+    let drop_rate = player.stat("vesselContentsDropRate");
+    let mut curtries = tries as f32;
+    let mut stacks: Vec<proto::ItemStack> = Vec::new();
+    // `while (curtries >= 1f || (double)curtries > world.Rand.NextDouble())`
+    while curtries >= 1.0 || curtries as f64 > crate::world::world_random() {
+        // `GameMath.Shuffle`: k = rand.Next(n), then swap positions n-1 and k.
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        let mut n = order.len();
+        while n > 1 {
+            let k = (crate::world::world_random() * n as f64) as usize % n;
+            n -= 1;
+            order.swap(n, k);
+        }
+        // The chance walk is double arithmetic; exactly one entry always wins.
+        let mut choice = crate::world::world_random() * total_chance as f64;
+        for index in &order {
+            let item = &items[*index];
+            choice -= item.chance as f64;
+            if choice > 0.0 {
+                continue;
+            }
+            // `LootItem.GetDropQuantity` keeps f32 math, then
+            // `GameMath.RoundRandom` rounds probabilistically.
+            let roll = crate::world::world_random() as f32;
+            let qfloat = drop_rate
+                * (item.min_quantity + roll * (item.max_quantity - item.min_quantity));
+            let whole = qfloat as i32;
+            let fraction = qfloat - whole as f32;
+            let quantity = whole + if crate::world::world_random() < fraction as f64 {
+                1
+            } else {
+                0
+            };
+            // `LootItem.GetItemStack`: an unresolvable code drops nothing but
+            // the try still counts.
+            let code = &item.codes[variant as usize % item.codes.len()];
+            let stack = if item.is_block {
+                resolve_loot_block(assets, code).map(|id| proto::ItemStack {
+                    item_class: Some(0),
+                    item_id: Some(id),
+                    stack_size: Some(quantity),
+                    attributes: None,
+                })
+            } else {
+                resolve_loot_item(assets, code).map(|id| proto::ItemStack {
+                    item_class: Some(1),
+                    item_id: Some(id),
+                    stack_size: Some(quantity),
+                    attributes: None,
+                })
+            };
+            if let Some(stack) = stack {
+                stacks.push(stack);
+            }
+            break;
+        }
+        curtries -= 1.0;
+    }
+    Some(stacks)
+}
+
 // ---------------------------------------------------------------------------
 // Trough contents
 // ---------------------------------------------------------------------------
