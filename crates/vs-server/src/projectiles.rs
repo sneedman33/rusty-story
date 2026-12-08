@@ -473,7 +473,7 @@ pub struct ProjectileStep {
 pub struct ProjectileManager {
     world: Arc<World>,
     assets: Option<Arc<AssetRegistry>>,
-    table: BlockTable,
+    table: Arc<BlockTable>,
     next_id: AtomicI64,
     projectiles: RwLock<HashMap<i64, Arc<Projectile>>>,
     rng: Mutex<Rng>,
@@ -508,7 +508,7 @@ impl ProjectileManager {
         replay: bool,
         ground_y: i32,
     ) -> Self {
-        let table = BlockTable::new(assets.as_deref());
+        let table = BlockTable::shared(assets.as_deref());
         Self {
             world,
             assets,

@@ -2597,14 +2597,24 @@ impl OfficialWorld {
             decors_ids,
             compver: Some(version),
         };
-        let sunlight =
-            decode_sunlight(wire.light.as_deref(), wire.light_sat.as_deref()).map(Arc::from);
+        let sunlight = decode_sunlight(wire.light.as_deref(), wire.light_sat.as_deref())
+            .map(|light| crate::world::shared_light_layer(&light));
         let field: Arc<[u8]> = Arc::from(packets::chunk_field(&wire));
+        // Uniform layers (air, empty fluid, solid rock) share one allocation,
+        // and the merged layer is the solid layer itself when there is no
+        // fluid in the chunk.
+        let fluid_blocks = crate::world::shared_layer(&fluid_blocks);
+        let solid_blocks = crate::world::shared_layer(&solid_blocks);
+        let blocks = if fluid_blocks.iter().all(|id| *id == 0) && *blocks == *solid_blocks {
+            Arc::clone(&solid_blocks)
+        } else {
+            crate::world::shared_layer(&blocks)
+        };
         let chunk = Arc::new(OfficialChunk {
             field,
-            blocks: Arc::from(blocks),
-            solid_blocks: Arc::from(solid_blocks),
-            fluid_blocks: Arc::from(fluid_blocks),
+            blocks,
+            solid_blocks,
+            fluid_blocks,
             decor_pos: wire.decors_pos.clone(),
             decor_ids: wire.decors_ids.clone(),
             block_entities,

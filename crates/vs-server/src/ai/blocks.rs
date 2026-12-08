@@ -354,6 +354,26 @@ impl BlockTable {
         }
     }
 
+    /// One table per asset registry, shared by every system that needs it
+    /// (mob AI, projectiles). Each table holds per-block properties for the
+    /// whole registry (~35 MiB), so building it twice doubled that cost.
+    pub fn shared(assets: Option<&AssetRegistry>) -> Arc<Self> {
+        use std::sync::{Mutex, Weak};
+        static SHARED: Mutex<Option<(usize, Weak<BlockTable>)>> = Mutex::new(None);
+        let key = assets.map_or(0, |assets| assets as *const AssetRegistry as usize);
+        let mut shared = SHARED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((cached_key, table)) = shared.as_ref() {
+            if *cached_key == key {
+                if let Some(table) = table.upgrade() {
+                    return table;
+                }
+            }
+        }
+        let table = Arc::new(Self::new(assets));
+        *shared = Some((key, Arc::downgrade(&table)));
+        table
+    }
+
     pub fn get(&self, id: i32) -> Arc<BlockProps> {
         if id <= 0 {
             return Arc::clone(&self.air);

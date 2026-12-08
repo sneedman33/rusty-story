@@ -24,6 +24,52 @@ use crate::survival::SurvivalState;
 use crate::treeattr;
 use vs_wire::{encode_frame, COMPRESSION_THRESHOLD};
 
+/// Build a read-only chunk layer, sharing one allocation between all
+/// sections that hold a single block id (air above ground, empty fluid
+/// layers, solid rock). Each section layer is 128 KiB, and most of a
+/// generated column is uniform, so this removes the bulk of the
+/// `World.generated` footprint without changing the data the server sees.
+pub fn shared_layer(cells: &[i32]) -> Arc<[i32]> {
+    use std::sync::OnceLock;
+    const UNIFORM_LEN: usize = 32 * 32 * 32;
+    let Some(&first) = cells.first() else {
+        return Arc::from(cells);
+    };
+    if cells.len() != UNIFORM_LEN || cells.iter().any(|cell| *cell != first) {
+        return Arc::from(cells);
+    }
+    static UNIFORM: OnceLock<Mutex<HashMap<i32, Arc<[i32]>>>> = OnceLock::new();
+    let mut uniform = UNIFORM
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    uniform
+        .entry(first)
+        .or_insert_with(|| Arc::from(cells))
+        .clone()
+}
+
+/// `shared_layer` for per-block light layers (fully lit sky sections and
+/// fully dark underground sections are uniform).
+pub fn shared_light_layer(cells: &[u8]) -> Arc<[u8]> {
+    use std::sync::OnceLock;
+    let Some(&first) = cells.first() else {
+        return Arc::from(cells);
+    };
+    if cells.len() != 32 * 32 * 32 || cells.iter().any(|cell| *cell != first) {
+        return Arc::from(cells);
+    }
+    static UNIFORM: OnceLock<Mutex<HashMap<u8, Arc<[u8]>>>> = OnceLock::new();
+    let mut uniform = UNIFORM
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    uniform
+        .entry(first)
+        .or_insert_with(|| Arc::from(cells))
+        .clone()
+}
+
 /// Generated block layers kept in memory so the simulation can see terrain
 /// that is not present in the official save. Layers are split per 32-block
 /// chunk section to match the wire/cache layout.

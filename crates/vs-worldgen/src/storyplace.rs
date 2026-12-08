@@ -316,7 +316,7 @@ fn prepare_structure(
         use_worldgen_height: config.use_worldgen_height,
         disable_surface_blending: config.disable_surface_terrain_blending,
         generate_grass: config.generate_grass,
-        schematic: schematic.clone(),
+        schematic,
         offset_y,
         replace_with_blocklayers,
         remaps,

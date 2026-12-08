@@ -155,7 +155,7 @@ impl VanillaShared {
 
     pub fn new(assets: Option<&AssetRegistry>, spawn_cap_player_scaling: f32) -> Self {
         Self {
-            table: Arc::new(BlockTable::new(assets)),
+            table: BlockTable::shared(assets),
             spawn_cap_player_scaling,
             types: Mutex::new(HashMap::new()),
             elapsed_ms: AtomicI64::new(0),

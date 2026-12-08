@@ -2217,9 +2217,9 @@ impl GenWorker {
             let field = self.encoded.get(&(x, cy, z))?;
             let chunk = decode_chunk_field(field)?;
             data.solid
-                .push(Arc::from(crate::official::decode_layer(chunk.blocks.as_deref()).ok()?));
+                .push(crate::world::shared_layer(&crate::official::decode_layer(chunk.blocks.as_deref()).ok()?));
             data.fluid
-                .push(Arc::from(crate::official::decode_layer(chunk.liquids.as_deref()).ok()?));
+                .push(crate::world::shared_layer(&crate::official::decode_layer(chunk.liquids.as_deref()).ok()?));
             for entity in chunk.block_entities {
                 if let (Some(px), Some(py), Some(pz), Some(bytes)) =
                     (entity.pos_x, entity.pos_y, entity.pos_z, entity.data)
@@ -6359,8 +6359,8 @@ fn generated_chunk_data(
     for section in 0..sections {
         let start = section * BLOCKS_PER_CHUNK;
         let end = (start + BLOCKS_PER_CHUNK).min(column.solid.len());
-        solid.push(Arc::<[i32]>::from(&column.solid[start..end]));
-        fluid.push(Arc::<[i32]>::from(&column.fluid[start..end]));
+        solid.push(crate::world::shared_layer(&column.solid[start..end]));
+        fluid.push(crate::world::shared_layer(&column.fluid[start..end]));
     }
     let mut block_entities = HashMap::new();
     for ((x, y, z), data) in &column.block_entities {
@@ -6562,9 +6562,10 @@ mod tests {
         for angle in [0, 90, 180, 270] {
             let rotated = schematic.rotated(angle, |_| false, lookup);
             for data in rotated.block_entities.values() {
-                let vs_worldgen::schematic::SchematicBlockEntityData::Tree(tree) = data else {
+                let vs_worldgen::schematic::SchematicBlockEntityData::Tree(encoded) = data else {
                     continue;
                 };
+                let tree = encoded.decode();
                 let Some((_, crate::treeattr::Attr::IntArray(materials))) =
                     tree.iter().find(|(key, _)| key == "materials")
                 else {
@@ -7091,9 +7092,10 @@ mod tests {
             schematic.remap_legacy_codes(&remaps, &registry);
             let rotated = schematic.rotated(0, |_| false, lookup);
             for data in rotated.block_entities.values() {
-                let vs_worldgen::schematic::SchematicBlockEntityData::Tree(tree) = data else {
+                let vs_worldgen::schematic::SchematicBlockEntityData::Tree(encoded) = data else {
                     continue;
                 };
+                let tree = encoded.decode();
                 let Some((_, crate::treeattr::Attr::IntArray(materials))) =
                     tree.iter().find(|(key, _)| key == "materials")
                 else {

@@ -6,6 +6,7 @@
 //! applying structure-specific placement rules yet.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use vs_treeattr::{Attr, Tree};
@@ -46,7 +47,9 @@ pub struct SchematicBlock {
     pub y: i32,
     pub z: i32,
     /// Raw asset location from the schematic, e.g. `game:rock-granite`.
-    pub code: String,
+    /// Shared between every block with the same code: large schematics hold
+    /// millions of blocks, and an owned string each dominated their memory.
+    pub code: std::sync::Arc<str>,
     /// Index into the schematic-local block-id table.
     pub stored_id: i32,
     /// Whether the resolved block lives on the fluid layer (`ForFluidsLayer`).
@@ -312,16 +315,48 @@ pub trait SchematicWorld {
     }
 }
 
+/// A block-entity tree kept in its compact TreeAttribute byte encoding.
+///
+/// Schematics are loaded once and pre-rotated four ways, so holding every
+/// block entity as a parsed `Tree` (one heap `String` per key plus boxed
+/// values) cost several hundred MiB. The binary encoding round-trips exactly
+/// (`decode(encode(tree)) == tree`) and is ~5x smaller; it is shared through
+/// an `Arc` so schematic clones do not copy it. Consumers decode on use.
+#[derive(Clone)]
+pub struct EncodedTree(Arc<[u8]>);
+
+impl EncodedTree {
+    pub fn new(tree: &Tree) -> Self {
+        Self(vs_treeattr::encode(tree).into())
+    }
+
+    pub fn decode(&self) -> Tree {
+        vs_treeattr::decode(&self.0)
+            .map(|(tree, _)| tree)
+            .unwrap_or_default()
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for EncodedTree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.decode().fmt(f)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum SchematicBlockEntityData {
-    Tree(Tree),
+    Tree(EncodedTree),
     Raw(Vec<u8>),
 }
 
 impl SchematicBlockEntityData {
     pub fn contains_code(&self, needle: &str) -> bool {
         match self {
-            Self::Tree(tree) => tree.iter().any(|(key, value)| {
+            Self::Tree(tree) => tree.decode().iter().any(|(key, value)| {
                 key == "blockCode" && matches!(value, Attr::Str(code) if code.contains(needle))
             }),
             Self::Raw(raw) => raw
@@ -385,12 +420,16 @@ impl BlockSchematic {
                 item_codes.insert(id, value);
             }
         }
+        let shared_codes: HashMap<i32, (std::sync::Arc<str>, bool)> = codes
+            .iter()
+            .map(|(id, code)| (*id, (std::sync::Arc::from(code.as_str()), is_fluid(code))))
+            .collect();
         let mut blocks = Vec::with_capacity(json.indices.len());
         for (index, packed) in json.indices.iter().copied().enumerate() {
             let Some(stored_id) = json.block_ids.get(index).copied() else {
                 continue;
             };
-            let Some(code) = codes.get(&stored_id) else {
+            let Some((code, fluid)) = shared_codes.get(&stored_id) else {
                 continue;
             };
             blocks.push(SchematicBlock {
@@ -399,7 +438,7 @@ impl BlockSchematic {
                 z: ((packed >> 10) & 0x3FF) as i32,
                 code: code.clone(),
                 stored_id,
-                fluid: is_fluid(code),
+                fluid: *fluid,
             });
         }
         let block_entities = json
@@ -410,7 +449,7 @@ impl BlockSchematic {
                 let bytes = crate::dungeonmeta::decode_ascii85(&value)
                     .unwrap_or_else(|_| value.as_bytes().to_vec());
                 let data = match vs_treeattr::decode(&bytes) {
-                    Ok((tree, _)) => SchematicBlockEntityData::Tree(tree),
+                    Ok((tree, _)) => SchematicBlockEntityData::Tree(EncodedTree::new(&tree)),
                     Err(_) => SchematicBlockEntityData::Raw(bytes),
                 };
                 Some((key, data))
@@ -566,7 +605,7 @@ impl BlockSchematic {
             }
             for (index, data) in &self.block_entities {
                 if let SchematicBlockEntityData::Tree(tree) = data {
-                    let mut tree = tree.clone();
+                    let mut tree = tree.decode();
                     let (x, y, z) = Self::unpack_index(*index);
                     if let Some(code) = code_by_pos.get(&(x, y, z)) {
                         set_string(&mut tree, "blockCode", code);
@@ -574,7 +613,7 @@ impl BlockSchematic {
                     rotate_block_entity_tree(&mut tree, 0, &self.block_codes, block_id);
                     rotated
                         .block_entities
-                        .insert(*index, SchematicBlockEntityData::Tree(tree));
+                        .insert(*index, SchematicBlockEntityData::Tree(EncodedTree::new(&tree)));
                 }
             }
             return rotated;
@@ -587,19 +626,31 @@ impl BlockSchematic {
         let mut max_x = i32::MIN;
         let mut max_y = i32::MIN;
         let mut max_z = i32::MIN;
+        // Rotated code and fluid flag per distinct source code, so rotated
+        // blocks keep sharing one string per code.
+        let mut rotated_codes: HashMap<std::sync::Arc<str>, (std::sync::Arc<str>, bool)> =
+            HashMap::new();
         for block in &self.blocks {
             let (x, y, z) = rotate_pos(angle, self.size_x, self.size_z, block.x, block.y, block.z);
             let mut rotated = block.clone();
             rotated.x = x;
             rotated.y = y;
             rotated.z = z;
-            let rotated_code = rotate_block_code(&block.code, angle);
-            rotated.code = if block_id(&rotated_code).is_some() {
-                rotated_code
-            } else {
-                block.code.clone()
-            };
-            rotated.fluid = is_fluid(&rotated.code);
+            let (code, fluid) = rotated_codes
+                .entry(block.code.clone())
+                .or_insert_with(|| {
+                    let rotated_code = rotate_block_code(&block.code, angle);
+                    let code: std::sync::Arc<str> = if block_id(&rotated_code).is_some() {
+                        rotated_code.into()
+                    } else {
+                        block.code.clone()
+                    };
+                    let fluid = is_fluid(&code);
+                    (code, fluid)
+                })
+                .clone();
+            rotated.code = code;
+            rotated.fluid = fluid;
             if rotated.fluid {
                 fluids.push(rotated);
             } else {
@@ -668,7 +719,7 @@ impl BlockSchematic {
             let data = match data {
                 SchematicBlockEntityData::Raw(raw) => SchematicBlockEntityData::Raw(raw.clone()),
                 SchematicBlockEntityData::Tree(tree) => {
-                    let mut tree = tree.clone();
+                    let mut tree = tree.decode();
                     if let Some(code) = code_by_pos.get(&(ox, oy, oz)) {
                         let rotated_code = rotate_block_code(code, angle);
                         let rotated_code = if block_id(&rotated_code).is_some() {
@@ -679,7 +730,7 @@ impl BlockSchematic {
                         set_string(&mut tree, "blockCode", &rotated_code);
                     }
                     rotate_block_entity_tree(&mut tree, angle, &self.block_codes, block_id);
-                    SchematicBlockEntityData::Tree(tree)
+                    SchematicBlockEntityData::Tree(EncodedTree::new(&tree))
                 }
             };
             block_entities.insert(pack_index(x, y, z), data);
@@ -822,8 +873,13 @@ impl BlockSchematic {
                 };
             }
         }
+        let shared: HashMap<i32, std::sync::Arc<str>> = self
+            .block_codes
+            .iter()
+            .map(|(id, code)| (*id, std::sync::Arc::from(code.as_str())))
+            .collect();
         for block in &mut self.blocks {
-            if let Some(code) = self.block_codes.get(&block.stored_id) {
+            if let Some(code) = shared.get(&block.stored_id) {
                 block.code = code.clone();
             }
         }
@@ -837,7 +893,8 @@ impl BlockSchematic {
             }
         }
         for data in self.block_entities.values_mut() {
-            if let SchematicBlockEntityData::Tree(tree) = data {
+            if let SchematicBlockEntityData::Tree(encoded) = data {
+                let mut tree = encoded.decode();
                 if let Some((_, Attr::Str(code))) = tree.iter_mut().find(|(k, _)| k == "blockCode")
                 {
                     let path = code.split_once(':').map(|(_, p)| p).unwrap_or(code);
@@ -847,6 +904,7 @@ impl BlockSchematic {
                         } else {
                             format!("game:{replacement}")
                         };
+                        *encoded = EncodedTree::new(&tree);
                     }
                 }
             }
@@ -874,7 +932,7 @@ impl BlockSchematic {
             let bytes = match data {
                 SchematicBlockEntityData::Raw(raw) => raw.clone(),
                 SchematicBlockEntityData::Tree(tree) => {
-                    let mut tree = tree.clone();
+                    let mut tree = tree.decode();
                     set_int(&mut tree, "posx", x);
                     set_int(&mut tree, "posy", y);
                     set_int(&mut tree, "posz", z);
@@ -2494,7 +2552,7 @@ mod tests {
                 .any(|block| block.code.ends_with("water-still-7")));
         }
         // The unrotated copy keeps vanilla's declared size and order.
-        assert_eq!(schematic.blocks[0].code, "game:meta-underground");
+        assert_eq!(&*schematic.blocks[0].code, "game:meta-underground");
     }
 
     #[test]
@@ -2543,3 +2601,4 @@ mod tests {
         }
     }
 }
+
