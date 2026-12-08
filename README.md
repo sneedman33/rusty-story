@@ -4,8 +4,6 @@ Rusty Story is a from-scratch, protocol-compatible Vintage Story 1.22.7 server
 written in Rust. It is built from a reverse-engineered protocol specification
 and validated against the official game client, server and save format.
 
-The workspace crates and built binary keep their historical `vs-*` names
-(`vs-server`, `vs-worldgen`, ...); "Rusty Story" is the project name.
 
 ## Status
 
@@ -25,32 +23,12 @@ Story 1.22.7 client against official `.vcdbs` saves.
 
 See [docs/features.md](docs/features.md) for the complete feature list and
 [docs/missing-features.md](docs/missing-features.md) for compatibility details.
+The repository layout and protocol key facts are in
+[docs/repository.md](docs/repository.md).
 
 ## Community
 
 Join the Rusty Story Discord: <https://discord.gg/sMA225FpX>
-
-## Layout
-
-```
-crates/vs-proto/       generated protobuf messages
-crates/vs-wire/        TCP framing + zstd
-crates/vs-assets/      asset registry and vsxtool
-crates/vs-server/      the Rusty Story server
-docs/protocol/         protocol specification (start here)
-docs/features.md       feature list and implementation status
-docs/scalability.md    interest management, snapshot workers and load testing
-docs/server-config.md  serverconfig.json keys and precedence
-docs/server-commands.md chat and terminal command reference
-docs/missing-features.md   per-feature missing/compatibility comments
-docs/benchmarking.md   Rust vs vanilla performance benchmark
-docs/connect-official-client.md  official-client connection recipe
-fixtures/              captured packet sessions
-tools/schema-gen/      regenerate the schema from VintagestoryLib.dll
-tools/probe/           capture/validate handshakes
-reference/             decompiled tree + artifact hashes (decompiled/ is local)
-extracted/             unpacked server tarball (local, gitignored)
-```
 
 ## Quick start
 
@@ -70,86 +48,25 @@ make assets
 ./BENCHMARK.sh --clients 200 --duration 120  # Rust vs vanilla CSV summary
 ```
 
-`./RUN.sh` uses an existing official save when it finds one and otherwise
-generates a new world from the seed in `serverconfig.json`. Pass a numeric seed
-directly (`./RUN.sh fresh 12345`, `./RUN.sh official 12345` or `VS_SEED=12345`)
-to choose one. `./RUN.sh fresh random` lets the server pick a random seed,
-saves it to `<world_dir>/world.seed` (`world/world.seed` by default), and
-reuses it on later starts; the previous world directory is kept as a
-timestamped backup. Generated chunks are deterministic from the seed, while block
-edits, players and world state persist in the world directory. Use
-`VS_WORLD_DIR=world-seed-12345` to keep multiple generated worlds separate.
+`RUN.sh` builds the release binary if needed, checks the fixtures and asset
+frame, writes `server.log`, and in an interactive terminal gives you a `vs>`
+command console with a live status line (`--no-tui` or `VS_NO_TUI=true` for
+plain logs). Server settings come from
+[`serverconfig.json`](serverconfig.json), overridable by command-line flags
+and environment variables — see [docs/server-config.md](docs/server-config.md).
 
-To load a real official save, put `world.vcdbs` in `world/` (or make it the
-only `.vcdbs` in `Saves/` or the working directory) or set `"save_file"` in
-`serverconfig.json`:
+The source `.vcdbs` is never modified: on first use the server creates a
+writable copy at `world/world.vcdbs`, and terrain, entities and player state
+are all written back into that same file. Use `VS_WORLD_DIR=...` to keep
+multiple generated worlds separate; `./RUN.sh fresh random` persists its
+chosen seed in `<world_dir>/world.seed` and reuses it on later starts. Worlds
+created by builds older than the block-id remap fix should be started with a
+fresh world directory so inventories are imported with corrected ids.
 
-```bash
-VS_SAVE_FILE=/saves/MyWorld.vcdbs ./target/release/vs-server
-# or edit serverconfig.json: "save_file": "/saves/MyWorld.vcdbs"
-```
-
-The source `.vcdbs` is never modified. On first use the server creates a
-writable copy at `world/world.vcdbs`; terrain, chunks, entities, player rows
-and server-only state are all written back into that same file. There are no
-`world.json`, `entities.json` or `snow.bin` sidecars: legacy files from older
-builds are imported once and deleted after a successful save. `chunk_radius`
-(default 4) controls how many chunks are streamed around each player.
-
-If the writable world directory already contains state for a player, that
-state wins over a newly supplied source save. For a clean import (especially
-if `world/` has flat-world test edits), use a separate directory:
-
-```bash
-VS_WORLD_DIR=world-official ./RUN.sh official
-```
-
-Builds before the block-id remap fix stored official inventory item ids
-untranslated. When upgrading an existing official-world `world_dir`, start it
-with a fresh directory so player inventories are imported again with the
-corrected ids. This does not affect the flat-world `world/` directory.
-
-Server settings are read from [`serverconfig.json`](serverconfig.json) by
-default; command-line flags and environment variables override it. The loader
-accepts the official PascalCase vanilla `serverconfig.json` schema as well as
-the lower-case Rust keys, so an existing vanilla config can be used directly.
-See [docs/server-config.md](docs/server-config.md) and
-[docs/missing-features.md](docs/missing-features.md) for the key mapping and
-every accepted-but-unimplemented key. Use
-`./target/release/vs-server --config other.json` for a different file.
-
-`RUN.sh` builds the release binary if needed, checks the fixture and full
-asset frame, and writes `server.log` from inside the server process. In a real
-terminal it also enables the interactive footer: a live status line above a
-`vs>` command prompt, with logs scrolling above both. The status line updates in
-place and never clears a command that is being typed. Command history and
-cursor editing are available with the arrow keys. Pass `--no-tui` or set
-`VS_NO_TUI=true` for plain log output.
-Use `RUST_LOG=debug ./RUN.sh replay` for detailed packet logs.
-See [docs/scalability.md](docs/scalability.md) for load-test options.
-
-The server prints a compact `metrics:` line every 5 seconds with connected
-players, CPU, memory, network rates, snapshot throughput and queue pressure.
-It also reports `udp=` connected datagram clients, `items=` live ground items,
-and cumulative `hits=`, `deaths=` and `picks=` counters.
-
-Every chat line starting with `/` is a command. When the server runs in a
-terminal, stdin is also an interactive command console with a `vs>` prompt and
-full privileges. See [docs/server-commands.md](docs/server-commands.md) for
-the complete command reference, roles and privileges.
-
-Set `VS_STATS_INTERVAL=0` to disable it, or use a different interval in
-seconds. Per-client and chunk-streaming logs are `DEBUG`; use
-`RUST_LOG=vs_server=debug` to see them.
-
-The metrics line includes `fds=open/soft-limit`. For 1,000 clients, raise the
-file descriptor limit if your shell defaults to 1024:
-
-```bash
-ulimit -n 65536
-```
-
-`RUN.sh` and `LOADTEST.sh` raise it automatically up to the hard limit.
+The server prints a compact `metrics:` line every 5 seconds (`VS_STATS_INTERVAL`
+to tune); see [docs/scalability.md](docs/scalability.md) for load testing, and
+[docs/server-commands.md](docs/server-commands.md) for the chat/terminal
+command reference.
 
 ## Gameplay
 
@@ -271,7 +188,8 @@ blocks; use `--edit-rate` (`0` disables) and `--edit-radius` to tune that.
 See [docs/features.md](docs/features.md) for feature status and
 [docs/missing-features.md](docs/missing-features.md) for current limits.
 For the official-client recipe see
-[docs/connect-official-client.md](docs/connect-official-client.md).
+[docs/connect-official-client.md](docs/connect-official-client.md). Protocol
+key facts live in [docs/repository.md](docs/repository.md).
 
 Verify the checked-in schema against the shipped assembly:
 
@@ -294,20 +212,6 @@ Capture the handshake from a running server:
 .venv/bin/python tools/probe/capture_handshake.py \
   --port 42420 --out fixtures/1.22.7-handshake
 ```
-
-## Key facts
-
-| Fact | Value |
-| --- | --- |
-| Transport | TCP, port 42420, no TLS |
-| Frame header | 4-byte big-endian int; high bit = zstd-compressed |
-| Compression | zstd level -3, threshold 1460 bytes |
-| Initial packet limit | 5000 bytes |
-| Post-identification limit | 1,000,000 bytes (creative: unlimited) |
-| Envelope | protobuf; `Client.Id` tag 1, `Server.Id` tag 90, default 1 |
-| Network version | `1.22.6` |
-| Game version | `1.22.7` |
-| Assets | one `ServerAssets` packet, not files |
 
 ## License
 
