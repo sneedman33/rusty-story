@@ -16,8 +16,8 @@
 #   benchmark-results/<timestamp>/raw.txt
 #
 # Notes:
-# - Both servers use a private copy of `gloomy adventure world.vcdbs` by
-#   default, so they start from the same save and spawn point.
+# - Both servers use a private copy of the save passed with `--save`
+#   (default `world.vcdbs`), so they start from the same terrain and spawn.
 # - `--clients` uses the synthetic vs-load client against both servers over
 #   the official UDP transport. Runs with less than 90% UDP clients are marked
 #   invalid and exit non-zero. Pass `--load-tcp` for the TCP fallback. The

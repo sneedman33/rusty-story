@@ -9,9 +9,9 @@ starts the synthetic vs-load clients, and writes:
   <out>-events.csv   interesting server log lines (worldgen, readiness, errors)
   <out>.txt          human-readable summary
 
-The default world is a private copy of `gloomy adventure world.vcdbs`, so both
-servers open the same save and spawn point. Use `--world fresh` for a
-first-start/worldgen comparison instead.
+By default both servers open a private copy of the save passed with `--save`
+(default `world.vcdbs`), so they start from identical terrain and spawn point.
+Use `--world fresh` for a first-start/worldgen comparison instead.
 
 Examples:
   ./BENCHMARK.sh --clients 0 --duration 30
@@ -46,7 +46,7 @@ from typing import IO, Iterable, Optional
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_SAVE = ROOT / "gloomy adventure world.vcdbs"
+DEFAULT_SAVE = ROOT / "world.vcdbs"
 DEFAULT_RUST = ROOT / "target/release/vs-server"
 DEFAULT_LOAD = ROOT / "target/release/vs-load"
 DEFAULT_VANILLA = ROOT / "extracted"
@@ -68,6 +68,24 @@ def log(message: str) -> None:
 
 def now_utc() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def machine_info() -> dict[str, object]:
+    """CPU core count and total RAM, so a run records the hardware it used."""
+    try:
+        cores = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cores = os.cpu_count() or 0
+    total_mem_mb = None
+    meminfo = Path("/proc/meminfo")
+    if meminfo.exists():
+        for line in meminfo.read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    total_mem_mb = round(int(parts[1]) / 1024, 1)
+                break
+    return {"cpu_cores": cores, "total_mem_mb": total_mem_mb}
 
 
 def read_varint(data: bytes, offset: int) -> tuple[int, int]:
@@ -133,8 +151,27 @@ def prepare_rust_config(
     visible_players: Optional[int],
     chunk_radius: Optional[int],
     tracking_range: Optional[int],
+    seed: Optional[int] = None,
+    vanilla_dir: Optional[Path] = None,
 ) -> Path:
     config = json.loads(base.read_text())
+    assets = config.get("worldgen_assets")
+    if assets and not Path(assets).is_dir():
+        # The configured asset bundle (e.g. an extracted client) is missing;
+        # fall back to the vanilla server's assets so native worldgen still
+        # runs instead of silently degrading to placeholder terrain.
+        fallback = vanilla_dir / "assets" if vanilla_dir else None
+        if fallback and fallback.is_dir():
+            log(f"worldgen assets '{assets}' missing; using {fallback}")
+            config["worldgen_assets"] = str(fallback)
+        else:
+            log(
+                f"WARNING: worldgen assets '{assets}' missing and no vanilla "
+                "assets fallback found; rust worldgen will not start"
+            )
+    if seed is not None:
+        # Keep both benchmarked servers on the identical world seed.
+        config["seed"] = seed
     if fresh:
         config["flat_world"] = False
         config["save_file"] = None
@@ -495,6 +532,8 @@ def run_service(
             visible_players=args.visible_players,
             chunk_radius=args.chunk_radius,
             tracking_range=args.tracking_range,
+            seed=args.seed,
+            vanilla_dir=Path(args.vanilla_dir) if args.vanilla_dir else None,
         )
         rust_halo = json.loads(config.read_text()).get("worldgen_halo")
         command = [
@@ -894,12 +933,15 @@ def main() -> int:
     services: list[str] = ["rust", "vanilla"] if args.services == "both" else [args.services]
     save_source = args.save.resolve() if args.world == "existing" else None
     dotnet = find_dotnet(args.dotnet)
+    machine = machine_info()
 
     log("Benchmark configuration")
     log(f"  services:   {', '.join(services)}")
     log(f"  world:      {args.world}" + (f" ({save_source})" if save_source else ""))
+    log(f"  seed:       {args.seed}")
     log(f"  clients:    {args.clients}")
     log(f"  duration:   {args.duration}s, warmup {args.warmup}s, interval {args.interval}s")
+    log(f"  host:       {machine['cpu_cores']} cores, {machine['total_mem_mb']} MB RAM")
     log(f"  output:     {out}")
     log(f"  run dir:    {run_dir}")
     log("")
@@ -952,6 +994,8 @@ def main() -> int:
         "Vintage Story server benchmark",
         f"finished: {now_utc()}",
         f"world: {args.world}" + (f" ({save_source})" if save_source else ""),
+        f"seed: {args.seed}",
+        f"host: {machine['cpu_cores']} cores, {machine['total_mem_mb']} MB RAM",
         f"clients: {args.clients}, duration: {args.duration}s, warmup: {args.warmup}s",
         f"raw: {out}",
         f"events: {events_path}",
@@ -994,10 +1038,12 @@ def main() -> int:
             "services": services,
             "world": args.world,
             "save": str(save_source) if save_source else None,
+            "seed": args.seed,
             "clients": args.clients,
             "duration": args.duration,
             "warmup": args.warmup,
             "interval": args.interval,
+            "host": machine,
         }}, indent=2, default=str) + "\n")
         print(f"JSON summary written to {json_path}")
 
