@@ -71,6 +71,39 @@ to tune); see [docs/scalability.md](docs/scalability.md) for load testing, and
 [docs/server-commands.md](docs/server-commands.md) for the chat/terminal
 command reference.
 
+## Benchmarks
+
+`./BENCHMARK.sh` runs Rusty Story and the stock Vintage Story 1.22.7 dedicated
+server one after the other. On a 4-thread laptop CPU (Intel i5-4210H, 8 GB RAM)
+with a fresh world from seed `1747390210` — the same seed on both servers — and
+100 synthetic UDP clients for 5 minutes, followed by a world-generation phase.
+Both servers ran native worldgen from the same 1.22.7 game assets:
+
+| | Rusty Story | vanilla 1.22.7 |
+| --- | --- | --- |
+| fresh-world startup | **3.7 s** | 41–60 s |
+| peak RSS under load | **1,393 MB** | 3,903 MB |
+| CPU during load | 3.29 cores mean (3.83 peak) | **2.48 cores** mean (2.98 peak) |
+| clients joined, kept on UDP | 100/100 | 100/100 |
+| world generation | **19.3 chunks/s** (26 ms/chunk) | 5.7 chunks/s (157 ms/chunk) |
+| world-gen CPU | **0.51 cores** mean (0.89 peak) | 0.89 cores mean (1.38 peak) |
+| world-gen peak RSS | **1,132 MB** | 1,564 MB |
+
+Rust sides uses more CPU during the load phase (its worldgen runs on up to four
+dedicated threads and it pushes more chunk/entity updates per second) but keeps
+roughly a third of vanilla's memory and generates terrain ~3.4× faster per wall
+second.
+
+Notes: earlier runs of this benchmark were invalid — on the vanilla side every
+synthetic client crashed its character-selection handler (a missing `SkinParts`
+map in `vs-load`'s selection packet, now fixed), and on the Rusty Story side
+the worldgen asset bundle was missing, so the server silently fell back to
+placeholder terrain instead of native worldgen. The harness now uses the
+vanilla server's asset directory when the configured bundle is absent. The
+numbers above are from the first run where both servers generated and served a
+real world to all 100 bots. Method, shorter runs, and history are in
+[docs/benchmarking.md](docs/benchmarking.md).
+
 ## Gameplay
 
 The server starts in **survival** mode with a starting kit (copper tools,
