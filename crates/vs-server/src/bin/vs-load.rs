@@ -874,12 +874,31 @@ async fn run_bot(
     // bot can proceed like a real client that completed the class dialog.
     {
         let mut selection = Vec::new();
-        // CharacterSelectionPacket: CharacterClass=1, DidSelect=3.
+        // CharacterSelectionPacket, protobuf-net with implicit fields in
+        // alphabetical order: CharacterClass=1 (string), DidSelect=3 (bool),
+        // SkinParts=4 (repeated map entries). Vanilla's handler iterates
+        // SkinParts unconditionally, and protobuf-net leaves dictionary
+        // members null when the field is absent — sending no entries made
+        // every bot crash the character-selection handler with a
+        // NullReferenceException and get disconnected. One entry is enough;
+        // selectSkinPart stores unknown part codes without complaint.
         selection.push(0x0a);
         selection.push(b"commoner".len() as u8);
         selection.extend_from_slice(b"commoner");
         selection.push(0x18);
         selection.push(0x01);
+        // One SkinParts entry: {"hair": "brown"} — map-entry message with
+        // key at field 1 and value at field 2.
+        let mut entry = Vec::new();
+        entry.push(0x0a);
+        entry.push(4);
+        entry.extend_from_slice(b"hair");
+        entry.push(0x12);
+        entry.push(5);
+        entry.extend_from_slice(b"brown");
+        selection.push(0x22);
+        selection.push(entry.len() as u8);
+        selection.extend_from_slice(&entry);
         send_client(
             &mut writer,
             &proto::Client {
@@ -1189,15 +1208,21 @@ async fn run_bot(
             .await?;
         }
     }
-    if let Some(x) = args.teleport_x {
-        spawn.0 = x;
-    }
-    if let Some(y) = args.teleport_y {
-        spawn.1 = y;
-    }
-    if let Some(z) = args.teleport_z {
-        spawn.2 = z;
-    }
+    // `--teleport-*` moves the bot to a target (typically ungenerated terrain
+    // for chunk-generation benchmarks) after login. The server rejects
+    // client-reported positions that jump more than 128 blocks from its
+    // authoritative copy — vanilla parity — so the bot walks to the target in
+    // <=64-block steps instead of claiming the new position at once. `spawn`
+    // keeps the server-provided join position as the walk origin.
+    let mut teleport_target = if args.teleport_x.is_some() || args.teleport_z.is_some() {
+        Some((
+            args.teleport_x.unwrap_or(spawn.0),
+            args.teleport_y.unwrap_or(spawn.1),
+            args.teleport_z.unwrap_or(spawn.2),
+        ))
+    } else {
+        None
+    };
     stats.joined.fetch_add(1, Ordering::Relaxed);
     stats.live.fetch_add(1, Ordering::Relaxed);
     drop(join_permit);
@@ -1391,7 +1416,27 @@ async fn run_bot(
                 });
             }
         }
-        if now >= paused_until {
+        if let Some((target_tx, _target_ty, target_tz)) = teleport_target {
+            // Walk toward the teleport target in server-legal steps.
+            const TELEPORT_STEP: f64 = 64.0;
+            let dx = target_tx - x;
+            let dz = target_tz - z;
+            let dist = dx.hypot(dz);
+            if dist <= TELEPORT_STEP {
+                x = target_tx;
+                z = target_tz;
+                teleport_target = None;
+            } else {
+                x += dx / dist * TELEPORT_STEP;
+                z += dz / dist * TELEPORT_STEP;
+                yaw = dx.atan2(dz);
+                moving = true;
+                motion = (dx / dist * args.speed, dz / dist * args.speed);
+                stats
+                    .walked
+                    .fetch_add((TELEPORT_STEP * 100.0) as u64, Ordering::Relaxed);
+            }
+        } else if now >= paused_until {
             let dx = target_x - x;
             let dz = target_z - z;
             let distance = dx.hypot(dz);
