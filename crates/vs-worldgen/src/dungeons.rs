@@ -460,7 +460,10 @@ mod tests {
 
     #[test]
     fn loads_refinerynew_dungeon_config() {
-        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../extracted/assets"));
+        let root = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../extracted/assets"
+        ));
         if !root.exists() {
             return;
         }
@@ -490,7 +493,7 @@ mod tests {
         assert!(refinery.surface.is_some());
         assert!(!refinery.tiles.is_empty());
         assert!(refinery.total_chance > 0.0);
-        if std::env::var_os("DUNGEON_DEBUG").is_some() {
+        if crate::env_flag!("DUNGEON_DEBUG") {
             eprintln!(
                 "OUR tiles={} codes={:?}",
                 refinery.tiles.len(),

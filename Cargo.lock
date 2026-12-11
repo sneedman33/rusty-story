@@ -1864,6 +1864,7 @@ dependencies = [
  "quick-xml",
  "reqwest",
  "rusqlite",
+ "rustc-hash",
  "serde",
  "serde_json",
  "tokio",
@@ -1901,6 +1902,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "json5",
+ "rustc-hash",
  "serde",
  "serde_json",
  "vs-treeattr",

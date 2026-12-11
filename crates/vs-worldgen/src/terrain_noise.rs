@@ -3,6 +3,8 @@
 //! This is a direct port of `NewSimplexNoiseLayer` and
 //! `NewNormalizedSimplexFractalNoise` from VintagestoryAPI.
 
+use crate::fastmath::FloorI32;
+
 const PRIME_X: i64 = 5_910_200_641_878_280_303;
 const PRIME_Y: i64 = 6_452_764_530_575_939_509;
 const PRIME_Z: i64 = 6_614_699_811_220_273_867;
@@ -209,22 +211,18 @@ const GRAD3: [f32; 192] = [
     0.0f32,
 ];
 
-fn normalized_gradients() -> &'static [f32; 192] {
-    static CELL: std::sync::OnceLock<[f32; 192]> = std::sync::OnceLock::new();
-    CELL.get_or_init(|| {
-        let mut out = [0.0f32; 192];
-        for (i, value) in GRAD3.iter().enumerate() {
-            // Vanilla computes this division in double and then stores float.
-            out[i] = (*value as f64 / NORMALIZER_3D) as f32;
-        }
-        out
-    })
-}
-
-#[inline]
-fn grad3(index: usize) -> f32 {
-    normalized_gradients()[index % 192]
-}
+/// GRAD3 divided by the normalizer, computed at compile time. Vanilla does
+/// the division in double and stores float; const evaluation follows the
+/// same IEEE rules, so the values are identical to the runtime ones.
+static NORMALIZED_GRAD3: [f32; 192] = {
+    let mut out = [0.0f32; 192];
+    let mut i = 0;
+    while i < 192 {
+        out[i] = (GRAD3[i] as f64 / NORMALIZER_3D) as f32;
+        i += 1;
+    }
+    out
+};
 
 #[inline]
 fn hash_primes(seed: i64, x: i64, y: i64, z: i64) -> i64 {
@@ -238,8 +236,10 @@ fn grad(hash: i64, dx: f32, dy: f32, dz: f32) -> f32 {
     let gi = (hash as i32 & 0x3FC) as usize;
     // 192 is a multiple of 4, so the three consecutive entries are always
     // available modulo the table.
+    // gi is a multiple of 4 below 1024, so base + 2 < 192.
     let base = gi % 192;
-    grad3(base) * dx + grad3(base + 1) * dy + grad3(base + 2) * dz
+    let g = &NORMALIZED_GRAD3[base..base + 3];
+    g[0] * dx + g[1] * dy + g[2] * dz
 }
 
 pub fn evaluate_improved_xz(seed: i64, x: f64, y: f64, z: f64) -> f32 {
@@ -253,9 +253,9 @@ pub fn evaluate_improved_xz(seed: i64, x: f64, y: f64, z: f64) -> f32 {
 }
 
 fn noise3_unrotated_base(seed: i64, xr: f64, yr: f64, zr: f64) -> f32 {
-    let xrb = xr.floor() as i32;
-    let yrb = yr.floor() as i32;
-    let zrb = zr.floor() as i32;
+    let xrb = xr.floor_i32();
+    let yrb = yr.floor_i32();
+    let zrb = zr.floor_i32();
     let xi = (xr - xrb as f64) as f32;
     let yi = (yr - yrb as f64) as f32;
     let zi = (zr - zrb as f64) as f32;

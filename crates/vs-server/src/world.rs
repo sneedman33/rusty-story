@@ -4,11 +4,12 @@
 //! other without knowing about each other. Sends use the same unbounded
 //! per-connection channel as the connection's own writer task.
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -719,7 +720,10 @@ impl PlayerHandle {
 
     /// Extra stat modifiers as (category, code, value).
     pub fn extra_stat_mods(&self) -> Vec<(String, String, f32)> {
-        self.extra_stat_mods.read().expect("player extra stats lock").clone()
+        self.extra_stat_mods
+            .read()
+            .expect("player extra stats lock")
+            .clone()
     }
 
     pub fn has_extra_stat_mod(&self, category: &str, code: &str) -> bool {
@@ -733,7 +737,10 @@ impl PlayerHandle {
     /// `EntityStats.Set` for an extra modifier; callers republish the stats
     /// tree through `survival::refresh_wearable_stats`.
     pub fn set_extra_stat_mod(&self, category: &str, code: &str, value: f32) {
-        let mut mods = self.extra_stat_mods.write().expect("player extra stats lock");
+        let mut mods = self
+            .extra_stat_mods
+            .write()
+            .expect("player extra stats lock");
         if let Some(entry) = mods
             .iter_mut()
             .find(|(cat, key, _)| cat == category && key == code)
@@ -907,10 +914,12 @@ impl PlayerHandle {
             return Vec::new();
         };
         let sub = |tree: &treeattr::Tree, key: &str| -> Option<treeattr::Tree> {
-            tree.iter().find(|(k, _)| k == key).and_then(|(_, v)| match v {
-                treeattr::Attr::Tree(inner) => Some(inner.clone()),
-                _ => None,
-            })
+            tree.iter()
+                .find(|(k, _)| k == key)
+                .and_then(|(_, v)| match v {
+                    treeattr::Attr::Tree(inner) => Some(inner.clone()),
+                    _ => None,
+                })
         };
         let Some(parts) = sub(&tree, "skinConfig").and_then(|t| sub(&t, "appliedParts")) else {
             return Vec::new();
@@ -1925,6 +1934,76 @@ fn default_item_class() -> i32 {
     -1
 }
 
+/// A lock-free "may this chunk have entries" filter in front of a locked
+/// per-chunk map. Block lookups are by far the hottest world operation and
+/// almost all of them hit chunks without edits; checking a bit here instead
+/// of taking the shared lock keeps collision and AI threads from bouncing the
+/// lock's cache line. Bits are only ever set (false positives fall through to
+/// the map), and are set before the map insert.
+static NEXT_WORLD_ID: AtomicU64 = AtomicU64::new(1);
+
+const GENERATED_CACHE_SLOTS: usize = 4;
+
+type GeneratedSlot = Option<(u64, u64, (i32, i32), Arc<GeneratedChunkData>)>;
+
+struct GeneratedColumnCache {
+    slots: [GeneratedSlot; GENERATED_CACHE_SLOTS],
+    next: usize,
+    /// Slot of the most recent hit, checked first.
+    last: usize,
+}
+
+impl GeneratedColumnCache {
+    const fn new() -> Self {
+        Self {
+            slots: [const { None }; GENERATED_CACHE_SLOTS],
+            next: 0,
+            last: 0,
+        }
+    }
+}
+
+thread_local! {
+    // Const-initialised so each access skips the lazy-init check.
+    static GENERATED_COLUMN_CACHE: std::cell::RefCell<GeneratedColumnCache> =
+        const { std::cell::RefCell::new(GeneratedColumnCache::new()) };
+}
+
+struct ChunkFilter {
+    bits: Box<[AtomicU64]>,
+}
+
+impl ChunkFilter {
+    const BITS: usize = 1 << 16;
+
+    fn new() -> Self {
+        Self {
+            bits: (0..Self::BITS / 64).map(|_| AtomicU64::new(0)).collect(),
+        }
+    }
+
+    fn bit(key: (i32, i32, i32)) -> usize {
+        let h = (key.0 as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (key.1 as u32 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+            ^ (key.2 as u32 as u64).wrapping_mul(0x1656_67B1_9E37_79F9);
+        ((h ^ (h >> 29)) as usize) & (Self::BITS - 1)
+    }
+
+    fn mark(&self, key: (i32, i32, i32)) {
+        let bit = Self::bit(key);
+        let word = &self.bits[bit / 64];
+        let mask = 1u64 << (bit % 64);
+        if word.load(Ordering::Relaxed) & mask == 0 {
+            word.fetch_or(mask, Ordering::SeqCst);
+        }
+    }
+
+    fn may_contain(&self, key: (i32, i32, i32)) -> bool {
+        let bit = Self::bit(key);
+        self.bits[bit / 64].load(Ordering::SeqCst) & (1u64 << (bit % 64)) != 0
+    }
+}
+
 fn chunk_key(pos: (i32, i32, i32)) -> (i32, i32, i32) {
     (
         pos.0.div_euclid(32),
@@ -2384,13 +2463,22 @@ pub struct World {
     spawns: RwLock<HashMap<String, Position>>,
     positions: RwLock<HashMap<String, Position>>,
     survival: RwLock<HashMap<String, SurvivalState>>,
-    blocks: RwLock<HashMap<(i32, i32, i32), HashMap<(i32, i32, i32), i32>>>,
+    blocks: RwLock<FxHashMap<(i32, i32, i32), FxHashMap<(i32, i32, i32), i32>>>,
+    /// Chunks that may have entries in `blocks`.
+    block_chunks: ChunkFilter,
     /// Runtime chiseled/microblock shapes. Entries are adopted lazily from the
     /// save/worldgen tree and persisted only when modified.
     microblocks: RwLock<HashMap<(i32, i32, i32), crate::microblock::MicroblockState>>,
     microblock_dirty: RwLock<HashSet<(i32, i32, i32)>>,
     microblock_checked: RwLock<HashSet<(i32, i32, i32)>>,
-    light_dirty: Mutex<HashSet<(i32, i32, i32)>>,
+    light_dirty: Mutex<FxHashSet<(i32, i32, i32)>>,
+    /// Last edit sequence number per chunk column, for caches derived from
+    /// block contents (room detection). See `note_column_edit`.
+    column_edit_seq: Mutex<FxHashMap<(i32, i32), u64>>,
+    /// Set after inserting into `light_dirty`, so light lookups can skip
+    /// locking it when nothing changed.
+    light_dirty_any: AtomicBool,
+    edit_seq: AtomicU64,
     /// Block positions changed since the mechanical manager last reconciled.
     mechanical_dirty: Mutex<HashSet<(i32, i32, i32)>>,
     reinforcements: RwLock<HashMap<(i32, i32, i32), ReinforcementState>>,
@@ -2398,7 +2486,9 @@ pub struct World {
     /// Fluid-layer edits, independent from solid blocks like the vanilla
     /// `ChunkData` solid and fluid layers. `Some(0)` explicitly clears the
     /// saved fluid at that position.
-    liquids: RwLock<HashMap<(i32, i32, i32), HashMap<(i32, i32, i32), i32>>>,
+    liquids: RwLock<FxHashMap<(i32, i32, i32), FxHashMap<(i32, i32, i32), i32>>>,
+    /// Chunks that may have entries in `liquids`.
+    liquid_chunks: ChunkFilter,
     /// Full decor lists for chunks changed since the official save. Stored
     /// under `"x,y,z"` keys for the world state blob.
     decor_edits: RwLock<HashMap<String, Vec<(i32, i32)>>>,
@@ -2436,8 +2526,17 @@ pub struct World {
     clay_forms: Mutex<HashMap<(i32, i32, i32), ClayFormState>>,
     dungeon_regions: RwLock<HashMap<(i32, i32), vs_worldgen::dungeons::DungeonRegionState>>,
     story_schematics_spawned: RwLock<HashMap<String, HashMap<String, i32>>>,
-    generated: RwLock<HashMap<(i32, i32), Arc<GeneratedChunkData>>>,
-    official: RwLock<Option<Arc<crate::official::OfficialWorld>>>,
+    generated: RwLock<FxHashMap<(i32, i32), Arc<GeneratedChunkData>>>,
+    /// Bumped whenever a generated column is replaced or dropped, which
+    /// invalidates the per-thread column caches (see `with_generated`).
+    generated_epoch: AtomicU64,
+    /// `!generated.is_empty()`, readable without the lock.
+    any_generated: AtomicBool,
+    /// Distinguishes worlds in the per-thread column caches.
+    instance_id: u64,
+    /// The opened save, set once at startup (lock-free on the hot block
+    /// lookup path).
+    official: OnceLock<Arc<crate::official::OfficialWorld>>,
     /// `GenMaps` region maps for the flat world.
     flat_maps: RwLock<Option<Arc<crate::flatmaps::FlatRegionMaps>>>,
     /// `ServerSystemRelight`: queued lighting tasks and relit chunk layers.
@@ -2484,8 +2583,13 @@ pub struct World {
 impl World {
     /// Set by `GenDevastationLayer.initWorldGen` from the story location.
     pub fn set_deva_location(&self, story: Option<((i32, i32, i32), i32)>) {
-        *self.deva_location.write().expect("deva location lock") = story
-            .map(|(center, _)| (f64::from(center.0), f64::from(center.1), f64::from(center.2)));
+        *self.deva_location.write().expect("deva location lock") = story.map(|(center, _)| {
+            (
+                f64::from(center.0),
+                f64::from(center.1),
+                f64::from(center.2),
+            )
+        });
         *self.deva_story.write().expect("deva story lock") = story;
     }
 
@@ -2500,8 +2604,7 @@ impl World {
     }
 
     pub fn erel_annoyed(&self) -> bool {
-        self.erel_annoyed
-            .load(std::sync::atomic::Ordering::Relaxed)
+        self.erel_annoyed.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn devastation_effects(&self) -> bool {
@@ -2520,7 +2623,11 @@ impl World {
             .read()
             .expect("deva location lock")
             .map(|(x, y, z)| {
-                let past = if dimension == 0 { 0.0 } else { crate::dimensions::ALT_WORLD as f64 };
+                let past = if dimension == 0 {
+                    0.0
+                } else {
+                    crate::dimensions::ALT_WORLD as f64
+                };
                 (x, y + past * crate::dimensions::DIMENSION_HEIGHT, z)
             })
     }
@@ -2573,15 +2680,20 @@ impl World {
             spawns: RwLock::new(HashMap::new()),
             positions: RwLock::new(HashMap::new()),
             survival: RwLock::new(HashMap::new()),
-            blocks: RwLock::new(HashMap::new()),
+            blocks: RwLock::new(FxHashMap::default()),
+            block_chunks: ChunkFilter::new(),
             microblocks: RwLock::new(HashMap::new()),
             microblock_dirty: RwLock::new(HashSet::new()),
             microblock_checked: RwLock::new(HashSet::new()),
-            light_dirty: Mutex::new(HashSet::new()),
+            light_dirty: Mutex::new(FxHashSet::default()),
+            column_edit_seq: Mutex::new(FxHashMap::default()),
+            light_dirty_any: AtomicBool::new(false),
+            edit_seq: AtomicU64::new(0),
             mechanical_dirty: Mutex::new(HashSet::new()),
             reinforcements: RwLock::new(HashMap::new()),
             reinforcement_chunks: RwLock::new(HashSet::new()),
-            liquids: RwLock::new(HashMap::new()),
+            liquids: RwLock::new(FxHashMap::default()),
+            liquid_chunks: ChunkFilter::new(),
             decor_edits: RwLock::new(HashMap::new()),
             runtime_block_entities: RwLock::new(HashMap::new()),
             claims: RwLock::new(Vec::new()),
@@ -2601,8 +2713,11 @@ impl World {
             clay_forms: Mutex::new(HashMap::new()),
             dungeon_regions: RwLock::new(HashMap::new()),
             story_schematics_spawned: RwLock::new(HashMap::new()),
-            generated: RwLock::new(HashMap::new()),
-            official: RwLock::new(None),
+            generated: RwLock::new(FxHashMap::default()),
+            generated_epoch: AtomicU64::new(0),
+            any_generated: AtomicBool::new(false),
+            instance_id: NEXT_WORLD_ID.fetch_add(1, Ordering::Relaxed),
+            official: OnceLock::new(),
             flat_maps: RwLock::new(None),
             light_store: crate::relight::LightStore::default(),
             rain_heights: RwLock::new(HashMap::new()),
@@ -2634,6 +2749,7 @@ impl World {
         let mut blocks = self.blocks.write().expect("blocks lock poisoned");
         for block in data.blocks {
             let pos = (block.x, block.y, block.z);
+            self.block_chunks.mark(chunk_key(pos));
             blocks
                 .entry(chunk_key(pos))
                 .or_default()
@@ -2643,6 +2759,7 @@ impl World {
         let mut liquids = self.liquids.write().expect("liquids lock poisoned");
         for block in data.liquids {
             let pos = (block.x, block.y, block.z);
+            self.liquid_chunks.mark(chunk_key(pos));
             liquids
                 .entry(chunk_key(pos))
                 .or_default()
@@ -2896,6 +3013,7 @@ impl World {
     /// Drop every runtime override for one chunk column after `/wgen` deleted
     /// its save rows. The column regenerates from scratch on the next visit.
     pub fn forget_column(&self, chunk_x: i32, chunk_z: i32) {
+        self.note_column_edit(chunk_x, chunk_z);
         let in_column = |pos: &(i32, i32, i32)| {
             pos.0.div_euclid(32) == chunk_x && pos.2.div_euclid(32) == chunk_z
         };
@@ -2919,10 +3037,14 @@ impl World {
             .write()
             .expect("microblock checked lock")
             .retain(|pos| !in_column(pos));
-        self.generated
-            .write()
-            .expect("generated lock poisoned")
-            .remove(&(chunk_x, chunk_z));
+        {
+            let mut generated = self.generated.write().expect("generated lock poisoned");
+            if generated.remove(&(chunk_x, chunk_z)).is_some() {
+                self.generated_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            self.any_generated
+                .store(!generated.is_empty(), Ordering::Release);
+        }
         self.reinforcements
             .write()
             .expect("reinforcements lock")
@@ -3010,11 +3132,7 @@ impl World {
     }
 
     pub fn has_generated_columns(&self) -> bool {
-        !self
-            .generated
-            .read()
-            .expect("generated chunk lock")
-            .is_empty()
+        self.any_generated.load(Ordering::Acquire)
     }
 
     pub fn set_player_json_enabled(&self, enabled: bool) {
@@ -3031,11 +3149,13 @@ impl World {
     }
 
     pub fn set_official(&self, official: Arc<crate::official::OfficialWorld>) {
-        *self.official.write().expect("official world lock") = Some(official);
+        if self.official.set(official).is_err() {
+            tracing::warn!("official world already set; keeping the first one");
+        }
     }
 
     pub fn official(&self) -> Option<Arc<crate::official::OfficialWorld>> {
-        self.official.read().expect("official world lock").clone()
+        self.official.get().cloned()
     }
 
     pub fn set_flat_maps(&self, maps: Arc<crate::flatmaps::FlatRegionMaps>) {
@@ -3073,10 +3193,70 @@ impl World {
 
     /// Install or replace the generated layers for one chunk column.
     pub fn set_generated_column(&self, chunk_x: i32, chunk_z: i32, data: GeneratedChunkData) {
-        self.generated
-            .write()
+        let mut generated = self.generated.write().expect("generated chunk lock");
+        if generated
+            .insert((chunk_x, chunk_z), Arc::new(data))
+            .is_some()
+        {
+            self.generated_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        self.any_generated.store(true, Ordering::Release);
+        drop(generated);
+        self.note_column_edit(chunk_x, chunk_z);
+    }
+
+    /// Run `f` on a generated column. The hot block lookups go through this:
+    /// each thread keeps the last few columns it used, so repeated lookups in
+    /// the same area touch no shared lock or reference count. A cached column
+    /// is dropped as soon as any column is replaced or removed.
+    fn with_generated<R>(
+        &self,
+        chunk_x: i32,
+        chunk_z: i32,
+        f: impl FnOnce(&GeneratedChunkData) -> R,
+    ) -> Option<R> {
+        let epoch = self.generated_epoch.load(Ordering::Acquire);
+        let key = (chunk_x, chunk_z);
+        let mut f = Some(f);
+        // The callbacks only index column data and never re-enter, so they
+        // can run while the cache is borrowed (no reference count change).
+        let hit = GENERATED_COLUMN_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let last = cache.last;
+            for n in 0..GENERATED_CACHE_SLOTS {
+                let i = (last + n) % GENERATED_CACHE_SLOTS;
+                if let Some((world, slot_epoch, slot_key, column)) = &cache.slots[i] {
+                    if *world == self.instance_id && *slot_key == key {
+                        if *slot_epoch == epoch {
+                            let f = f.take().expect("generated column callback");
+                            let result = f(column);
+                            cache.last = i;
+                            return Some(result);
+                        }
+                        cache.slots[i] = None;
+                    }
+                }
+            }
+            None
+        });
+        if hit.is_some() {
+            return hit;
+        }
+        let column = self
+            .generated
+            .read()
             .expect("generated chunk lock")
-            .insert((chunk_x, chunk_z), Arc::new(data));
+            .get(&key)
+            .cloned()?;
+        let result = (f.take().expect("generated column callback"))(&column);
+        GENERATED_COLUMN_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let next = cache.next;
+            cache.slots[next] = Some((self.instance_id, epoch, key, column));
+            cache.last = next;
+            cache.next = (next + 1) % GENERATED_CACHE_SLOTS;
+        });
+        Some(result)
     }
 
     /// Drop generated columns that no active player/entity can reach.
@@ -3092,10 +3272,15 @@ impl World {
         let mut generated = self.generated.write().expect("generated chunk lock");
         let before = generated.len();
         generated.retain(|(x, z), _| {
-            centers.iter().any(|(cx, cz, radius)| {
-                (*x - *cx).abs() <= *radius && (*z - *cz).abs() <= *radius
-            })
+            centers
+                .iter()
+                .any(|(cx, cz, radius)| (*x - *cx).abs() <= *radius && (*z - *cz).abs() <= *radius)
         });
+        if generated.len() != before {
+            self.generated_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        self.any_generated
+            .store(!generated.is_empty(), Ordering::Release);
         before - generated.len()
     }
 
@@ -3108,22 +3293,25 @@ impl World {
     }
 
     fn generated_cell(&self, pos: (i32, i32, i32), fluid: bool) -> Option<i32> {
-        let column = self.generated_column(
-            pos.0.div_euclid(crate::flatworld::CHUNK_SIZE),
-            pos.2.div_euclid(crate::flatworld::CHUNK_SIZE),
-        )?;
         let section = pos.1.div_euclid(crate::flatworld::CHUNK_SIZE);
         if section < 0 {
             return None;
         }
-        let layer = if fluid {
-            column.fluid.get(section as usize)
-        } else {
-            column.solid.get(section as usize)
-        }?;
         let index = ((pos.1.rem_euclid(32) * 32 + pos.2.rem_euclid(32)) * 32 + pos.0.rem_euclid(32))
             as usize;
-        layer.get(index).copied()
+        self.with_generated(
+            pos.0.div_euclid(crate::flatworld::CHUNK_SIZE),
+            pos.2.div_euclid(crate::flatworld::CHUNK_SIZE),
+            |column| {
+                let layer = if fluid {
+                    column.fluid.get(section as usize)
+                } else {
+                    column.solid.get(section as usize)
+                }?;
+                layer.get(index).copied()
+            },
+        )
+        .flatten()
     }
 
     pub fn generated_solid_block(&self, pos: (i32, i32, i32)) -> Option<i32> {
@@ -3139,9 +3327,7 @@ impl World {
     /// in a known column; `None` means neither source covers this position.
     pub fn official_block(&self, pos: (i32, i32, i32)) -> Option<i32> {
         self.official
-            .read()
-            .expect("official world lock")
-            .as_ref()
+            .get()
             .and_then(|official| official.block_at(pos))
             .or_else(|| {
                 let solid = self.generated_solid_block(pos)?;
@@ -3155,18 +3341,14 @@ impl World {
 
     pub fn official_solid_block(&self, pos: (i32, i32, i32)) -> Option<i32> {
         self.official
-            .read()
-            .expect("official world lock")
-            .as_ref()
+            .get()
             .and_then(|official| official.solid_block_at(pos))
             .or_else(|| self.generated_solid_block(pos))
     }
 
     pub fn official_fluid_block(&self, pos: (i32, i32, i32)) -> Option<i32> {
         self.official
-            .read()
-            .expect("official world lock")
-            .as_ref()
+            .get()
             .and_then(|official| official.fluid_block_at(pos))
             .or_else(|| self.generated_fluid_block(pos))
     }
@@ -3174,9 +3356,7 @@ impl World {
     pub fn official_chunk_blocks(&self, key: (i32, i32, i32)) -> Option<std::sync::Arc<[i32]>> {
         if let Some(blocks) = self
             .official
-            .read()
-            .expect("official world lock")
-            .as_ref()
+            .get()
             .and_then(|official| official.chunk_block_ids(key))
         {
             return Some(blocks);
@@ -3200,9 +3380,7 @@ impl World {
         }
         if let Some(data) = self
             .official
-            .read()
-            .expect("official world lock")
-            .as_ref()
+            .get()
             .and_then(|official| official.block_entity_data_at(pos))
         {
             return Some(data);
@@ -3249,9 +3427,7 @@ impl World {
     /// The saved chunk's `ServerChunk` field, including its light layer.
     pub fn official_chunk_field(&self, key: (i32, i32, i32)) -> Option<Arc<[u8]>> {
         self.official
-            .read()
-            .expect("official world lock")
-            .as_ref()
+            .get()
             .and_then(|official| official.chunk(key))
             .map(|chunk| Arc::clone(&chunk.field))
     }
@@ -3260,9 +3436,7 @@ impl World {
         const CELLS: usize = 32 * 32 * 32;
         let saved = self
             .official
-            .read()
-            .expect("official world lock")
-            .as_ref()
+            .get()
             .and_then(|official| official.chunk_block_layers(key));
         let (mut solid, mut fluid) = match saved {
             Some((solid, fluid)) => (solid.to_vec(), fluid.to_vec()),
@@ -3284,7 +3458,8 @@ impl World {
         solid.resize(CELLS, 0);
         fluid.resize(CELLS, 0);
         let index = |pos: (i32, i32, i32)| {
-            ((pos.1.rem_euclid(32) * 32 + pos.2.rem_euclid(32)) * 32 + pos.0.rem_euclid(32)) as usize
+            ((pos.1.rem_euclid(32) * 32 + pos.2.rem_euclid(32)) * 32 + pos.0.rem_euclid(32))
+                as usize
         };
         for (pos, id) in self.block_edits_in_chunk(key) {
             solid[index(pos)] = id;
@@ -3339,21 +3514,19 @@ impl World {
         }
         if let Some(height) = self
             .official
-            .read()
-            .expect("official world lock")
-            .as_ref()
+            .get()
             .and_then(|official| official.rain_height_at(x, z))
         {
             return Some(height);
         }
-        self.generated_column(x.div_euclid(32), z.div_euclid(32))
-            .and_then(|column| {
-                column
-                    .rain_height
-                    .get((z.rem_euclid(32) * 32 + x.rem_euclid(32)) as usize)
-                    .copied()
-                    .map(i32::from)
-            })
+        self.with_generated(x.div_euclid(32), z.div_euclid(32), |column| {
+            column
+                .rain_height
+                .get((z.rem_euclid(32) * 32 + x.rem_euclid(32)) as usize)
+                .copied()
+                .map(i32::from)
+        })
+        .flatten()
     }
 
     /// Saved sunlight (0..31) from the official chunk light layer. Blocks
@@ -3363,9 +3536,7 @@ impl World {
             return Some(level);
         }
         self.official
-            .read()
-            .expect("official world lock")
-            .as_ref()
+            .get()
             .and_then(|official| official.sunlight_at(pos))
     }
 
@@ -3374,21 +3545,19 @@ impl World {
     pub fn terrain_height_at(&self, x: i32, z: i32) -> Option<i32> {
         if let Some(height) = self
             .official
-            .read()
-            .expect("official world lock")
-            .as_ref()
+            .get()
             .and_then(|official| official.terrain_height_at(x, z))
         {
             return Some(height);
         }
-        self.generated_column(x.div_euclid(32), z.div_euclid(32))
-            .and_then(|column| {
-                column
-                    .terrain_height
-                    .get((z.rem_euclid(32) * 32 + x.rem_euclid(32)) as usize)
-                    .copied()
-                    .map(i32::from)
-            })
+        self.with_generated(x.div_euclid(32), z.div_euclid(32), |column| {
+            column
+                .terrain_height
+                .get((z.rem_euclid(32) * 32 + x.rem_euclid(32)) as usize)
+                .copied()
+                .map(i32::from)
+        })
+        .flatten()
     }
 
     pub fn set_time(&self, total_seconds: i64, total_seconds_start: i64) {
@@ -3439,6 +3608,9 @@ impl World {
 
     /// Block id if this position has an explicit edit (including air = 0).
     pub fn edited_block(&self, pos: (i32, i32, i32)) -> Option<i32> {
+        if !self.block_chunks.may_contain(chunk_key(pos)) {
+            return None;
+        }
         self.blocks
             .read()
             .expect("blocks lock poisoned")
@@ -3509,8 +3681,11 @@ impl World {
     }
 
     /// Convert worldgen dungeon claims into server land claims.
+    /// Like `ServerWorldMap.Add`, every new claim is broadcast to connected
+    /// clients as an `addclaims` entry so their own access checks see it.
     pub fn add_dungeon_claims(&self, claims: &[vs_worldgen::dungeons::DungeonClaim]) -> usize {
         let mut added = 0;
+        let mut new_claims = Vec::new();
         for claim in claims {
             if claim.areas.is_empty() {
                 continue;
@@ -3540,7 +3715,7 @@ impl World {
             if duplicate {
                 continue;
             }
-            self.add_claim(crate::claims::Claim {
+            let claim = crate::claims::Claim {
                 owner_uid: String::new(),
                 owner_name: claim.owner.clone(),
                 description: claim.description.clone(),
@@ -3551,8 +3726,21 @@ impl World {
                 permitted_groups: Default::default(),
                 allow_use_everyone: claim.allow_use_everyone,
                 allow_traverse_everyone: claim.allow_traverse_everyone,
+            };
+            new_claims.push(proto::LandClaim {
+                data: Some(claim.to_net_bytes()),
             });
+            self.add_claim(claim);
             added += 1;
+        }
+        if !new_claims.is_empty() {
+            self.broadcast(
+                &packets::land_claims(proto::LandClaims {
+                    allclaims: Vec::new(),
+                    addclaims: new_claims,
+                }),
+                None,
+            );
         }
         added
     }
@@ -3844,7 +4032,7 @@ impl World {
         {
             return entries;
         }
-        let official = self.official.read().expect("official world lock").clone();
+        let official = self.official.get().cloned();
         let Some(official) = official else {
             return Vec::new();
         };
@@ -4089,6 +4277,7 @@ impl World {
                 .expect("runtime block entity lock")
                 .remove(&pos);
         }
+        self.block_chunks.mark(chunk_key(pos));
         self.blocks
             .write()
             .expect("blocks lock poisoned")
@@ -4117,6 +4306,8 @@ impl World {
             .lock()
             .expect("light dirty lock")
             .insert(chunk_key(pos));
+        self.light_dirty_any.store(true, Ordering::Release);
+        self.note_block_edit(pos);
         self.mechanical_dirty
             .lock()
             .expect("mechanical dirty lock")
@@ -4168,9 +4359,7 @@ impl World {
     ) -> Option<(std::sync::Arc<[i32]>, std::sync::Arc<[i32]>)> {
         if let Some(layers) = self
             .official
-            .read()
-            .expect("official world lock")
-            .as_ref()
+            .get()
             .and_then(|official| official.chunk_block_layers(key))
         {
             return Some(layers);
@@ -4189,7 +4378,51 @@ impl World {
         ))
     }
 
+    /// Record that block contents in a chunk column changed. Caches that
+    /// read blocks remember `edit_seq()` before computing and are stale once
+    /// any column they read has a newer sequence number.
+    pub fn note_column_edit(&self, chunk_x: i32, chunk_z: i32) {
+        let seq = self.edit_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        self.column_edit_seq
+            .lock()
+            .expect("column edit seq lock")
+            .insert((chunk_x, chunk_z), seq);
+    }
+
+    fn note_block_edit(&self, pos: (i32, i32, i32)) {
+        self.note_column_edit(pos.0.div_euclid(32), pos.2.div_euclid(32));
+    }
+
+    /// The current edit sequence number (see `note_column_edit`).
+    pub fn edit_seq(&self) -> u64 {
+        self.edit_seq.load(Ordering::Acquire)
+    }
+
+    /// True when no chunk column in the inclusive chunk range changed after
+    /// edit sequence `seq`.
+    pub fn columns_unchanged_since(
+        &self,
+        min_chunk: (i32, i32),
+        max_chunk: (i32, i32),
+        seq: u64,
+    ) -> bool {
+        let edits = self.column_edit_seq.lock().expect("column edit seq lock");
+        for cx in min_chunk.0..=max_chunk.0 {
+            for cz in min_chunk.1..=max_chunk.1 {
+                if edits.get(&(cx, cz)).is_some_and(|&edit| edit > seq) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     pub fn take_light_dirty(&self) -> Vec<(i32, i32, i32)> {
+        // Called on every light lookup: avoid the shared mutex when no chunk
+        // changed since the last call.
+        if !self.light_dirty_any.swap(false, Ordering::AcqRel) {
+            return Vec::new();
+        }
         self.light_dirty
             .lock()
             .expect("light dirty lock")
@@ -4253,6 +4486,8 @@ impl World {
             .lock()
             .expect("light dirty lock")
             .insert(chunk_key(pos));
+        self.light_dirty_any.store(true, Ordering::Release);
+        self.note_block_edit(pos);
         self.dirty.store(true, Ordering::Relaxed);
     }
 
@@ -4321,6 +4556,7 @@ impl World {
             }
             for (pos, id) in moved {
                 chunk.remove(&pos);
+                self.liquid_chunks.mark(chunk_key(pos));
                 liquids
                     .entry(chunk_key(pos))
                     .or_default()
@@ -4338,6 +4574,7 @@ impl World {
             .or_else(|| self.official_fluid_block(pos))
             .or_else(|| self.generated_fluid_block(pos))
             .unwrap_or(0);
+        self.liquid_chunks.mark(chunk_key(pos));
         self.liquids
             .write()
             .expect("liquids lock poisoned")
@@ -4351,6 +4588,8 @@ impl World {
             .lock()
             .expect("light dirty lock")
             .insert(chunk_key(pos));
+        self.light_dirty_any.store(true, Ordering::Release);
+        self.note_block_edit(pos);
         // A fluid-layer replacement only affects rain when the solid block at
         // the position lets rain through.
         let solid = self.solid_block_no_state(pos);
@@ -4363,6 +4602,9 @@ impl World {
     /// Fluid-layer edit at `pos`. `Some(0)` means the fluid was explicitly
     /// cleared; `None` means the official save layer is unchanged.
     pub fn liquid_edit(&self, pos: (i32, i32, i32)) -> Option<i32> {
+        if !self.liquid_chunks.may_contain(chunk_key(pos)) {
+            return None;
+        }
         self.liquids
             .read()
             .expect("liquids lock poisoned")
@@ -4376,7 +4618,7 @@ impl World {
             .read()
             .expect("liquids lock poisoned")
             .get(&key)
-            .cloned()
+            .map(|m| m.iter().map(|(k, v)| (*k, *v)).collect())
             .unwrap_or_default()
     }
 
@@ -4557,6 +4799,7 @@ impl World {
             .write()
             .expect("covers lock poisoned")
             .insert(pos, id);
+        self.note_block_edit(pos);
         self.dirty.store(true, Ordering::Relaxed);
     }
 
@@ -4567,6 +4810,7 @@ impl World {
             .expect("covers lock poisoned")
             .remove(&pos);
         if removed.is_some() {
+            self.note_block_edit(pos);
             self.dirty.store(true, Ordering::Relaxed);
         }
         removed
@@ -5205,7 +5449,7 @@ impl World {
             .read()
             .expect("blocks lock poisoned")
             .get(&key)
-            .cloned()
+            .map(|m| m.iter().map(|(k, v)| (*k, *v)).collect())
             .unwrap_or_default()
     }
 
@@ -5591,7 +5835,7 @@ impl World {
 
     fn save_data(&self) -> SaveData {
         // Native tables own these fields once an official save is attached.
-        let native = self.official.read().expect("official world lock").is_some();
+        let native = self.official.get().is_some();
         let mut blocks: Vec<SavedBlock> = if native {
             Vec::new()
         } else {
@@ -5878,7 +6122,7 @@ impl World {
     pub fn save(&self) -> Result<()> {
         // Official saves are written through `VanillaSave` into native tables
         // and gamedata moddata. Only development/flat worlds use `vsstate.db`.
-        if self.official.read().expect("official world lock").is_some() {
+        if self.official.get().is_some() {
             return Ok(());
         }
         let bytes = self.encode_save_bytes()?;

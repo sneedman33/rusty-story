@@ -130,8 +130,7 @@ fn heat_retention(
             let side = 1u8 << face;
             let opposite = 1u8 << (face ^ 1);
             if micro.volume_rel() >= 0.999
-                || (micro.volume_rel() >= 0.5
-                    && (almost & side != 0 || almost & opposite != 0))
+                || (micro.volume_rel() >= 0.5 && (almost & side != 0 || almost & opposite != 0))
             {
                 let material_id = micro
                     .cuboids
@@ -354,6 +353,60 @@ pub struct WorldSim {
     pumpkins: Mutex<HashMap<(i32, i32, i32), PumpkinVineState>>,
     /// Calendar and farming world-config values read once from the save.
     calendar: OnceLock<CalendarConfig>,
+    /// `RoomRegistry` cache: detected rooms by the chunk of their start
+    /// position.
+    rooms: Mutex<rustc_hash::FxHashMap<(i32, i32, i32), Vec<CachedRoom>>>,
+}
+
+/// Room search radius around the start block (`RoomRegistry` uses 14).
+const ROOM_RADIUS: i32 = 14;
+const ROOM_SPAN: usize = (2 * ROOM_RADIUS + 1) as usize;
+/// Upper bound on how long a cached room is trusted. Every block, cover,
+/// microblock and fluid edit invalidates rooms in its chunk column directly;
+/// this only bounds the effect of a change made through some other path.
+const ROOM_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+const ROOMS_PER_CHUNK: usize = 32;
+
+/// A detected room plus the cells it contains (vanilla `Room.PosInRoom`).
+struct CachedRoom {
+    info: RoomInfo,
+    base: (i32, i32, i32),
+    cells: Box<[u64]>,
+    edit_seq: u64,
+    created: std::time::Instant,
+}
+
+impl CachedRoom {
+    fn cell_index(base: (i32, i32, i32), pos: (i32, i32, i32)) -> Option<usize> {
+        let (dx, dy, dz) = (pos.0 - base.0, pos.1 - base.1, pos.2 - base.2);
+        let span = ROOM_SPAN as i32;
+        if !(0..span).contains(&dx) || !(0..span).contains(&dy) || !(0..span).contains(&dz) {
+            return None;
+        }
+        Some(((dx * span + dy) * span + dz) as usize)
+    }
+
+    /// `Room.Contains`.
+    fn contains(&self, pos: (i32, i32, i32)) -> bool {
+        Self::cell_index(self.base, pos)
+            .is_some_and(|index| self.cells[index / 64] & (1u64 << (index % 64)) != 0)
+    }
+
+    fn fresh(&self, world: &crate::world::World) -> bool {
+        if self.created.elapsed() > ROOM_CACHE_TTL {
+            return false;
+        }
+        // Walls one block outside the room bounds count too.
+        let min = (
+            (self.info.min.0 - 1).div_euclid(32),
+            (self.info.min.2 - 1).div_euclid(32),
+        );
+        let max = (
+            (self.info.max.0 + 1).div_euclid(32),
+            (self.info.max.2 + 1).div_euclid(32),
+        );
+        world.columns_unchanged_since(min, max, self.edit_seq)
+    }
 }
 
 impl Default for WorldSim {
@@ -380,6 +433,7 @@ impl WorldSim {
             dead_crops: Mutex::new(HashMap::new()),
             pumpkins: Mutex::new(HashMap::new()),
             calendar: OnceLock::new(),
+            rooms: Mutex::new(rustc_hash::FxHashMap::default()),
         }
     }
 
@@ -1240,7 +1294,11 @@ impl WorldSim {
 
     /// Farmland positions within `range` blocks (POI registry stand-in for
     /// `BlockEntityFarmland : IAnimalFoodSource`).
-    pub fn farmland_positions_near(&self, center: (i32, i32, i32), range: i32) -> Vec<(i32, i32, i32)> {
+    pub fn farmland_positions_near(
+        &self,
+        center: (i32, i32, i32),
+        range: i32,
+    ) -> Vec<(i32, i32, i32)> {
         let r2 = (range as i64) * (range as i64);
         self.farmland
             .lock()
@@ -1512,8 +1570,8 @@ impl WorldSim {
             .world
             .effective_time_scale(state.config.time_scale)
             .max(0) as f32;
-        let samples = (state.config.random_block_ticks_per_chunk as f32 * time_scale / 30.0)
-            .max(0.0);
+        let samples =
+            (state.config.random_block_ticks_per_chunk as f32 * time_scale / 30.0).max(0.0);
         let base_samples = samples.floor() as u32;
         let fraction = samples - base_samples as f32;
         for chunk in chunks {
@@ -1957,24 +2015,88 @@ impl WorldSim {
     /// Port of the parts of `RoomRegistry` used by greenhouse detection.
     /// Returns 1 when a fully enclosed room has more skylit than non-skylit
     /// columns and no exits.
+    ///
+    /// Like `RoomRegistry.GetRoomForPosition`, a room detected earlier is
+    /// reused for any position it contains (enclosed rooms first) until a
+    /// block in its chunk columns changes.
     pub(crate) fn room_info_at(
         &self,
         state: &ServerState,
         farmland_pos: (i32, i32, i32),
         has_crop: bool,
     ) -> RoomInfo {
-        let Some(assets) = state.assets.as_deref() else {
+        if state.assets.is_none() {
             return RoomInfo::default();
-        };
+        }
         let start = (
             farmland_pos.0,
             farmland_pos.1 + if has_crop { 1 } else { 0 },
             farmland_pos.2,
         );
-        let base = (start.0 - 14, start.1 - 14, start.2 - 14);
+        let chunk = (
+            start.0.div_euclid(32),
+            start.1.div_euclid(32),
+            start.2.div_euclid(32),
+        );
+        {
+            let mut rooms = self.rooms.lock().expect("room cache lock");
+            if let Some(list) = rooms.get_mut(&chunk) {
+                list.retain(|room| room.fresh(&state.world));
+                let enclosed = list
+                    .iter()
+                    .find(|room| room.info.exit_count == 0 && room.contains(start));
+                let found = enclosed.or_else(|| {
+                    list.iter()
+                        .find(|room| room.info.exit_count > 0 && room.contains(start))
+                });
+                if let Some(room) = found {
+                    return room.info;
+                }
+            }
+        }
+        let edit_seq = state.world.edit_seq();
+        let Some((info, base, cells)) = self.find_room(state, start) else {
+            return RoomInfo::default();
+        };
+        if info.fully_loaded {
+            let mut rooms = self.rooms.lock().expect("room cache lock");
+            if rooms.len() > 4096 {
+                rooms.retain(|_, list| {
+                    list.retain(|room| room.fresh(&state.world));
+                    !list.is_empty()
+                });
+            }
+            let list = rooms.entry(chunk).or_default();
+            if list.len() >= ROOMS_PER_CHUNK {
+                list.remove(0);
+            }
+            list.push(CachedRoom {
+                info,
+                base,
+                cells,
+                edit_seq,
+                created: std::time::Instant::now(),
+            });
+        }
+        info
+    }
+
+    /// `RoomRegistry.FindRoomForPosition`: flood fill from `start`.
+    fn find_room(
+        &self,
+        state: &ServerState,
+        start: (i32, i32, i32),
+    ) -> Option<(RoomInfo, (i32, i32, i32), Box<[u64]>)> {
+        let assets = state.assets.as_deref()?;
+        let base = (
+            start.0 - ROOM_RADIUS,
+            start.1 - ROOM_RADIUS,
+            start.2 - ROOM_RADIUS,
+        );
         let mut queue = VecDeque::new();
-        let mut visited: HashSet<(i32, i32, i32)> = HashSet::new();
-        let mut sky_columns: HashMap<(i32, i32), bool> = HashMap::new();
+        let mut visited: rustc_hash::FxHashSet<(i32, i32, i32)> = rustc_hash::FxHashSet::default();
+        let mut sky_columns: rustc_hash::FxHashMap<(i32, i32), bool> =
+            rustc_hash::FxHashMap::default();
         let mut min = (14i32, 14i32, 14i32);
         let mut max = (14i32, 14i32, 14i32);
         let mut exit_count = 0;
@@ -2096,7 +2218,13 @@ impl WorldSim {
                 || (sizex <= 7 && sizey <= 9 && sizez <= 7)
                 || (sizex <= 7 && sizey <= 7 && sizez <= 9);
         }
-        RoomInfo {
+        let mut cells = vec![0u64; (ROOM_SPAN * ROOM_SPAN * ROOM_SPAN).div_ceil(64)];
+        for &pos in &visited {
+            if let Some(index) = CachedRoom::cell_index(base, pos) {
+                cells[index / 64] |= 1u64 << (index % 64);
+            }
+        }
+        let info = RoomInfo {
             exit_count,
             skylight_count,
             non_skylight_count,
@@ -2106,7 +2234,8 @@ impl WorldSim {
             fully_loaded,
             min: (base.0 + min.0, base.1 + min.1, base.2 + min.2),
             max: (base.0 + max.0, base.1 + max.1, base.2 + max.2),
-        }
+        };
+        Some((info, base, cells.into_boxed_slice()))
     }
 
     /// `RoomRegistry.GetRoomForPosition` for an arbitrary block position.
@@ -3228,10 +3357,19 @@ impl WorldSim {
         // `BEBehaviorBurning.SpreadTo` ignites an idle neighbouring pile
         // (`BlockEntityGroundStorage.TryIgnite`) instead of placing fire.
         let hours = state.world.total_seconds() as f64 / 3600.0;
-        for (dx, dy, dz) in [(0, 0, -1), (1, 0, 0), (0, 0, 1), (-1, 0, 0), (0, 1, 0), (0, -1, 0)] {
+        for (dx, dy, dz) in [
+            (0, 0, -1),
+            (1, 0, 0),
+            (0, 0, 1),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+        ] {
             let target = (pos.0 + dx, pos.1 + dy, pos.2 + dz);
             if self.rand_f64() < 0.05 {
-                state.stations.try_ignite_ground_storage(assets, target, hours);
+                state
+                    .stations
+                    .try_ignite_ground_storage(assets, target, hours);
             }
         }
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
@@ -3414,12 +3552,19 @@ impl WorldSim {
                 .and_then(|attrs| attrs.get("smothersFire").and_then(|v| v.as_bool()))
                 .unwrap_or(false)
         };
-        let smothered = [(0, 0, -1), (1, 0, 0), (0, 0, 1), (-1, 0, 0), (0, 1, 0), (0, -1, 0)]
-            .into_iter()
-            .map(|(dx, dy, dz)| (pos.0 + dx, pos.1 + dy, pos.2 + dz))
-            .any(|npos| {
-                smothers(self.solid_id_at(state, npos)) || smothers(self.liquid_id_at(state, npos))
-            });
+        let smothered = [
+            (0, 0, -1),
+            (1, 0, 0),
+            (0, 0, 1),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+        ]
+        .into_iter()
+        .map(|(dx, dy, dz)| (pos.0 + dx, pos.1 + dy, pos.2 + dz))
+        .any(|npos| {
+            smothers(self.solid_id_at(state, npos)) || smothers(self.liquid_id_at(state, npos))
+        });
         if smothered && state.stations.extinguish_coal_pile(pos) {
             crate::session::broadcast_station(state, pos, None);
         }
@@ -4897,7 +5042,14 @@ impl WorldSim {
         if !state.config.cave_ins || !state.config.allow_falling_blocks {
             return;
         }
-        let mut faces = [(0, 0, -1), (1, 0, 0), (0, 0, 1), (-1, 0, 0), (0, 1, 0), (0, -1, 0)];
+        let mut faces = [
+            (0, 0, -1),
+            (1, 0, 0),
+            (0, 0, 1),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+        ];
         for index in (1..faces.len()).rev() {
             let swap = (self.rand_f64() * (index + 1) as f64) as usize;
             faces.swap(index, swap.min(index));
@@ -4932,10 +5084,8 @@ impl WorldSim {
                     bz as f64 + f64::from(beam.end[2]),
                 ];
                 let dy = (end[1] - start[1]).abs();
-                let length = ((end[0] - start[0]).powi(2)
-                    + dy.powi(2)
-                    + (end[2] - start[2]).powi(2))
-                .sqrt();
+                let length =
+                    ((end[0] - start[0]).powi(2) + dy.powi(2) + (end[2] - start[2]).powi(2)).sqrt();
                 // Vanilla accepts a beam when at least one endpoint is
                 // vertically supported. Steep/vertical beams only need one
                 // stable end; shallow beams need both.
@@ -4961,13 +5111,7 @@ impl WorldSim {
         assets: &AssetRegistry,
         point: [f64; 3],
     ) -> bool {
-        let at = |x: f64, y: f64, z: f64| {
-            (
-                x.floor() as i32,
-                y.floor() as i32,
-                z.floor() as i32,
-            )
-        };
+        let at = |x: f64, y: f64, z: f64| (x.floor() as i32, y.floor() as i32, z.floor() as i32);
         let block = at(point[0], point[1], point[2]);
         if self.vertical_support_strength(state, assets, block) > 0 {
             return true;
@@ -5020,7 +5164,9 @@ impl WorldSim {
         for ((sx, _, sz), width) in &supports {
             let dx = (*sx - pos.0) as f32;
             let dz = (*sz - pos.2) as f32;
-            let dist = (dx * dx + dz * dz - (*width - 1).max(0) as f32).max(0.0).sqrt();
+            let dist = (dx * dx + dz * dz - (*width - 1).max(0) as f32)
+                .max(0.0)
+                .sqrt();
             nearest = nearest.min(dist);
         }
         // Vanilla `ModSystemSupportBeamPlacer.GetStableMostBeam`.
@@ -5104,10 +5250,7 @@ impl WorldSim {
         (supports, unconnected)
     }
 
-    fn nearest_support_distance(
-        supports: &[((i32, i32, i32), i32)],
-        pos: (i32, i32, i32),
-    ) -> f32 {
+    fn nearest_support_distance(supports: &[((i32, i32, i32), i32)], pos: (i32, i32, i32)) -> f32 {
         if supports.is_empty() {
             return 99.0;
         }
@@ -5115,7 +5258,11 @@ impl WorldSim {
         for ((sx, _, sz), width) in supports {
             let dx = (*sx - pos.0) as f32;
             let dz = (*sz - pos.2) as f32;
-            nearest = nearest.min((dx * dx + dz * dz - (*width - 1).max(0) as f32).max(0.0).sqrt());
+            nearest = nearest.min(
+                (dx * dx + dz * dz - (*width - 1).max(0) as f32)
+                    .max(0.0)
+                    .sqrt(),
+            );
         }
         nearest
     }
@@ -5131,7 +5278,14 @@ impl WorldSim {
             + (self.rand_f64() * 30.0) as usize
             + (self.rand_f64() * 11.0) as usize * (self.rand_f64() * 11.0) as usize;
         let max_y = 1 + (self.rand_f64() * 3.0) as i32;
-        let offsets = [(0, 0, -1), (1, 0, 0), (0, 0, 1), (-1, 0, 0), (0, 1, 0), (0, -1, 0)];
+        let offsets = [
+            (0, 0, -1),
+            (1, 0, 0),
+            (0, 0, 1),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+        ];
         let mut queue = VecDeque::from([start]);
         let mut visited = HashSet::new();
         let mut unstable = Vec::new();
@@ -5311,7 +5465,6 @@ impl WorldSim {
             self.collapse_layer(state, layer.positions, layer.start, layer.y);
         }
     }
-
 }
 
 fn center(pos: (i32, i32, i32)) -> Position {
@@ -5458,7 +5611,10 @@ pub(crate) fn broadcast_microblock(state: &ServerState, pos: (i32, i32, i32)) {
         return;
     };
     let id = effective_block_id(state, pos);
-    let Some(classname) = assets.block(id).and_then(|block| block.entity_class.clone()) else {
+    let Some(classname) = assets
+        .block(id)
+        .and_then(|block| block.entity_class.clone())
+    else {
         return;
     };
     let Some(micro) = state.world.microblock_at(pos) else {
@@ -5541,15 +5697,16 @@ pub(crate) fn microblock_snow_neighbour_change(
                 .and_then(|block| block.code.as_deref())
                 .map(crate::snow::microblock_cover_level)
                 .unwrap_or(0);
-            mark_dirty =
-                level != 0 || has(&micro.snow_cuboids) || has(&micro.ground_snow_cuboids);
+            mark_dirty = level != 0 || has(&micro.snow_cuboids) || has(&micro.ground_snow_cuboids);
             if let Some(plain) = crate::snow::microblock_variant(assets, id, 0) {
                 if plain != id {
                     exchange_microblock(state, pos, plain);
                     mark_dirty = true;
                 }
             }
-            state.world.with_microblock_mut(pos, |micro| micro.clear_snow());
+            state
+                .world
+                .with_microblock_mut(pos, |micro| micro.clear_snow());
         }
     } else if !micro.side_almost_solid(5) {
         if !side_solid_at(state, assets, neib, 4) {
@@ -5644,8 +5801,7 @@ struct UnstableRockProps {
 
 fn distance_to_segment(point: [f64; 3], start: [f64; 3], end: [f64; 3]) -> f64 {
     let segment = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
-    let length_sq =
-        segment[0] * segment[0] + segment[1] * segment[1] + segment[2] * segment[2];
+    let length_sq = segment[0] * segment[0] + segment[1] * segment[1] + segment[2] * segment[2];
     let mut t = 0.0;
     if length_sq != 0.0 {
         t = ((point[0] - start[0]) * segment[0]
@@ -6284,9 +6440,10 @@ mod tests {
         state
             .world
             .set_block((0, 101, 0), microblock.block_id.unwrap());
-        state
-            .world
-            .set_microblock((0, 101, 0), crate::microblock::MicroblockState::full_cube(granite));
+        state.world.set_microblock(
+            (0, 101, 0),
+            crate::microblock::MicroblockState::full_cube(granite),
+        );
         assert_eq!(heat_retention(&state, (0, 101, 0), Some(microblock), 0), -1);
     }
 
@@ -6936,10 +7093,9 @@ mod tests {
             .and_then(|block| block.block_id)
             .unwrap();
         state.world.set_block((1, 110, 0), rock);
-        let (_, _, without) =
-            state
-                .worldsim
-                .search_collapsible(&state, assets, (1, 110, 0), 6.0);
+        let (_, _, without) = state
+            .worldsim
+            .search_collapsible(&state, assets, (1, 110, 0), 6.0);
         assert!(without >= 99.0, "unsupported rock should be fully unstable");
 
         state.world.set_support_beams(
@@ -6987,5 +7143,4 @@ mod tests {
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
-
 }

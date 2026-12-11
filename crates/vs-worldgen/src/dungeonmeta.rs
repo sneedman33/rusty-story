@@ -444,7 +444,7 @@ pub fn load_dungeon_tile_schematic(
         let mut min_y = i32::MAX;
         let mut min_z = i32::MAX;
         for block in &rotated.blocks {
-            if !block.fluid {
+            if !block.fluid() {
                 min_x = min_x.min(block.x);
                 min_y = min_y.min(block.y);
                 min_z = min_z.min(block.z);
@@ -455,7 +455,7 @@ pub fn load_dungeon_tile_schematic(
             let mut oy = i32::MAX;
             let mut oz = i32::MAX;
             for block in &schematic.blocks {
-                if block.fluid {
+                if block.fluid() {
                     continue;
                 }
                 let (bx, by, bz) = crate::schematic::rotate_local_pos(

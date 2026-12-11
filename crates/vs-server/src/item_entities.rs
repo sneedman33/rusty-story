@@ -10,7 +10,7 @@
 //! restored on startup.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -69,6 +69,49 @@ const PHYSICS_TICK: f64 = 1.0 / 30.0;
 /// `Entity.SelectionBox.Y2 - Entity.SwimmingOffsetY` for the item hitbox.
 const SWIM_LINE_OFFSET: f64 = 0.25 - 0.25 * 0.66;
 
+/// `EntityItem.FromItemstack` without a velocity: each axis uniform in
+/// [-0.05, 0.05) per tick.
+pub fn default_item_velocity() -> (f64, f64, f64) {
+    let rand = crate::fruittree::rand_f64;
+    (
+        f64::from(rand() as f32 * 0.1 - 0.05),
+        f64::from(rand() as f32 * 0.1 - 0.05),
+        f64::from(rand() as f32 * 0.1 - 0.05),
+    )
+}
+
+/// Player hitbox height (`hitboxSize.y` in `entities/humanoid/player.json`).
+const PLAYER_HITBOX_HEIGHT: f64 = 1.85;
+
+/// `InventoryPlayerGround.OnItemSlotModified` (the Q key): the stack spawns
+/// at 3/4 of the player's hitbox height and moves a tenth of the way per
+/// tick towards the point one block ahead of the eyes, plus 1.5x the
+/// player's own motion. Returns the spawn position and the base velocity
+/// before the per-stack random spread.
+pub fn player_drop_launch(
+    position: Position,
+    player_motion: (f64, f64, f64),
+) -> (Position, (f64, f64, f64)) {
+    let spawn = Position {
+        y: position.y + PLAYER_HITBOX_HEIGHT * 0.75,
+        ..position
+    };
+    // `EntityPos.AheadCopy(1)` uses float trigonometry.
+    let (yaw, pitch) = (position.yaw, position.pitch);
+    let ahead = (
+        position.x - f64::from(pitch.cos() * yaw.sin()),
+        position.y + f64::from(pitch.sin()),
+        position.z - f64::from(pitch.cos() * yaw.cos()),
+    );
+    let eye_y = ahead.1 + crate::projectiles::PLAYER_EYE_HEIGHT;
+    let velocity = (
+        (ahead.0 - spawn.x) * 0.1 + player_motion.0 * 1.5,
+        (eye_y - spawn.y) * 0.1 + player_motion.1 * 1.5,
+        (ahead.2 - spawn.z) * 0.1 + player_motion.2 * 1.5,
+    );
+    (spawn, velocity)
+}
+
 pub struct SpawnOutcome {
     #[allow(dead_code)]
     pub entity_id: i64,
@@ -89,6 +132,10 @@ pub struct ItemEntity {
     created: Instant,
     pickup_delay: f64,
     claimed: AtomicBool,
+    /// Vanilla `Entity.Attributes["tick"]`: one step per position packet,
+    /// starting at 2 after the spawn position (tick 1). The client plays
+    /// each packet over `(tick - previous tick) * 1/15 s`.
+    pos_tick: AtomicI32,
 }
 
 impl ItemEntity {
@@ -141,7 +188,22 @@ pub struct EntityManager {
     pickup_budget: Mutex<HashMap<i32, f32>>,
     /// Fixed-step accumulator for the vanilla 30 Hz entity physics tick.
     physics_accum: Mutex<f64>,
+    /// Short-lived spatial index for `nearby_items`: every mob looking for
+    /// food would otherwise scan every ground item (one lock each).
+    item_grid: Mutex<Option<Arc<ItemGrid>>>,
 }
+
+/// Items bucketed by `ITEM_GRID_CELL` columns, rebuilt at most once per
+/// `ITEM_GRID_TTL`. Bucket positions may be that old, so queries widen by
+/// `ITEM_GRID_SLACK` and then test each item's live position.
+struct ItemGrid {
+    built: Instant,
+    cells: rustc_hash::FxHashMap<(i32, i32), Vec<Arc<ItemEntity>>>,
+}
+
+const ITEM_GRID_CELL: f64 = 16.0;
+const ITEM_GRID_TTL: Duration = Duration::from_millis(50);
+const ITEM_GRID_SLACK: f64 = 2.0;
 
 impl EntityManager {
     pub fn new(world: Arc<World>, assets: Option<Arc<AssetRegistry>>, config: &Config) -> Self {
@@ -158,6 +220,7 @@ impl EntityManager {
             compress: config.compress_packets(),
             pickup_budget: Mutex::new(HashMap::new()),
             physics_accum: Mutex::new(0.0),
+            item_grid: Mutex::new(None),
         }
     }
 
@@ -270,6 +333,7 @@ impl EntityManager {
                 created,
                 pickup_delay: item.pickup_delay.max(0.0),
                 claimed: AtomicBool::new(false),
+                pos_tick: AtomicI32::new(2),
             });
             self.items
                 .write()
@@ -406,6 +470,7 @@ impl EntityManager {
             created: Instant::now(),
             pickup_delay,
             claimed: AtomicBool::new(false),
+            pos_tick: AtomicI32::new(2),
         });
         let spawn_frame: Arc<[u8]> = packets::frame(
             &packets::entity_spawn(vec![proto::Entity {
@@ -519,6 +584,31 @@ impl EntityManager {
         (updated, expired)
     }
 
+    fn item_grid(&self) -> Arc<ItemGrid> {
+        let mut slot = self.item_grid.lock().expect("item grid lock");
+        if let Some(grid) = slot.as_ref() {
+            if grid.built.elapsed() < ITEM_GRID_TTL {
+                return Arc::clone(grid);
+            }
+        }
+        let mut cells: rustc_hash::FxHashMap<(i32, i32), Vec<Arc<ItemEntity>>> =
+            rustc_hash::FxHashMap::default();
+        for item in self.items.read().expect("items lock").values() {
+            let p = item.position();
+            let key = (
+                (p.x / ITEM_GRID_CELL).floor() as i32,
+                (p.z / ITEM_GRID_CELL).floor() as i32,
+            );
+            cells.entry(key).or_default().push(Arc::clone(item));
+        }
+        let grid = Arc::new(ItemGrid {
+            built: Instant::now(),
+            cells,
+        });
+        *slot = Some(Arc::clone(&grid));
+        grid
+    }
+
     /// Loose items that could be eaten by an animal. The returned stacks are
     /// clones; callers consume through `consume_one`.
     pub fn nearby_items(
@@ -527,17 +617,75 @@ impl EntityManager {
         radius: f64,
     ) -> Vec<(i64, proto::ItemStack, Position)> {
         let radius_sq = radius * radius;
+        let grid = self.item_grid();
+        let reach = radius + ITEM_GRID_SLACK;
+        let min_x = ((position.x - reach) / ITEM_GRID_CELL).floor() as i32;
+        let max_x = ((position.x + reach) / ITEM_GRID_CELL).floor() as i32;
+        let min_z = ((position.z - reach) / ITEM_GRID_CELL).floor() as i32;
+        let max_z = ((position.z + reach) / ITEM_GRID_CELL).floor() as i32;
+        let mut out = Vec::new();
+        for cx in min_x..=max_x {
+            for cz in min_z..=max_z {
+                let Some(cell) = grid.cells.get(&(cx, cz)) else {
+                    continue;
+                };
+                for item in cell {
+                    let p = item.position();
+                    let dx = p.x - position.x;
+                    let dy = p.y - position.y;
+                    let dz = p.z - position.z;
+                    if dx * dx + dy * dy + dz * dz <= radius_sq {
+                        out.push((item.entity_id, Arc::clone(item), p));
+                    }
+                }
+            }
+        }
+        if out.is_empty() {
+            return Vec::new();
+        }
+        // The grid may still hold items removed since it was built.
+        let items = self.items.read().expect("items lock");
+        out.into_iter()
+            .filter(|(id, _, _)| items.contains_key(id))
+            .map(|(id, item, p)| (id, item.stack(), p))
+            .collect()
+    }
+
+    /// Items within `radius` of any of `centers`, in one pass over the items
+    /// and without cloning stacks: `(entity id, item class, item id, stack
+    /// size, position)`.
+    pub fn items_near_any(
+        &self,
+        centers: &[Position],
+        radius: f64,
+    ) -> Vec<(i64, i32, i32, i32, Position)> {
+        if centers.is_empty() {
+            return Vec::new();
+        }
+        let radius_sq = radius * radius;
         self.items
             .read()
             .expect("items lock")
             .values()
             .filter_map(|item| {
                 let p = item.position();
-                let dx = p.x - position.x;
-                let dy = p.y - position.y;
-                let dz = p.z - position.z;
-                (dx * dx + dy * dy + dz * dz <= radius_sq)
-                    .then(|| (item.entity_id, item.stack(), p))
+                let near = centers.iter().any(|c| {
+                    let dx = p.x - c.x;
+                    let dy = p.y - c.y;
+                    let dz = p.z - c.z;
+                    dx * dx + dy * dy + dz * dz <= radius_sq
+                });
+                if !near {
+                    return None;
+                }
+                let stack = item.stack.read().expect("item stack lock");
+                Some((
+                    item.entity_id,
+                    stack.item_class.unwrap_or(1),
+                    stack.item_id.unwrap_or(0),
+                    stack.stack_size.unwrap_or(0),
+                    p,
+                ))
             })
             .collect()
     }
@@ -736,6 +884,34 @@ impl EntityManager {
                 result.expired.push(item.entity_id);
                 continue;
             }
+            // Resting fast path: an item with no motion, out of liquid and
+            // standing on a block stays put. Every physics tick would only add
+            // one tick of gravity that the supporting block cancels (and zero
+            // the vertical motion again), so skip the per-tick collision work.
+            // Almost every dropped item spends its life in this state. An
+            // item embedded in a block also reads as supported; it must take
+            // the full step so collision pushes it back out.
+            if old_motion == (0.0, 0.0, 0.0)
+                && fluid.is_none()
+                && collision.supported(
+                    previous.x,
+                    previous.y,
+                    previous.z,
+                    ITEM_HALF_WIDTH,
+                    0.0,
+                    ITEM_HEIGHT,
+                )
+                && !collision.collides_box(
+                    previous.x,
+                    previous.y,
+                    previous.z,
+                    ITEM_HALF_WIDTH,
+                    0.0,
+                    ITEM_HEIGHT,
+                )
+            {
+                continue;
+            }
             let grounded = collision.supported(
                 previous.x,
                 previous.y,
@@ -768,93 +944,89 @@ impl EntityManager {
             // fixed 30 Hz entity tick; `dtFactor = 60 * dt`.
             let density = self.stack_density(&item.stack());
             let mut pos = previous;
+            // `onGroundBefore`: the previous sub-step's
+            // `OnGround = CollidedVertically && Motion.Y <= 0`.
+            let mut on_ground_before = grounded;
             for _ in 0..ticks {
-                let tick = PHYSICS_TICK;
-                let dt_factor = 60.0 * tick;
-                let fluid = self.fluid_at(pos.x, pos.y, pos.z);
-                let feet_in_liquid = fluid.is_some();
-                let on_ground = grounded
-                    || collision.supported(
-                        pos.x,
-                        pos.y,
-                        pos.z,
-                        ITEM_HALF_WIDTH,
-                        0.0,
-                        ITEM_HEIGHT,
-                    );
-                if on_ground {
-                    if (mx * mx + mz * mz).sqrt() < 1e-5 {
-                        mx = 0.0;
-                        mz = 0.0;
-                    } else if !feet_in_liquid {
-                        // `friction = 1 - GroundDragValue * belowBlock.DragMultiplier`
-                        let friction = 1.0 - GROUND_DRAG;
-                        mx *= friction;
-                        mz *= friction;
-                    }
-                }
-                if let Some(fluid) = fluid.as_ref() {
-                    let drag = WATER_DRAG.powf(tick * 33.0);
-                    mx *= drag;
-                    my *= drag;
-                    mz *= drag;
-                    if let Some((px, py, pz)) = fluid.push {
-                        let strength = 300.0
-                            / density.clamp(750.0, 2500.0)
-                            * (dt_factor);
-                        mx += px * strength;
-                        my += py * strength;
-                        mz += pz * strength;
-                    }
-                    if age > 0.25 {
-                        let boyancy = (1.0 - density / fluid.density).clamp(-1.0, 1.0);
-                        let submerged =
-                            (fluid.surface - pos.y - SWIM_LINE_OFFSET).clamp(0.0, 1.0);
-                        let boyancy_strength =
-                            (60.0 * boyancy * submerged).clamp(-0.5, 1.5) - 1.0;
-                        let water_drag = (10.0
-                            * ((mx * mx + my * my + mz * mz).sqrt() * (dt_factor)).abs()
-                            - 0.019_999_999_552_965_164)
-                            .clamp(1.0, 1.25);
-                        my += GRAVITY_PER_SECOND / 60.0 * (dt_factor) * boyancy_strength;
-                        mx /= water_drag;
-                        my /= water_drag;
-                        mz /= water_drag;
-                    }
+                // `OnPhysicsTick`: fast entities take ten collision sub-steps.
+                let loops = if (mx * mx + my * my + mz * mz).sqrt() > 0.1 {
+                    10
                 } else {
-                    let drag = AIR_DRAG.powf(tick * 33.0);
-                    mx *= drag;
-                    my *= drag;
-                    mz *= drag;
-                    if age > 0.25 {
+                    1
+                };
+                for _ in 0..loops {
+                    let tick = PHYSICS_TICK / loops as f64;
+                    let dt_factor = 60.0 * tick;
+                    let fluid = self.fluid_at(pos.x, pos.y, pos.z);
+                    let feet_in_liquid = fluid.is_some();
+                    if on_ground_before {
+                        if (mx * mx + mz * mz).sqrt() < 1e-5 {
+                            mx = 0.0;
+                            mz = 0.0;
+                        } else if !feet_in_liquid {
+                            // `friction = 1 - GroundDragValue * belowBlock.DragMultiplier`
+                            let friction = 1.0 - GROUND_DRAG;
+                            mx *= friction;
+                            mz *= friction;
+                        }
+                    }
+                    if let Some(fluid) = fluid.as_ref() {
+                        let drag = WATER_DRAG.powf(tick * 33.0);
+                        mx *= drag;
+                        my *= drag;
+                        mz *= drag;
+                        if let Some((px, py, pz)) = fluid.push {
+                            let strength = 300.0 / density.clamp(750.0, 2500.0) * (dt_factor);
+                            mx += px * strength;
+                            my += py * strength;
+                            mz += pz * strength;
+                        }
+                        {
+                            let boyancy = (1.0 - density / fluid.density).clamp(-1.0, 1.0);
+                            let submerged =
+                                (fluid.surface - pos.y - SWIM_LINE_OFFSET).clamp(0.0, 1.0);
+                            let boyancy_strength =
+                                (60.0 * boyancy * submerged).clamp(-0.5, 1.5) - 1.0;
+                            let water_drag = (10.0
+                                * ((mx * mx + my * my + mz * mz).sqrt() * (dt_factor)).abs()
+                                - 0.019_999_999_552_965_164)
+                                .clamp(1.0, 1.25);
+                            my += GRAVITY_PER_SECOND / 60.0 * (dt_factor) * boyancy_strength;
+                            mx /= water_drag;
+                            my /= water_drag;
+                            mz /= water_drag;
+                        }
+                    } else {
+                        let drag = AIR_DRAG.powf(tick * 33.0);
+                        mx *= drag;
+                        my *= drag;
+                        mz *= drag;
                         my -= GRAVITY_PER_SECOND / 60.0 * (dt_factor);
                     }
+                    let desired = Position {
+                        x: pos.x + mx * (dt_factor),
+                        y: pos.y + my * (dt_factor),
+                        z: pos.z + mz * (dt_factor),
+                        yaw: pos.yaw,
+                        pitch: pos.pitch,
+                    };
+                    let (next, corrected) =
+                        collision.resolve_box(pos, desired, ITEM_HALF_WIDTH, 0.0, ITEM_HEIGHT);
+                    if (next.x - desired.x).abs() > 1e-4 {
+                        mx = 0.0;
+                    }
+                    let collided_vertically = (next.y - desired.y).abs() > 1e-4;
+                    let falling = my <= 0.0;
+                    if collided_vertically {
+                        my = 0.0;
+                    }
+                    on_ground_before = collided_vertically && falling;
+                    if (next.z - desired.z).abs() > 1e-4 {
+                        mz = 0.0;
+                    }
+                    pos = next;
+                    let _ = corrected;
                 }
-                let desired = Position {
-                    x: pos.x + mx * (dt_factor),
-                    y: pos.y + my * (dt_factor),
-                    z: pos.z + mz * (dt_factor),
-                    yaw: pos.yaw,
-                    pitch: pos.pitch,
-                };
-                let (next, corrected) = collision.resolve_box(
-                    pos,
-                    desired,
-                    ITEM_HALF_WIDTH,
-                    0.0,
-                    ITEM_HEIGHT,
-                );
-                if (next.x - desired.x).abs() > 1e-4 {
-                    mx = 0.0;
-                }
-                if (next.y - desired.y).abs() > 1e-4 {
-                    my = 0.0;
-                }
-                if (next.z - desired.z).abs() > 1e-4 {
-                    mz = 0.0;
-                }
-                pos = next;
-                let _ = corrected;
             }
             let next = pos;
             *item.motion.write().expect("item motion lock") = (mx, my, mz);
@@ -964,13 +1136,15 @@ impl EntityManager {
         out
     }
 
-    pub fn position_payload(&self, entity_id: i64, tick: i32) -> Option<Arc<[u8]>> {
+    pub fn position_payload(&self, entity_id: i64) -> Option<Arc<[u8]>> {
         let item = self
             .items
             .read()
             .expect("items lock")
             .get(&entity_id)
             .cloned()?;
+        // `GetIntAndIncrement("tick")`.
+        let tick = item.pos_tick.fetch_add(1, Ordering::Relaxed);
         let position = item.position();
         let motion = *item.motion.read().expect("item motion lock");
         const SCALE: f64 = 16_384.0;
@@ -1362,6 +1536,73 @@ mod tests {
         assert!(
             (100.0..100.05).contains(&y),
             "fast-falling item tunneled through generated terrain, got y={y}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn q_drop_launches_like_vanilla() {
+        // Standing still, facing -Z (yaw 0) and looking straight ahead.
+        let player = Position {
+            x: 10.0,
+            y: 100.0,
+            z: 10.0,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        let (spawn, velocity) = player_drop_launch(player, (0.0, 0.0, 0.0));
+        assert!((spawn.y - (100.0 + 1.85 * 0.75)).abs() < 1e-9);
+        assert!(velocity.0.abs() < 1e-9);
+        assert!((velocity.1 - (1.7 - 1.85 * 0.75) * 0.1).abs() < 1e-9);
+        assert!((velocity.2 + 0.1).abs() < 1e-9);
+        // Running adds 1.5x the player's motion.
+        let (_, running) = player_drop_launch(player, (0.0, 0.0, -0.1));
+        assert!((running.2 + 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn block_drop_falls_at_once_and_lands_near_the_block() {
+        let dir = std::env::temp_dir().join(format!("vs-item-blockdrop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = Config::parse_from(["vs-server", "--flat-world", "--ground-y", "100"]);
+        let world = Arc::new(World::load(&dir, false));
+        let manager = EntityManager::new(Arc::clone(&world), None, &config);
+        let stack = proto::ItemStack {
+            item_class: Some(1),
+            item_id: Some(77),
+            stack_size: Some(1),
+            attributes: None,
+        };
+        // A block mined at y=100 drops at its centre with the largest
+        // vanilla random velocity on X.
+        let position = Position {
+            x: 0.5,
+            y: 100.5,
+            z: 0.5,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        let outcome = manager.spawn_item_unmerged(stack, position, (0.05, 0.0, 0.0));
+        // Gravity applies from the first physics tick (no grace period).
+        manager.step(1.0 / 30.0);
+        let first = manager.item_position(outcome.entity_id).unwrap();
+        assert!(
+            first.y < 100.5,
+            "item hovered on its first tick: y={}",
+            first.y
+        );
+        for _ in 0..120 {
+            manager.step(1.0 / 15.0);
+        }
+        let rest = manager.item_position(outcome.entity_id).unwrap();
+        assert!((100.0..100.05).contains(&rest.y), "y={}", rest.y);
+        // Vanilla: about six ticks of flight (0.6 blocks) plus a short slide
+        // under 0.7 ground friction (about 0.23 blocks).
+        let travel = rest.x - 0.5;
+        assert!(
+            (0.6..1.0).contains(&travel),
+            "block drop travelled {travel} blocks"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

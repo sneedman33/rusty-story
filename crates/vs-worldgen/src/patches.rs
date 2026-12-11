@@ -449,12 +449,7 @@ impl BlockPatchConfig {
         rock_types: &[(String, i32)],
         rnd: &mut LcgRandom,
     ) -> Self {
-        Self::from_json(
-            crate::data::block_patches_json(),
-            registry,
-            rock_types,
-            rnd,
-        )
+        Self::from_json(crate::data::block_patches_json(), registry, rock_types, rnd)
     }
 
     /// Build the resolved patch set from a (possibly JSON-patched) merged
@@ -465,8 +460,7 @@ impl BlockPatchConfig {
         rock_types: &[(String, i32)],
         rnd: &mut LcgRandom,
     ) -> Self {
-        let json: BlockPatchConfigJson =
-            serde_json::from_str(text).expect("blockpatches");
+        let json: BlockPatchConfigJson = serde_json::from_str(text).expect("blockpatches");
         Self::from_value(json, registry, rock_types, rnd)
     }
 
@@ -1193,7 +1187,13 @@ fn try_place_fruit_tree(
 }
 
 /// The `BlockEntityFruitTreeBranch` tree right after worldgen placement.
-pub fn fruit_tree_block_entity(x: i32, y: i32, z: i32, tree_type: &str, fast_forward: f32) -> Vec<u8> {
+pub fn fruit_tree_block_entity(
+    x: i32,
+    y: i32,
+    z: i32,
+    tree_type: &str,
+    fast_forward: f32,
+) -> Vec<u8> {
     let mut out = Vec::with_capacity(160);
     write_tree_int(&mut out, "posx", x);
     write_tree_int(&mut out, "posy", y);
@@ -1772,7 +1772,7 @@ impl BlockPatch {
         first_block_id: i32,
         intersects: Option<&dyn Fn(i32, i32) -> bool>,
     ) {
-        let dbg_p32 = std::env::var("VS_RNG_TRACE").is_ok()
+        let dbg_p32 = crate::env_flag!("VS_RNG_TRACE")
             && self
                 .block_codes
                 .iter()
@@ -1784,7 +1784,7 @@ impl BlockPatch {
         if dbg_p32 {
             eprintln!("P32 quantity={quantity}");
         }
-        let dbg = std::env::var("VS_PATCH_DBG").is_ok();
+        let dbg = crate::env_flag!("VS_PATCH_DBG");
         let mut dbg_iter = 0;
         if dbg {
             eprintln!("  gen q0={quantity} blocks={:?}", self.block_codes);
@@ -2154,13 +2154,7 @@ mod tests {
                 .insert((target.0 + face.0, target.1, target.2 + face.2), 30);
             assert!(
                 try_place_worldgen_with_face(
-                    &mut world,
-                    20,
-                    target.0,
-                    target.1,
-                    target.2,
-                    &mut rnd,
-                    face,
+                    &mut world, 20, target.0, target.1, target.2, &mut rnd, face,
                 ),
                 "mushroom should attach toward {face:?}"
             );
@@ -2177,7 +2171,13 @@ mod tests {
 
         // No host log: do not place a floating side mushroom.
         assert!(!try_place_worldgen_with_face(
-            &mut world, 20, 16, 111, 16, &mut rnd, (1, 0, 0),
+            &mut world,
+            20,
+            16,
+            111,
+            16,
+            &mut rnd,
+            (1, 0, 0),
         ));
         assert_eq!(world.get_block(16, 111, 16), 0);
     }

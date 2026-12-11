@@ -314,7 +314,7 @@ impl<'a> ColumnGenerator<'a> {
 
     /// Generate the base terrain, caves and block layers for one chunk column.
     pub fn generate_base(&mut self, chunk_x: i32, chunk_z: i32) -> GeneratedColumn {
-        let profile = std::env::var_os("VS_BASE_PROFILE").is_some();
+        let profile = crate::env_flag!("VS_BASE_PROFILE");
         let started = std::time::Instant::now();
         let config = &self.config;
         let region_x = chunk_x.div_euclid(REGION_CHUNKS);
@@ -485,7 +485,11 @@ impl<'a> ColumnGenerator<'a> {
     }
 
     /// Rock-strata maps for a region, generating them when not cached.
-    pub fn debug_strata_maps(&mut self, region_x: i32, region_z: i32) -> crate::rockstrata::RockStrataMaps {
+    pub fn debug_strata_maps(
+        &mut self,
+        region_x: i32,
+        region_z: i32,
+    ) -> crate::rockstrata::RockStrataMaps {
         let rock_strata = &self.rock_strata;
         self.strata_maps
             .entry((region_x, region_z))

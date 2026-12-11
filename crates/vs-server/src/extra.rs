@@ -12,9 +12,9 @@ use vs_assets::AssetRegistry;
 use vs_proto as proto;
 
 use crate::session::ServerState;
-use crate::world::PlayerHandle;
 use crate::stations::{StationData, StationKind};
 use crate::treeattr::{self, Attr, ItemStackAttr, Tree};
+use crate::world::PlayerHandle;
 
 /// Vanilla entity classes handled by this module. Order is not significant.
 pub const CLASSES: &[&str] = &[
@@ -157,7 +157,8 @@ fn default_tree(classname: &str, pos: (i32, i32, i32), block_code: &str) -> Tree
 }
 
 pub(crate) fn tree_get<'a>(tree: &'a Tree, key: &str) -> Option<&'a Attr> {
-    tree.iter().find_map(|(name, value)| (name == key).then_some(value))
+    tree.iter()
+        .find_map(|(name, value)| (name == key).then_some(value))
 }
 
 pub(crate) fn tree_set(tree: &mut Tree, key: &str, value: Attr) {
@@ -216,7 +217,9 @@ pub(crate) fn decode_tree(data: &[u8]) -> Tree {
     if data.is_empty() {
         return Vec::new();
     }
-    treeattr::decode(data).map(|(tree, _)| tree).unwrap_or_default()
+    treeattr::decode(data)
+        .map(|(tree, _)| tree)
+        .unwrap_or_default()
 }
 
 pub fn stored_tree(data: &StationData) -> Tree {
@@ -229,12 +232,7 @@ pub fn configure_new(data: &mut StationData, classname: &str, block_code: &str) 
     data.extra = treeattr::encode(&default_tree(classname, pos, block_code));
 }
 
-pub fn configure_adopted(
-    data: &mut StationData,
-    classname: &str,
-    block_code: &str,
-    tree: &Tree,
-) {
+pub fn configure_adopted(data: &mut StationData, classname: &str, block_code: &str, tree: &Tree) {
     let slots = slot_count(classname).max(root_inventory_slot_count(tree).unwrap_or(0));
     data.inventory = read_inventory(classname, tree, slots);
     let mut tree = tree.clone();
@@ -283,11 +281,7 @@ fn tree_inventory(inventory_tree: &Tree, slots: usize) -> Vec<Option<proto::Item
     result
 }
 
-fn read_inventory(
-    classname: &str,
-    tree: &Tree,
-    slots: usize,
-) -> Vec<Option<proto::ItemStack>> {
+fn read_inventory(classname: &str, tree: &Tree, slots: usize) -> Vec<Option<proto::ItemStack>> {
     let nested = matches!(
         classname,
         "IngotPile" | "PlatePile" | "PlankPile" | "FirewoodPile" | "PeatPile"
@@ -353,11 +347,7 @@ pub fn block_entity(
     })
 }
 
-pub fn update_tree(
-    state: &ServerState,
-    pos: (i32, i32, i32),
-    f: impl FnOnce(&mut Tree),
-) -> bool {
+pub fn update_tree(state: &ServerState, pos: (i32, i32, i32), f: impl FnOnce(&mut Tree)) -> bool {
     let Some(station) = state.stations.station(pos) else {
         return false;
     };
@@ -471,7 +461,12 @@ pub(crate) fn persist_player(state: &ServerState, player: &PlayerHandle) {
     crate::session::queue_inventory_kind(state, player, "hotbar");
 }
 
-pub(crate) fn give_or_drop(state: &ServerState, player: &PlayerHandle, stack: proto::ItemStack, pos: (i32, i32, i32)) {
+pub(crate) fn give_or_drop(
+    state: &ServerState,
+    player: &PlayerHandle,
+    stack: proto::ItemStack,
+    pos: (i32, i32, i32),
+) {
     if !crate::session::give_station_stack(state, player, stack.clone()) {
         crate::session::spawn_station_drop(state, stack, pos, true);
     }
@@ -498,7 +493,10 @@ fn pile_props(classname: &str) -> (i32, i32, i32) {
     }
 }
 
-fn pile_block_for_item(state: &ServerState, stack: &proto::ItemStack) -> Option<(&'static str, i32)> {
+fn pile_block_for_item(
+    state: &ServerState,
+    stack: &proto::ItemStack,
+) -> Option<(&'static str, i32)> {
     let assets = state.assets.as_deref()?;
     let class = match stack.item_class.unwrap_or(1) {
         0 => assets
@@ -529,10 +527,12 @@ fn can_support_pile(state: &ServerState, pos: (i32, i32, i32)) -> bool {
     let is_pile = assets
         .and_then(|assets| assets.block(id))
         .and_then(|block| block.entity_class.as_deref())
-        .is_some_and(|class| matches!(
-            class,
-            "IngotPile" | "PlatePile" | "PlankPile" | "FirewoodPile" | "PeatPile"
-        ));
+        .is_some_and(|class| {
+            matches!(
+                class,
+                "IngotPile" | "PlatePile" | "PlankPile" | "FirewoodPile" | "PeatPile"
+            )
+        });
     is_pile
         || assets
             .map(|assets| crate::worldsim::side_solid(assets, id, 4))
@@ -552,8 +552,14 @@ fn place_pile(
         pos
     } else {
         let face = face.unwrap_or(4).clamp(0, 5);
-        let offset = [(0, 0, -1), (1, 0, 0), (0, 0, 1), (-1, 0, 0), (0, 1, 0), (0, -1, 0)]
-            [face as usize];
+        let offset = [
+            (0, 0, -1),
+            (1, 0, 0),
+            (0, 0, 1),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+        ][face as usize];
         (pos.0 + offset.0, pos.1 + offset.1, pos.2 + offset.2)
     };
     if !can_support_pile(state, placing_pos) {
@@ -569,14 +575,10 @@ fn place_pile(
         take
     };
     let stack = if creative {
-        player
-            .inventory()
-            .active_stack()
-            .cloned()
-            .map(|mut stack| {
-                stack.stack_size = Some(1);
-                stack
-            })
+        player.inventory().active_stack().cloned().map(|mut stack| {
+            stack.stack_size = Some(1);
+            stack
+        })
     } else {
         take_active(player, amount)
     };
@@ -624,15 +626,18 @@ fn interact_pile(
     let shift = player.shift_key();
     let count = if player.ctrl_key() { bulk } else { take };
     let same = match (&held, &own) {
-        (Some(held), Some(own)) => {
-            held.item_class == own.item_class && held.item_id == own.item_id
-        }
+        (Some(held), Some(own)) => held.item_class == own.item_class && held.item_id == own.item_id,
         (Some(_), None) => true,
         _ => false,
     };
     if shift && same {
         if let Some(mut held) = held {
-            if own.as_ref().map(|stack| stack.stack_size.unwrap_or(0)).unwrap_or(0) >= max {
+            if own
+                .as_ref()
+                .map(|stack| stack.stack_size.unwrap_or(0))
+                .unwrap_or(0)
+                >= max
+            {
                 // A full pile adds another pile above when the cell is
                 // replaceable (`BlockEntityItemPile.OnPlayerInteract`).
                 let above = (pos.0, pos.1 + 1, pos.2);
@@ -659,7 +664,11 @@ fn interact_pile(
                 }
                 return false;
             }
-            let space = max - own.as_ref().map(|stack| stack.stack_size.unwrap_or(0)).unwrap_or(0);
+            let space = max
+                - own
+                    .as_ref()
+                    .map(|stack| stack.stack_size.unwrap_or(0))
+                    .unwrap_or(0);
             let amount = count.min(held.stack_size.unwrap_or(0)).min(space.max(0));
             if amount <= 0 {
                 return false;
@@ -723,7 +732,9 @@ fn pile_class_for_block(state: &ServerState, pos: (i32, i32, i32)) -> (String, S
         block
             .and_then(|block| block.entity_class.clone())
             .unwrap_or_default(),
-        block.and_then(|block| block.code.clone()).unwrap_or_default(),
+        block
+            .and_then(|block| block.code.clone())
+            .unwrap_or_default(),
     )
 }
 
@@ -880,11 +891,7 @@ fn interact_plant_container(
 // Trough
 // ---------------------------------------------------------------------------
 
-fn interact_trough(
-    state: &ServerState,
-    player: &PlayerHandle,
-    pos: (i32, i32, i32),
-) -> bool {
+fn interact_trough(state: &ServerState, player: &PlayerHandle, pos: (i32, i32, i32)) -> bool {
     let held = player.inventory().active_stack().cloned();
     let Some(held) = held else {
         return false;
@@ -912,9 +919,7 @@ fn interact_trough(
     let same = inventory
         .first()
         .and_then(Option::as_ref)
-        .is_some_and(|stack| {
-            stack.item_class == held.item_class && stack.item_id == held.item_id
-        });
+        .is_some_and(|stack| stack.item_class == held.item_class && stack.item_id == held.item_id);
     if inventory.first().is_some_and(Option::is_some) && !same {
         return false;
     }
@@ -1002,12 +1007,7 @@ pub fn interact(
         "Bellows" => crate::metalworks::interact_bellows(state, pos),
         "MechPoweredBellows" => false,
         "Boiler" => crate::metalworks::interact_boiler(state, player, pos),
-        "Condenser" => crate::metalworks::interact_condenser(
-            state,
-            player,
-            pos,
-            selection_box,
-        ),
+        "Condenser" => crate::metalworks::interact_condenser(state, player, pos, selection_box),
         "BeeHiveKiln" => crate::metalworks::interact_kiln(state, player, pos),
         "Teleporter" => crate::teleporters::interact(state, player, pos),
         "StaticTranslocator" => interact_static_translocator(state, player, pos),
@@ -1068,9 +1068,7 @@ pub fn step(state: &ServerState, _dt: f32) -> Vec<(i32, i32, i32)> {
             "Boiler" => crate::metalworks::step_boiler(state, pos),
             "Condenser" => crate::metalworks::step_condenser(state, pos),
             "BeeHiveKiln" => crate::metalworks::step_kiln(state, pos),
-            "DynamicTreeBranch" | "DynamicTreeFoliage" => {
-                crate::fruittree::step(state, pos)
-            }
+            "DynamicTreeBranch" | "DynamicTreeFoliage" => crate::fruittree::step(state, pos),
             "Teleporter" => crate::teleporters::step_teleporter(state, pos),
             "LocustNest" => step_locust_nest(state, pos),
             "StaticTranslocator" => step_static_translocator(state, pos),
@@ -1186,7 +1184,10 @@ pub(crate) fn variant_type(state: &ServerState, pos: (i32, i32, i32)) -> String 
 }
 
 pub(crate) fn variant_state(state: &ServerState, pos: (i32, i32, i32)) -> String {
-    variant_parts(state, pos).last().cloned().unwrap_or_default()
+    variant_parts(state, pos)
+        .last()
+        .cloned()
+        .unwrap_or_default()
 }
 
 pub(crate) fn replace_template(code: &str, type_name: &str, state_name: &str) -> String {
@@ -1262,11 +1263,18 @@ fn harvest_drops(
     let mut next_block = None;
     if classname == "BerryBush" {
         let properties = block_behavior_attributes(state, pos, "Harvestable");
-        if let Some(stack) = properties.get("harvestedStack").and_then(|value| json_drop(state, value, pos)) {
+        if let Some(stack) = properties
+            .get("harvestedStack")
+            .and_then(|value| json_drop(state, value, pos))
+        {
             drops.push(stack);
         }
-        if let Some(code) = properties.get("harvestedBlockCode").and_then(serde_json::Value::as_str) {
-            let code = replace_template(code, &variant_type(state, pos), &variant_state(state, pos));
+        if let Some(code) = properties
+            .get("harvestedBlockCode")
+            .and_then(serde_json::Value::as_str)
+        {
+            let code =
+                replace_template(code, &variant_type(state, pos), &variant_state(state, pos));
             next_block = block_id_by_code(state, &code);
         }
     } else {
@@ -1432,11 +1440,7 @@ fn advance_growth(state: &ServerState, pos: (i32, i32, i32), classname: &str) ->
             reset_growth_state(state, pos, classname, next_stage);
         }
         _ => {
-            let next = if stage == 5 {
-                1
-            } else {
-                (stage % 4) + 1
-            };
+            let next = if stage == 5 { 1 } else { (stage % 4) + 1 };
             reset_growth_state(state, pos, classname, next);
             broadcast(state, pos);
         }
@@ -1500,7 +1504,9 @@ fn interact_growth(
             Attr::Double(growth_stage_hours(state, pos, classname, 1)),
         );
     });
-    state.stations.with_station_data(pos, |data| data.dirty = true);
+    state
+        .stations
+        .with_station_data(pos, |data| data.dirty = true);
     broadcast(state, pos);
     true
 }
@@ -1575,10 +1581,7 @@ fn interact_beehive(
         .station(pos)
         .map(|station| tree_int(&stored_tree(&station.data()), "harvestable").unwrap_or(0) != 0)
         .unwrap_or(false);
-    let material = code
-        .split('-')
-        .nth(1)
-        .unwrap_or("reed");
+    let material = code.split('-').nth(1).unwrap_or("reed");
     let pickup = format!("skep-{material}-populated-east");
     let pickup = if code.contains("-empty-") {
         format!("skep-{material}-empty-east")
@@ -1652,13 +1655,17 @@ struct LootItemDef {
 fn resolve_loot_item(assets: &AssetRegistry, code: &str) -> Option<i32> {
     // Loot codes may carry a domain prefix; the frame indexes short codes.
     let short = code.rsplit(':').next().unwrap_or(code);
-    let item = assets.item_by_code(code).or_else(|| assets.item_by_code(short))?;
+    let item = assets
+        .item_by_code(code)
+        .or_else(|| assets.item_by_code(short))?;
     item.item_id.filter(|id| *id > 0)
 }
 
 fn resolve_loot_block(assets: &AssetRegistry, code: &str) -> Option<i32> {
     let short = code.rsplit(':').next().unwrap_or(code);
-    let block = assets.block_by_code(code).or_else(|| assets.block_by_code(short))?;
+    let block = assets
+        .block_by_code(code)
+        .or_else(|| assets.block_by_code(short))?;
     block.block_id.filter(|id| *id > 0)
 }
 
@@ -1762,15 +1769,16 @@ pub fn loot_vessel_drops(
             // `LootItem.GetDropQuantity` keeps f32 math, then
             // `GameMath.RoundRandom` rounds probabilistically.
             let roll = crate::world::world_random() as f32;
-            let qfloat = drop_rate
-                * (item.min_quantity + roll * (item.max_quantity - item.min_quantity));
+            let qfloat =
+                drop_rate * (item.min_quantity + roll * (item.max_quantity - item.min_quantity));
             let whole = qfloat as i32;
             let fraction = qfloat - whole as f32;
-            let quantity = whole + if crate::world::world_random() < fraction as f64 {
-                1
-            } else {
-                0
-            };
+            let quantity = whole
+                + if crate::world::world_random() < fraction as f64 {
+                    1
+                } else {
+                    0
+                };
             // `LootItem.GetItemStack`: an unresolvable code drops nothing but
             // the try still counts.
             let code = &item.codes[variant as usize % item.codes.len()];
@@ -1958,7 +1966,11 @@ fn interact_bomb(state: &ServerState, player: &PlayerHandle, pos: (i32, i32, i32
         let mut tree = decode_tree(&data.extra);
         tree_set(&mut tree, "lit", Attr::Bool(true));
         tree_set(&mut tree, "remainingSeconds", Attr::Float(4.0));
-        tree_set(&mut tree, "ignitedByPlayerUid", Attr::Str(player.uid.clone()));
+        tree_set(
+            &mut tree,
+            "ignitedByPlayerUid",
+            Attr::Str(player.uid.clone()),
+        );
         data.extra = treeattr::encode(&tree);
         data.dirty = true;
     });
@@ -1981,6 +1993,47 @@ fn step_bomb(
     let mut remaining = tree_float(&tree, "remainingSeconds").unwrap_or(0.0);
     remaining -= 0.1;
     if remaining <= 0.0 {
+        // `BEBomb.Combust`: a bomb whose blast would reach into a claim the
+        // igniting player may not build in goes out instead.
+        let igniter = tree_string(&tree, "ignitedByPlayerUid")
+            .and_then(|uid| crate::claims::Accessor::of_uid(state, &uid));
+        let blast_radius = block_attributes(state, pos)
+            .get("blastRadius")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(4.0);
+        if !crate::claims::bomb_permitted(
+            &state.world.all_claims(),
+            igniter.as_ref(),
+            pos,
+            blast_radius,
+        ) {
+            update_tree_silent(state, pos, |tree| {
+                tree_set(tree, "lit", Attr::Bool(false));
+            });
+            let frame: std::sync::Arc<[u8]> = crate::packets::frame(
+                &crate::packets::sound(
+                    "sounds/effect/extinguish",
+                    pos.0 as f64 + 0.5,
+                    pos.1 as f64,
+                    pos.2 as f64 + 0.5,
+                    1.0,
+                    16.0,
+                    1.0,
+                    0,
+                ),
+                state.config.compress_packets(),
+            )
+            .into();
+            let center = crate::world::Position {
+                x: pos.0 as f64 + 0.5,
+                y: pos.1 as f64,
+                z: pos.2 as f64 + 0.5,
+                yaw: 0.0,
+                pitch: 0.0,
+            };
+            state.world.broadcast_around(center, 16.0, frame, None);
+            return true;
+        }
         actions.push(pos);
         return true;
     }
@@ -2163,10 +2216,7 @@ fn interact_lantern(state: &ServerState, player: &PlayerHandle, pos: (i32, i32, 
     let code = held_item_code(state, &held).unwrap_or_default();
     let short = code.rsplit(':').next().unwrap_or(&code);
     if short.starts_with("glass-") && short.contains('-') {
-        let color = short
-            .split('-')
-            .nth(1)
-            .unwrap_or("quartz");
+        let color = short.split('-').nth(1).unwrap_or("quartz");
         let old_glass = {
             let data = station.data();
             tree_string(&stored_tree(&data), "glass").unwrap_or_else(|| "quartz".to_string())
@@ -2292,16 +2342,8 @@ pub fn on_placed(
         "Teleporter" => {
             let location = crate::teleporters::ensure_location(state, pos);
             crate::extra::update_tree(state, pos, |tree| {
-                tree_set(
-                    tree,
-                    "sourceName",
-                    Attr::Str(location.source_name.clone()),
-                );
-                tree_set(
-                    tree,
-                    "targetName",
-                    Attr::Str(location.target_name.clone()),
-                );
+                tree_set(tree, "sourceName", Attr::Str(location.source_name.clone()));
+                tree_set(tree, "targetName", Attr::Str(location.target_name.clone()));
             });
         }
         "Lantern" => {
@@ -2328,21 +2370,20 @@ pub fn on_placed(
 // Fruit press
 // ---------------------------------------------------------------------------
 
-fn juice_props(
-    state: &ServerState,
-    stack: &proto::ItemStack,
-) -> Option<(f64, String, String)> {
+fn juice_props(state: &ServerState, stack: &proto::ItemStack) -> Option<(f64, String, String)> {
     let attributes = state
         .assets
         .as_deref()
         .and_then(|assets| crate::food::collectible_attributes(assets, stack))?;
-    let value = attributes
-        .get("juiceableProperties")
-        .or_else(|| {
-            attributes
-                .get("juiceablePropertiesByType")
-                .and_then(|value| value.get("*").or_else(|| Some(value.as_object()?.values().next()?)))
-        })?;
+    let value = attributes.get("juiceableProperties").or_else(|| {
+        attributes
+            .get("juiceablePropertiesByType")
+            .and_then(|value| {
+                value
+                    .get("*")
+                    .or_else(|| Some(value.as_object()?.values().next()?))
+            })
+    })?;
     let litres = value
         .get("litresPerItem")
         .and_then(serde_json::Value::as_f64)?;
@@ -2359,10 +2400,7 @@ fn juice_props(
     let fruit = held_item_code(state, stack)
         .and_then(|code| code.rsplit('-').next().map(str::to_string))
         .unwrap_or_default();
-    let replace = |code: &str| {
-        code.replace("{fruit}", &fruit)
-            .replace("{type}", &fruit)
-    };
+    let replace = |code: &str| code.replace("{fruit}", &fruit).replace("{type}", &fruit);
     Some((litres, replace(&pressed), replace(&liquid)))
 }
 
@@ -2451,7 +2489,10 @@ fn interact_fruit_press(
                     stack_size: Some(1),
                     attributes: None,
                 };
-                let amount = held.stack_size.unwrap_or(0).min(if player.shift_key() { 1 } else { 4 });
+                let amount =
+                    held.stack_size
+                        .unwrap_or(0)
+                        .min(if player.shift_key() { 1 } else { 4 });
                 if amount <= 0 {
                     return false;
                 }
@@ -2617,10 +2658,8 @@ fn step_base_return(state: &ServerState, pos: (i32, i32, i32)) -> bool {
     let mut nearest: Option<(f64, std::sync::Arc<PlayerHandle>)> = None;
     for player in state.world.players() {
         let p = player.position();
-        let distance = ((p.x - center.x).powi(2)
-            + (p.y - center.y).powi(2)
-            + (p.z - center.z).powi(2))
-        .sqrt();
+        let distance =
+            ((p.x - center.x).powi(2) + (p.y - center.y).powi(2) + (p.z - center.z).powi(2)).sqrt();
         if distance < 5.0 && nearest.as_ref().is_none_or(|(best, _)| distance < *best) {
             nearest = Some((distance, std::sync::Arc::clone(&player)));
         }
@@ -2680,14 +2719,14 @@ fn step_locust_nest(state: &ServerState, pos: (i32, i32, i32)) -> bool {
     let max = tree_int(&tree, "maxCount").unwrap_or(10).max(1);
     let group = tree_int(&tree, "groupSize").unwrap_or(4).max(1) as usize;
     let interval = tree_float(&tree, "intervalHours").unwrap_or(0.5).max(0.1);
-    let code = tree_string(&tree, "entityCode")
-        .unwrap_or_else(|| "locust-bronze".to_string());
+    let code = tree_string(&tree, "entityCode").unwrap_or_else(|| "locust-bronze".to_string());
     let near_player = state.world.players().iter().any(|player| {
         let p = player.position();
         ((p.x - pos.0 as f64).powi(2) + (p.z - pos.2 as f64).powi(2)).sqrt() < 36.0
     });
     if near_player && now >= next && inside > 0 {
-        let direction = ((pos.0 as i64).wrapping_mul(17) + (now * 10.0) as i64).rem_euclid(360) as f64;
+        let direction =
+            ((pos.0 as i64).wrapping_mul(17) + (now * 10.0) as i64).rem_euclid(360) as f64;
         let dx = direction.to_radians().cos() * 2.5;
         let dz = direction.to_radians().sin() * 2.5;
         let spawn_pos = crate::world::Position {
@@ -2697,7 +2736,9 @@ fn step_locust_nest(state: &ServerState, pos: (i32, i32, i32)) -> bool {
             yaw: 0.0,
             pitch: 0.0,
         };
-        let spawned = state.mobs.spawn_group(&code, spawn_pos, group.min(inside as usize));
+        let spawned = state
+            .mobs
+            .spawn_group(&code, spawn_pos, group.min(inside as usize));
         inside = (inside - spawned.len() as i32).max(0);
         update_tree(state, pos, |tree| {
             tree_set(tree, "insideLocustCount", Attr::Int(inside));
@@ -2850,7 +2891,10 @@ fn interact_static_translocator(
     let mut handled = false;
     if !repaired {
         if code == "metal-parts" {
-            let count = held.as_ref().and_then(|stack| stack.stack_size).unwrap_or(0);
+            let count = held
+                .as_ref()
+                .and_then(|stack| stack.stack_size)
+                .unwrap_or(0);
             if count >= 2 {
                 let _ = take_active(player, 2);
                 let next = if code.contains("broken") {
@@ -3119,11 +3163,7 @@ fn step_rift_ward(state: &ServerState, pos: (i32, i32, i32)) -> bool {
 // Resonator
 // ---------------------------------------------------------------------------
 
-fn interact_resonator(
-    state: &ServerState,
-    player: &PlayerHandle,
-    pos: (i32, i32, i32),
-) -> bool {
+fn interact_resonator(state: &ServerState, player: &PlayerHandle, pos: (i32, i32, i32)) -> bool {
     let Some(station) = state.stations.station(pos) else {
         return false;
     };
@@ -3248,8 +3288,10 @@ fn stone_coffin_tick(state: &ServerState, pos: (i32, i32, i32)) -> bool {
     for fuel in fuel_positions {
         if let Some(station) = state.stations.station(fuel) {
             let data = station.data();
-            if matches!(data.kind, StationKind::CoalPile | StationKind::GroundStorage)
-                && data.gs_burning
+            if matches!(
+                data.kind,
+                StationKind::CoalPile | StationKind::GroundStorage
+            ) && data.gs_burning
             {
                 heat = true;
             }
@@ -3322,12 +3364,16 @@ fn stone_coffin_tick(state: &ServerState, pos: (i32, i32, i32)) -> bool {
     }
     tree_set(&mut tree, "receivesHeat", Attr::Bool(heat));
     tree_set(&mut tree, "structureComplete", Attr::Bool(lid_above));
-    tree_set(&mut tree, "tempStoneCoffin", Attr::Int(
-        data.inventory[1]
-            .as_ref()
-            .map(|stack| crate::heating::stack_temperature(stack, now) as i32)
-            .unwrap_or(0),
-    ));
+    tree_set(
+        &mut tree,
+        "tempStoneCoffin",
+        Attr::Int(
+            data.inventory[1]
+                .as_ref()
+                .map(|stack| crate::heating::stack_temperature(stack, now) as i32)
+                .unwrap_or(0),
+        ),
+    );
     tree_set(&mut tree, "progress", Attr::Double(progress));
     tree_set(&mut tree, "totalHoursLastUpdate", Attr::Double(now));
     data.extra = crate::treeattr::encode(&tree);
@@ -3339,11 +3385,7 @@ fn stone_coffin_tick(state: &ServerState, pos: (i32, i32, i32)) -> bool {
     changed
 }
 
-fn interact_stone_coffin(
-    state: &ServerState,
-    player: &PlayerHandle,
-    pos: (i32, i32, i32),
-) -> bool {
+fn interact_stone_coffin(state: &ServerState, player: &PlayerHandle, pos: (i32, i32, i32)) -> bool {
     if !player.shift_key() {
         return false;
     }
@@ -3380,14 +3422,17 @@ fn interact_stone_coffin(
             .and_then(|props| props.burn_temperature)
             .unwrap_or(0);
         if burn_temp >= 1300 && held.stack_size.unwrap_or(0) >= 8 {
-            let same = data.inventory[0]
-                .as_ref()
-                .is_none_or(|stack| stack.item_class == held.item_class && stack.item_id == held.item_id);
+            let same = data.inventory[0].as_ref().is_none_or(|stack| {
+                stack.item_class == held.item_class && stack.item_id == held.item_id
+            });
             if same {
                 if data.inventory[0].is_none() {
                     data.inventory[0] = Some(held.clone());
                 }
-                let current = data.inventory[0].as_ref().and_then(|stack| stack.stack_size).unwrap_or(0);
+                let current = data.inventory[0]
+                    .as_ref()
+                    .and_then(|stack| stack.stack_size)
+                    .unwrap_or(0);
                 data.inventory[0].as_mut().unwrap().stack_size = Some(current + 8);
                 let _ = take_active(player, 8);
                 handled = true;
@@ -3401,16 +3446,19 @@ fn interact_stone_coffin(
             .and_then(|value| value.get("carburizableProps").cloned())
             .is_some();
         if carburizable {
-            let same = data.inventory[1]
-                .as_ref()
-                .is_none_or(|stack| stack.item_class == held.item_class && stack.item_id == held.item_id);
+            let same = data.inventory[1].as_ref().is_none_or(|stack| {
+                stack.item_class == held.item_class && stack.item_id == held.item_id
+            });
             if same {
                 if data.inventory[1].is_none() {
                     let mut one = held.clone();
                     one.stack_size = Some(0);
                     data.inventory[1] = Some(one);
                 }
-                let current = data.inventory[1].as_ref().and_then(|stack| stack.stack_size).unwrap_or(0);
+                let current = data.inventory[1]
+                    .as_ref()
+                    .and_then(|stack| stack.stack_size)
+                    .unwrap_or(0);
                 data.inventory[1].as_mut().unwrap().stack_size = Some(current + 1);
                 let _ = take_active(player, 1);
                 handled = true;
@@ -3462,9 +3510,8 @@ pub fn redirect_lightning(
             .unwrap_or(5.0);
         let multiplier = 2.0;
         let y_diff = ((artificial + f64::from(rod_height - impact_height)) * multiplier).min(40.0);
-        let distance = (f64::from(pos.0 - impact_x).powi(2)
-            + f64::from(pos.2 - impact_z).powi(2))
-        .sqrt();
+        let distance =
+            (f64::from(pos.0 - impact_x).powi(2) + f64::from(pos.2 - impact_z).powi(2)).sqrt();
         if distance <= y_diff {
             best = (pos.0 as f64, flash.1, pos.2 as f64, flash.3);
         }

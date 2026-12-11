@@ -172,7 +172,12 @@ impl PositionQueue {
     }
 
     pub fn take_debug_attributes(&self) -> HashMap<i64, Vec<u8>> {
-        std::mem::take(&mut *self.debug_attributes.lock().expect("debug attribute queue lock"))
+        std::mem::take(
+            &mut *self
+                .debug_attributes
+                .lock()
+                .expect("debug attribute queue lock"),
+        )
     }
 
     pub fn take_attributes(&self) -> HashMap<i64, QueuedAttribute> {
@@ -243,7 +248,7 @@ impl PositionTransport {
     /// Send a batch of non-player positions to one observer. UDP is split into
     /// the vanilla eight-entry datagrams; TCP fallback keeps the entire batch
     /// in one `Server{Id=79}` packet.
-    pub fn send_bulk(&self, observer: &PlayerHandle, entries: &[Arc<[u8]>]) -> bool {
+    pub fn send_bulk<T: AsRef<[u8]>>(&self, observer: &PlayerHandle, entries: &[T]) -> bool {
         if entries.is_empty() {
             return false;
         }
@@ -267,6 +272,53 @@ impl PositionTransport {
                 true
             }
             Mode::Drop => false,
+        }
+    }
+
+    /// Send one observer's per-tick positions: each other player's entry as
+    /// its own `UdpPacket{Id=5}` and the non-player entries as bulk batches.
+    /// Same packets as `send_single_to` per player followed by `send_bulk`,
+    /// but the transport is resolved once and UDP datagrams are batched.
+    pub fn send_observer_positions(
+        &self,
+        observer: &PlayerHandle,
+        singles: &[&[u8]],
+        bulk: &[&[u8]],
+    ) {
+        if singles.is_empty() && bulk.is_empty() {
+            return;
+        }
+        match self.mode(observer.client_id) {
+            Mode::Udp => {
+                let udp = self.udp.as_ref().expect("UDP mode has a server");
+                let mut datagrams: Vec<Vec<u8>> = Vec::with_capacity(
+                    singles.len() + bulk.len().div_ceil(MAX_POSITIONS_PER_DATAGRAM),
+                );
+                datagrams.extend(
+                    singles
+                        .iter()
+                        .map(|entry| packets::udp_single_payload(entry)),
+                );
+                datagrams.extend(
+                    bulk.chunks(MAX_POSITIONS_PER_DATAGRAM)
+                        .map(packets::udp_bulk_payload),
+                );
+                udp.send_raw_batch(observer.client_id, &datagrams);
+            }
+            Mode::Tcp => {
+                for entry in singles {
+                    let raw = packets::udp_single_payload(entry);
+                    observer.outbound.push(Outbound::Frame(
+                        packets::udp_tcp_frame(&raw, self.compress).into(),
+                    ));
+                }
+                if !bulk.is_empty() {
+                    observer.outbound.push(Outbound::Frame(
+                        packets::bulk_position_frame(bulk, self.compress).into(),
+                    ));
+                }
+            }
+            Mode::Drop => {}
         }
     }
 
@@ -373,7 +425,7 @@ mod tests {
             0,
             &packets::PositionExtra::default(),
         );
-        assert!(transport.send_bulk(&observer, &[first.into(), second.into()]));
+        assert!(transport.send_bulk::<Arc<[u8]>>(&observer, &[first.into(), second.into()]));
 
         let batch = outbound.next_batch(usize::MAX, usize::MAX).await.unwrap();
         let mut decoded = None;

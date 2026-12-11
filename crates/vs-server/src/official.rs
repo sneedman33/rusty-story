@@ -711,7 +711,9 @@ pub(crate) fn encode_vec3i_list(items: &[(i32, i32, i32)]) -> Vec<u8> {
 
 pub(crate) fn decode_int_array(data: &[u8]) -> Vec<i32> {
     use prost::Message;
-    IntArrayProto::decode(data).map(|array| array.items).unwrap_or_default()
+    IntArrayProto::decode(data)
+        .map(|array| array.items)
+        .unwrap_or_default()
 }
 
 /// Sample a region climate map at a world position. The map stores packed
@@ -764,7 +766,8 @@ pub(crate) fn sample_climate_map(
     let rain_byte = sample_channel(8);
     let height = (y - SEA_LEVEL) as f32;
     let temperature = (temp_byte as f32 / 4.25 - 20.0 - height / (1.5 * 4.25)).clamp(-20.0, 40.0);
-    let rain = (rain_byte + (y - SEA_LEVEL) / 2 + 5 * (8 + SEA_LEVEL - y).clamp(0, 8)).clamp(0, 255);
+    let rain =
+        (rain_byte + (y - SEA_LEVEL) / 2 + 5 * (8 + SEA_LEVEL - y).clamp(0, 8)).clamp(0, 255);
     Some(ClimateSample {
         worldgen_temperature: temperature,
         rainfall: rain as f32 / 255.0,
@@ -1138,7 +1141,10 @@ impl OfficialWorld {
     }
 
     pub fn chunk_count(&self) -> usize {
-        self.chunk_keys.read().expect("official chunk keys lock").len()
+        self.chunk_keys
+            .read()
+            .expect("official chunk keys lock")
+            .len()
     }
 
     pub fn has_chunk(&self, key: ChunkKey) -> bool {
@@ -1186,7 +1192,9 @@ impl OfficialWorld {
         for column in columns {
             chunk_columns.remove(column);
         }
-        cache.entries.retain(|(cx, _, cz), _| !deleted.contains(&(*cx, *cz)));
+        cache
+            .entries
+            .retain(|(cx, _, cz), _| !deleted.contains(&(*cx, *cz)));
         cache
             .order
             .retain(|(cx, _, cz)| !deleted.contains(&(*cx, *cz)));
@@ -1636,17 +1644,33 @@ impl OfficialWorld {
     /// Worldgen forest density (0..1) from the saved forest map.
     pub fn forest_at(&self, x: i32, z: i32) -> Option<f32> {
         const REGION_SIZE: i32 = 512;
-        let generation = self.region_generation(x.div_euclid(REGION_SIZE), z.div_euclid(REGION_SIZE))?;
+        let generation =
+            self.region_generation(x.div_euclid(REGION_SIZE), z.div_euclid(REGION_SIZE))?;
         let map = generation.forest.as_ref()?;
-        sample_density_map(&map.data, map.size, map.top_left_padding, map.bottom_right_padding, x, z)
+        sample_density_map(
+            &map.data,
+            map.size,
+            map.top_left_padding,
+            map.bottom_right_padding,
+            x,
+            z,
+        )
     }
 
     /// Shrub density (0..1) from the saved bush map.
     pub fn shrub_at(&self, x: i32, z: i32) -> Option<f32> {
         const REGION_SIZE: i32 = 512;
-        let generation = self.region_generation(x.div_euclid(REGION_SIZE), z.div_euclid(REGION_SIZE))?;
+        let generation =
+            self.region_generation(x.div_euclid(REGION_SIZE), z.div_euclid(REGION_SIZE))?;
         let map = generation.bush.as_ref()?;
-        sample_density_map(&map.data, map.size, map.top_left_padding, map.bottom_right_padding, x, z)
+        sample_density_map(
+            &map.data,
+            map.size,
+            map.top_left_padding,
+            map.bottom_right_padding,
+            x,
+            z,
+        )
     }
 
     /// Serialized tree data of a block entity at a world position, if the
@@ -2148,7 +2172,15 @@ impl OfficialWorld {
     pub fn climate_at(&self, x: i32, y: i32, z: i32) -> Option<ClimateSample> {
         const REGION_SIZE: i32 = 512;
         let map = self.climate_map(x.div_euclid(REGION_SIZE), z.div_euclid(REGION_SIZE))?;
-        sample_climate_map(&map.data, map.size, map.top_left_padding, map.bottom_right_padding, x, y, z)
+        sample_climate_map(
+            &map.data,
+            map.size,
+            map.top_left_padding,
+            map.bottom_right_padding,
+            x,
+            y,
+            z,
+        )
     }
 
     fn climate_map(&self, region_x: i32, region_z: i32) -> Option<Arc<ClimateMap>> {
@@ -2683,11 +2715,7 @@ fn open_read_only(path: &Path) -> Result<Connection> {
 /// dictionary. A vanilla 1.22.7 save uses the same asset codes as this server
 /// but can assign different runtime numeric ids depending on asset load order,
 /// so chunks and inventories must be translated through this table.
-fn remap_tree_to_save_with(
-    block_remap: &IdRemap,
-    item_remap: &IdRemap,
-    tree: &mut treeattr::Tree,
-) {
+fn remap_tree_to_save_with(block_remap: &IdRemap, item_remap: &IdRemap, tree: &mut treeattr::Tree) {
     for (key, value) in tree {
         if matches!(key.as_str(), "materials" | "decorIds" | "blockIds") {
             if let treeattr::Attr::IntArray(ids) = value {
@@ -2706,9 +2734,7 @@ fn remap_tree_to_save_with(
             }
         }
         match value {
-            treeattr::Attr::Tree(child) => {
-                remap_tree_to_save_with(block_remap, item_remap, child)
-            }
+            treeattr::Attr::Tree(child) => remap_tree_to_save_with(block_remap, item_remap, child),
             treeattr::Attr::TreeArray(children) => {
                 for child in children {
                     remap_tree_to_save_with(block_remap, item_remap, child);
@@ -2886,10 +2912,7 @@ pub(crate) fn decode_proto_double(data: &[u8]) -> Option<f64> {
 /// creates a region's weather simulation from this value; without it a newly
 /// generated region starts from a random pattern and can show different
 /// weather than the neighbouring old regions.
-pub(crate) fn moddata_with_weather_state(
-    moddata: Option<&[u8]>,
-    weather_state: &[u8],
-) -> Vec<u8> {
+pub(crate) fn moddata_with_weather_state(moddata: Option<&[u8]>, weather_state: &[u8]) -> Vec<u8> {
     let mut entries = moddata
         .and_then(decode_moddata_dictionary)
         .unwrap_or_default();
@@ -3574,8 +3597,12 @@ fn fluid_upgrades(assets: &AssetRegistry) -> HashMap<i32, FluidUpgrade> {
         let id = block.block_id.unwrap_or(index as i32);
         let class = block.blockclass.as_deref().unwrap_or("");
         let action = match class {
-            "BlockForFluidsLayer" | "BlockWater" | "BlockWaterflowing" | "BlockWaterfall"
-            | "BlockLava" | "BlockLakeIce" => Some(FluidUpgrade::Move),
+            "BlockForFluidsLayer"
+            | "BlockWater"
+            | "BlockWaterflowing"
+            | "BlockWaterfall"
+            | "BlockLava"
+            | "BlockLakeIce" => Some(FluidUpgrade::Move),
             "BlockSeaweed" | "BlockCrowfoot" => water.map(FluidUpgrade::Add),
             "BlockReeds" => {
                 let code = block.code.as_deref().unwrap_or("");
@@ -3618,8 +3645,7 @@ fn update_to_fluids_layer(
 
 /// Raw deflate (`CompressionDeflate`, chunk data version 0).
 fn inflate_raw(data: &[u8]) -> Result<Vec<u8>> {
-    miniz_oxide::inflate::decompress_to_vec(data)
-        .map_err(|err| anyhow::anyhow!("inflate: {err:?}"))
+    miniz_oxide::inflate::decompress_to_vec(data).map_err(|err| anyhow::anyhow!("inflate: {err:?}"))
 }
 
 /// `ChunkData.OldStyleUnpack` + `CreateNewDataFromOld` for chunk data
@@ -3671,30 +3697,58 @@ fn upgrade_old_style_chunk(saved: &mut SaveChunkProto) -> Result<()> {
 }
 
 /// `ChunkDataLayer.CompressSeparate`: zstd bit planes and zstd palette.
-fn encode_layer_separate(values: &[i32]) -> (Vec<u8>, Vec<u8>) {
+/// Palette (first-seen order, starting with 0) and per-value palette indices
+/// for a 32x32x32 layer. Consecutive equal values are common, so the last
+/// lookup is reused before touching the hash map.
+fn build_palette(values: &[i32]) -> (Vec<i32>, Vec<u16>) {
     let mut palette = vec![0i32];
-    let mut indices: HashMap<i32, usize> = HashMap::from([(0, 0)]);
-    for value in values {
-        if let std::collections::hash_map::Entry::Vacant(entry) = indices.entry(*value) {
-            entry.insert(palette.len());
-            palette.push(*value);
+    let mut lookup: rustc_hash::FxHashMap<i32, u16> = rustc_hash::FxHashMap::default();
+    lookup.insert(0, 0);
+    let mut indices = Vec::with_capacity(values.len());
+    let mut last_value = 0i32;
+    let mut last_index = 0u16;
+    for &value in values {
+        if value != last_value {
+            last_index = *lookup.entry(value).or_insert_with(|| {
+                palette.push(value);
+                // Callers reject palettes past 15 bits, so this saturating
+                // cast is never observed in encoded output.
+                (palette.len() - 1).min(u16::MAX as usize) as u16
+            });
+            last_value = value;
+        }
+        indices.push(last_index);
+    }
+    (palette, indices)
+}
+
+/// Pack palette indices into `bitsize` planes of 1024 little-endian words.
+fn pack_bit_planes(indices: &[u16], bitsize: usize) -> Vec<u8> {
+    let mut words = vec![0u32; bitsize * 1024];
+    for (word_index, group) in indices.chunks(32).enumerate() {
+        for bit in 0..bitsize {
+            let mut word = 0u32;
+            for (offset, palette_index) in group.iter().enumerate() {
+                word |= (((*palette_index as u32) >> bit) & 1) << offset;
+            }
+            words[bit * 1024 + word_index] = word;
         }
     }
+    let mut data = Vec::with_capacity(words.len() * 4);
+    for word in words {
+        data.extend_from_slice(&word.to_le_bytes());
+    }
+    data
+}
+
+fn encode_layer_separate(values: &[i32]) -> (Vec<u8>, Vec<u8>) {
+    let (palette, indices) = build_palette(values);
     if palette.len() == 1 {
         // An all-dark layer (bitsize 0) is stored as empty arrays.
         return (Vec::new(), Vec::new());
     }
     let bitsize = palette.len().next_power_of_two().trailing_zeros() as usize;
-    let mut words = vec![0u32; bitsize * 1024];
-    for (index, value) in values.iter().enumerate() {
-        let palette_index = indices[value];
-        for bit in 0..bitsize {
-            if (palette_index >> bit) & 1 != 0 {
-                words[bit * 1024 + index / 32] |= 1 << (index % 32);
-            }
-        }
-    }
-    let bits: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let bits = pack_bit_planes(&indices, bitsize);
     let palette_bytes: Vec<u8> = palette.iter().flat_map(|v| v.to_le_bytes()).collect();
     (
         zstd::bulk::compress(&bits, -3).expect("in-memory zstd compression cannot fail"),
@@ -3794,16 +3848,7 @@ pub(crate) fn encode_layer(blocks: &[i32]) -> Vec<u8> {
     if blocks.iter().all(|id| *id == 0) {
         return vec![0, 0, 0, 0];
     }
-    let mut palette = Vec::new();
-    let mut indices = HashMap::new();
-    palette.push(0);
-    indices.insert(0, 0usize);
-    for id in blocks {
-        if let std::collections::hash_map::Entry::Vacant(entry) = indices.entry(*id) {
-            entry.insert(palette.len());
-            palette.push(*id);
-        }
-    }
+    let (palette, indices) = build_palette(blocks);
     let bitsize = palette.len().next_power_of_two().trailing_zeros() as usize;
     if bitsize == 0 || bitsize > 15 {
         // A chunk cannot legitimately contain 32k distinct blocks; fall back
@@ -3811,19 +3856,7 @@ pub(crate) fn encode_layer(blocks: &[i32]) -> Vec<u8> {
         debug!("cannot encode official block layer with {bitsize} bits");
         return vec![0, 0, 0, 0];
     }
-    let mut words = vec![0u32; bitsize * 1024];
-    for (index, id) in blocks.iter().enumerate() {
-        let palette_index = indices[id];
-        for bit in 0..bitsize {
-            if (palette_index >> bit) & 1 != 0 {
-                words[bit * 1024 + index / 32] |= 1 << (index % 32);
-            }
-        }
-    }
-    let mut data = Vec::with_capacity(words.len() * 4);
-    for word in words {
-        data.extend_from_slice(&word.to_le_bytes());
-    }
+    let data = pack_bit_planes(&indices, bitsize);
     let compressed =
         zstd::bulk::compress(&data, -3).expect("in-memory zstd compression cannot fail");
 
@@ -5159,14 +5192,8 @@ mod tests {
         };
         let item_remap = IdRemap::identity();
         let mut tree = vec![
-            (
-                "materials".to_string(),
-                treeattr::Attr::IntArray(vec![1]),
-            ),
-            (
-                "decorIds".to_string(),
-                treeattr::Attr::IntArray(vec![1]),
-            ),
+            ("materials".to_string(), treeattr::Attr::IntArray(vec![1])),
+            ("decorIds".to_string(), treeattr::Attr::IntArray(vec![1])),
         ];
         remap_tree_to_save_with(&block_remap, &item_remap, &mut tree);
         for key in ["materials", "decorIds"] {

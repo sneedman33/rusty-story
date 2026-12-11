@@ -63,7 +63,9 @@ Workers send player positions as `UdpPacket{Id=5}` datagrams and batch
 non-player entities into `UdpPacket{Id=4, BulkPositions}` datagrams with at
 most eight entries each. The same payload is wrapped in `Server{Id=79}` when a
 client has requested TCP fallback; the official limit of eight positions per
-datagram applies only to UDP.
+datagram applies only to UDP. Each observer's transport is resolved once per
+tick and, on Linux, all of its datagrams for that tick leave in `sendmmsg`
+calls of up to 64 instead of one `sendto` each.
 
 ### Visibility
 
@@ -89,6 +91,26 @@ frames:
 * map chunks and map regions are cached as complete frames;
 * block edits are stored per chunk, so replaying edits into a new chunk only
   touches that chunk.
+
+Native worldgen keeps per-block properties in a table indexed by block id,
+caches deposit distortion noise per chunk column, and encodes block layers
+with a fast-hash palette. Hot `floor` casts use an inline helper
+(`vs_worldgen::fastmath::FloorI32`), because baseline x86-64 has no rounding
+instruction and `f64::floor` is a library call there. The sunlight pass
+checks neighbour light before it looks up block absorption.
+
+### Startup memory
+
+Most idle memory is parsed assets that stay resident. Identical parsed
+values are shared rather than copied:
+
+* mob catalog fields (`tasks`, `behaviors`, animations, `props`, ...) are
+  parsed once per distinct JSON text and shared through `Arc`;
+* block attribute trees in the AI `BlockTable` are shared the same way;
+* schematic block codes are shared `SchematicCode` handles (24-byte blocks).
+
+Rotated structure, village and dungeon schematics (about 150 MB) are the
+largest remaining item.
 
 ### Persistence
 
@@ -120,6 +142,7 @@ For production:
 | `VS_HEARTBEAT_TICKS` | 150 | Ticks between idle-position refreshes |
 | `VS_CELL_SIZE` | 64 | Spatial cell size in blocks |
 | `VS_SNAPSHOT_WORKERS` | 0 | Worker threads; 0 = auto |
+| `VS_MOB_THREADS` | auto | Threads for the vanilla mob AI tick; auto = all hardware threads up to 4, otherwise hardware threads minus 2, at most 16 |
 | `VS_OUTBOUND_QUEUE_BYTES` | 8 MiB | Slow-client memory cap |
 | `VS_PIN_CORES` | false | Pin visibility workers |
 | `VS_STATS_INTERVAL` | 5 | Seconds between metric lines; 0 disables |

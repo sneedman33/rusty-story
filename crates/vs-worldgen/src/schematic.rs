@@ -5,6 +5,7 @@
 //! and an index into `BlockCodes`. This module decodes that format without
 //! applying structure-specific placement rules yet.
 
+use crate::fastmath::FloorI32;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -41,20 +42,70 @@ pub struct BlockSchematicJson {
     pub entrance_rotation: i32,
 }
 
+/// A schematic block's raw asset code (e.g. `game:rock-granite`) and whether
+/// it lives on the fluid layer (`ForFluidsLayer`). Shared between every block
+/// with the same code, and one pointer wide: schematics are kept in four
+/// rotations and hold millions of blocks, so this keeps `SchematicBlock` at
+/// 24 bytes.
+#[derive(Debug, Clone)]
+pub struct SchematicCode(std::sync::Arc<SchematicCodeInner>);
+
+#[derive(Debug)]
+struct SchematicCodeInner {
+    code: Box<str>,
+    fluid: bool,
+}
+
+impl SchematicCode {
+    pub fn new(code: &str, fluid: bool) -> Self {
+        Self(std::sync::Arc::new(SchematicCodeInner {
+            code: code.into(),
+            fluid,
+        }))
+    }
+
+    /// Whether blocks with this code are placed on the fluid layer.
+    #[inline]
+    pub fn fluid(&self) -> bool {
+        self.0.fluid
+    }
+}
+
+impl std::ops::Deref for SchematicCode {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &str {
+        &self.0.code
+    }
+}
+
+impl std::fmt::Display for SchematicCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SchematicBlock {
     pub x: i32,
     pub y: i32,
     pub z: i32,
-    /// Raw asset location from the schematic, e.g. `game:rock-granite`.
-    /// Shared between every block with the same code: large schematics hold
-    /// millions of blocks, and an owned string each dominated their memory.
-    pub code: std::sync::Arc<str>,
+    /// Raw asset code and fluid-layer flag, shared per distinct code.
+    pub code: SchematicCode,
     /// Index into the schematic-local block-id table.
     pub stored_id: i32,
-    /// Whether the resolved block lives on the fluid layer (`ForFluidsLayer`).
-    pub fluid: bool,
 }
+
+impl SchematicBlock {
+    /// Whether the resolved block lives on the fluid layer (`ForFluidsLayer`).
+    #[inline]
+    pub fn fluid(&self) -> bool {
+        self.code.fluid()
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<SchematicBlock>() == 24);
 
 /// The meta block ids used by vanilla schematics. These are resolved from the
 /// block registry once and passed to the placement core.
@@ -420,16 +471,16 @@ impl BlockSchematic {
                 item_codes.insert(id, value);
             }
         }
-        let shared_codes: HashMap<i32, (std::sync::Arc<str>, bool)> = codes
+        let shared_codes: HashMap<i32, SchematicCode> = codes
             .iter()
-            .map(|(id, code)| (*id, (std::sync::Arc::from(code.as_str()), is_fluid(code))))
+            .map(|(id, code)| (*id, SchematicCode::new(code, is_fluid(code))))
             .collect();
         let mut blocks = Vec::with_capacity(json.indices.len());
         for (index, packed) in json.indices.iter().copied().enumerate() {
             let Some(stored_id) = json.block_ids.get(index).copied() else {
                 continue;
             };
-            let Some((code, fluid)) = shared_codes.get(&stored_id) else {
+            let Some(code) = shared_codes.get(&stored_id) else {
                 continue;
             };
             blocks.push(SchematicBlock {
@@ -438,7 +489,6 @@ impl BlockSchematic {
                 z: ((packed >> 10) & 0x3FF) as i32,
                 code: code.clone(),
                 stored_id,
-                fluid: *fluid,
             });
         }
         let block_entities = json
@@ -595,7 +645,7 @@ impl BlockSchematic {
             let mut rotated = self.clone();
             let mut code_by_pos: HashMap<(i32, i32, i32), &str> = HashMap::new();
             for block in &self.blocks {
-                if block.fluid {
+                if block.fluid() {
                     code_by_pos
                         .entry((block.x, block.y, block.z))
                         .or_insert(&block.code);
@@ -611,9 +661,10 @@ impl BlockSchematic {
                         set_string(&mut tree, "blockCode", code);
                     }
                     rotate_block_entity_tree(&mut tree, 0, &self.block_codes, block_id);
-                    rotated
-                        .block_entities
-                        .insert(*index, SchematicBlockEntityData::Tree(EncodedTree::new(&tree)));
+                    rotated.block_entities.insert(
+                        *index,
+                        SchematicBlockEntityData::Tree(EncodedTree::new(&tree)),
+                    );
                 }
             }
             return rotated;
@@ -628,30 +679,28 @@ impl BlockSchematic {
         let mut max_z = i32::MIN;
         // Rotated code and fluid flag per distinct source code, so rotated
         // blocks keep sharing one string per code.
-        let mut rotated_codes: HashMap<std::sync::Arc<str>, (std::sync::Arc<str>, bool)> =
-            HashMap::new();
+        let mut rotated_codes: HashMap<String, SchematicCode> = HashMap::new();
         for block in &self.blocks {
             let (x, y, z) = rotate_pos(angle, self.size_x, self.size_z, block.x, block.y, block.z);
             let mut rotated = block.clone();
             rotated.x = x;
             rotated.y = y;
             rotated.z = z;
-            let (code, fluid) = rotated_codes
-                .entry(block.code.clone())
-                .or_insert_with(|| {
+            rotated.code = match rotated_codes.get(&*block.code) {
+                Some(code) => code.clone(),
+                None => {
                     let rotated_code = rotate_block_code(&block.code, angle);
-                    let code: std::sync::Arc<str> = if block_id(&rotated_code).is_some() {
-                        rotated_code.into()
+                    let code: &str = if block_id(&rotated_code).is_some() {
+                        &rotated_code
                     } else {
-                        block.code.clone()
+                        &block.code
                     };
-                    let fluid = is_fluid(&code);
-                    (code, fluid)
-                })
-                .clone();
-            rotated.code = code;
-            rotated.fluid = fluid;
-            if rotated.fluid {
+                    let code = SchematicCode::new(code, is_fluid(code));
+                    rotated_codes.insert(block.code.to_string(), code.clone());
+                    code
+                }
+            };
+            if rotated.fluid() {
                 fluids.push(rotated);
             } else {
                 min_x = min_x.min(x);
@@ -682,8 +731,11 @@ impl BlockSchematic {
             block.z = z;
         }
         // `Pack` places all solid positions first and then fluid-only positions.
-        let mut blocks = solids;
-        blocks.extend(fluids);
+        // Sized exactly: rotated copies of every schematic stay loaded for the
+        // server's lifetime, and push-grown vectors carry up to 2x spare room.
+        let mut blocks = Vec::with_capacity(solids.len() + fluids.len());
+        blocks.append(&mut solids);
+        blocks.append(&mut fluids);
         let mut decor_indices = Vec::with_capacity(self.decor_indices.len());
         let mut decor_ids = Vec::with_capacity(self.decor_ids.len());
         for (index, id) in self
@@ -703,7 +755,7 @@ impl BlockSchematic {
         }
         let mut code_by_pos: HashMap<(i32, i32, i32), &str> = HashMap::new();
         for block in &self.blocks {
-            if block.fluid {
+            if block.fluid() {
                 code_by_pos
                     .entry((block.x, block.y, block.z))
                     .or_insert(&block.code);
@@ -873,14 +925,17 @@ impl BlockSchematic {
                 };
             }
         }
-        let shared: HashMap<i32, std::sync::Arc<str>> = self
-            .block_codes
-            .iter()
-            .map(|(id, code)| (*id, std::sync::Arc::from(code.as_str())))
-            .collect();
+        // The fluid flag is kept from parsing, as before: only the code is
+        // replaced. Blocks sharing a stored id and flag share the new code.
+        let mut shared: HashMap<(i32, bool), SchematicCode> = HashMap::new();
         for block in &mut self.blocks {
-            if let Some(code) = shared.get(&block.stored_id) {
+            let key = (block.stored_id, block.fluid());
+            if let Some(code) = shared.get(&key) {
                 block.code = code.clone();
+            } else if let Some(code) = self.block_codes.get(&block.stored_id) {
+                let code = SchematicCode::new(code, key.1);
+                shared.insert(key, code.clone());
+                block.code = code;
             }
         }
         for (index, code) in self.decor_codes.iter_mut().enumerate() {
@@ -1004,8 +1059,8 @@ impl BlockSchematic {
     ) {
         for data in &self.entities {
             if let Some((x, _, z)) = crate::generator::schematic_entity_position(data) {
-                let wx = start.0 + x.floor() as i32;
-                let wz = start.2 + z.floor() as i32;
+                let wx = start.0 + x.floor_i32();
+                let wz = start.2 + z.floor_i32();
                 if wx.div_euclid(32) != chunk_x || wz.div_euclid(32) != chunk_z {
                     continue;
                 }
@@ -1111,7 +1166,7 @@ impl BlockSchematic {
                 continue;
             };
             let entry = cells.entry((block.x, block.y, block.z)).or_insert((0, 0));
-            if block.fluid {
+            if block.fluid() {
                 entry.1 = id;
             } else {
                 entry.0 = id;
@@ -1309,7 +1364,7 @@ impl BlockSchematic {
         } else {
             self.blocks
                 .iter()
-                .filter(|block| !block.fluid)
+                .filter(|block| !block.fluid())
                 .filter_map(|block| {
                     world
                         .block_id(&block.code)
@@ -1404,7 +1459,7 @@ impl BlockSchematic {
                     continue;
                 }
             }
-            if std::env::var_os("VS_STORY_PLACE_DEBUG").is_some()
+            if crate::env_flag!("VS_STORY_PLACE_DEBUG")
                 && pos_x >= 504620
                 && (510800..510880).contains(&pos_z)
             {
@@ -1453,7 +1508,7 @@ impl BlockSchematic {
         let solid_positions: std::collections::HashSet<(i32, i32, i32)> = self
             .blocks
             .iter()
-            .filter(|block| !block.fluid)
+            .filter(|block| !block.fluid())
             .map(|block| (block.x, block.y, block.z))
             .collect();
         let mut placed = 0;
@@ -1461,8 +1516,8 @@ impl BlockSchematic {
         let ordered = self
             .blocks
             .iter()
-            .filter(|block| !block.fluid)
-            .chain(self.blocks.iter().filter(|block| block.fluid));
+            .filter(|block| !block.fluid())
+            .chain(self.blocks.iter().filter(|block| block.fluid()));
         for block in ordered {
             let Some(mut id) = world.block_id(&block.code) else {
                 continue;
@@ -1508,7 +1563,12 @@ impl BlockSchematic {
             placed += 1;
         }
         self.place_decors(world, start);
-        self.place_block_entities(world, start, None, remaps.map(|remaps| (remaps, center_rock)));
+        self.place_block_entities(
+            world,
+            start,
+            None,
+            remaps.map(|remaps| (remaps, center_rock)),
+        );
         self.place_entities(world, start);
         placed
     }
@@ -1691,7 +1751,10 @@ fn remap_support_beams(
         _ => [x, y, z],
     };
     for beam in &mut beams {
-        if let Some(id) = block_codes.get(&beam.block_id).and_then(|code| block_id(code)) {
+        if let Some(id) = block_codes
+            .get(&beam.block_id)
+            .and_then(|code| block_id(code))
+        {
             beam.block_id = id;
         }
         beam.start = rotate(beam.start);
@@ -1728,7 +1791,10 @@ fn mark_spawner_imported(tree: &mut Tree) {
         Some((_, value)) => *value = Attr::Bool(true),
         None => tree.push(("wasImported".to_string(), Attr::Bool(true))),
     }
-    match tree.iter_mut().find(|(key, _)| key == "lastSpawnTotalHours") {
+    match tree
+        .iter_mut()
+        .find(|(key, _)| key == "lastSpawnTotalHours")
+    {
         Some((_, value)) => *value = Attr::Double(0.0),
         None => tree.push(("lastSpawnTotalHours".to_string(), Attr::Double(0.0))),
     }
@@ -2058,14 +2124,27 @@ mod tests {
     fn support_beam_ids_map_from_schematic_codes_and_rotate() {
         use crate::support_beams::{decode, encode, PlacedBeam};
         let beams = [
-            PlacedBeam { start: [0.25, 0.5, 0.0], end: [0.75, 0.5, 1.0], block_id: 14328, facing: 4 },
-            PlacedBeam { start: [0.0, 0.0, 0.0], end: [1.0, 1.0, 1.0], block_id: 999, facing: 2 },
+            PlacedBeam {
+                start: [0.25, 0.5, 0.0],
+                end: [0.75, 0.5, 1.0],
+                block_id: 14328,
+                facing: 4,
+            },
+            PlacedBeam {
+                start: [0.0, 0.0, 0.0],
+                end: [1.0, 1.0, 1.0],
+                block_id: 999,
+                facing: 2,
+            },
         ];
         let mut tree: Tree = vec![
             ("blockCode".into(), Attr::Str("chiseledblock".into())),
             ("beams".into(), Attr::ByteArray(encode(&beams))),
         ];
-        let codes = HashMap::from([(14328, "game:slantedroofing-agedthatch-north-free".to_string())]);
+        let codes = HashMap::from([(
+            14328,
+            "game:slantedroofing-agedthatch-north-free".to_string(),
+        )]);
         let ids = |code: &str| (code == "game:slantedroofing-agedthatch-north-free").then_some(321);
         rotate_block_entity_tree(&mut tree, 90, &codes, ids);
         let Some((_, Attr::ByteArray(bytes))) = tree.iter().find(|(k, _)| k == "beams") else {
@@ -2087,7 +2166,10 @@ mod tests {
             ("materials".into(), Attr::IntArray(vec![1])),
             ("decorIds".into(), Attr::IntArray(vec![0, 2, 0, 0, 0, 9])),
         ];
-        let codes = HashMap::from([(1, "game:planks-oak".to_string()), (2, "game:caveart-a".to_string())]);
+        let codes = HashMap::from([
+            (1, "game:planks-oak".to_string()),
+            (2, "game:caveart-a".to_string()),
+        ]);
         let ids = |code: &str| match code {
             "game:planks-oak" => Some(100),
             "game:caveart-a" => Some(200),
@@ -2096,7 +2178,10 @@ mod tests {
         rotate_block_entity_tree(&mut tree, 0, &codes, ids);
         assert_eq!(get_int_array(&tree, "materials"), Some(vec![100]));
         // Unmapped ids stay unchanged, as in vanilla.
-        assert_eq!(get_int_array(&tree, "decorIds"), Some(vec![0, 200, 0, 0, 0, 9]));
+        assert_eq!(
+            get_int_array(&tree, "decorIds"),
+            Some(vec![0, 200, 0, 0, 0, 9])
+        );
     }
 
     #[test]
@@ -2108,7 +2193,10 @@ mod tests {
         let remaps = HashMap::from([(10, HashMap::from([(50, 20)]))]);
         remap_microblock_rock(&mut tree, &remaps, 50);
         assert_eq!(get_int_array(&tree, "materials"), Some(vec![20, 11]));
-        assert_eq!(get_int_array(&tree, "decorIds"), Some(vec![20, 0, 0, 0, 0, 0]));
+        assert_eq!(
+            get_int_array(&tree, "decorIds"),
+            Some(vec![20, 0, 0, 0, 0, 0])
+        );
         let mut other: Tree = vec![("materials".into(), Attr::IntArray(vec![10]))];
         remap_microblock_rock(&mut other, &remaps, 51);
         assert_eq!(get_int_array(&other, "materials"), Some(vec![10]));
@@ -2117,7 +2205,10 @@ mod tests {
     #[test]
     fn placed_spawners_are_marked_imported() {
         let mut tree: Tree = vec![
-            ("entityCodes".into(), Attr::StringArray(vec!["game:trader".into()])),
+            (
+                "entityCodes".into(),
+                Attr::StringArray(vec!["game:trader".into()]),
+            ),
             ("spawnOnlyAfterImport".into(), Attr::Bool(true)),
             ("wasImported".into(), Attr::Bool(false)),
             ("lastSpawnTotalHours".into(), Attr::Double(19739.0)),
@@ -2212,7 +2303,9 @@ mod tests {
 
     #[test]
     fn places_schematic_and_replace_modes() {
-        let Some(text) = shipped_text("survival/worldgen/schematics/surface/standalone/monument-s1.json") else {
+        let Some(text) =
+            shipped_text("survival/worldgen/schematics/surface/standalone/monument-s1.json")
+        else {
             return;
         };
         let schematic = BlockSchematic::from_json(&text).unwrap();
@@ -2343,7 +2436,9 @@ mod tests {
 
     #[test]
     fn places_real_schematic_decors_at_packed_positions() {
-        let Some(text) = shipped_text("survival/worldgen/schematics/surface/standalone/witch-hut1.json") else {
+        let Some(text) =
+            shipped_text("survival/worldgen/schematics/surface/standalone/witch-hut1.json")
+        else {
             return;
         };
         let schematic = BlockSchematic::from_json(&text).unwrap();
@@ -2380,7 +2475,9 @@ mod tests {
 
     #[test]
     fn places_real_schematic_block_entities() {
-        let Some(text) = shipped_text("survival/worldgen/schematics/surface/standalone/monument-s1.json") else {
+        let Some(text) =
+            shipped_text("survival/worldgen/schematics/surface/standalone/monument-s1.json")
+        else {
             return;
         };
         let schematic = BlockSchematic::from_json(&text).unwrap();
@@ -2426,7 +2523,8 @@ mod tests {
 
     #[test]
     fn places_real_schematic_entities() {
-        let Some(text) = shipped_text("survival/worldgen/schematics/trader/forest/hut1-fux.json") else {
+        let Some(text) = shipped_text("survival/worldgen/schematics/trader/forest/hut1-fux.json")
+        else {
             return;
         };
         let schematic = BlockSchematic::from_json(&text).unwrap();
@@ -2520,17 +2618,16 @@ mod tests {
             "game:logsection-placed-redwood-ne-ns"
         );
         assert_eq!(
-            rotate_block_code(
-                "game:slantedroofingcornerouter-copper-north-free",
-                90
-            ),
+            rotate_block_code("game:slantedroofingcornerouter-copper-north-free", 90),
             "game:slantedroofingcornerouter-copper-east-free"
         );
     }
 
     #[test]
     fn rotates_lake_schematic_like_vanilla() {
-        let Some(text) = shipped_text("survival/worldgen/schematics/underground/lakes/small10.json") else {
+        let Some(text) =
+            shipped_text("survival/worldgen/schematics/underground/lakes/small10.json")
+        else {
             return;
         };
         let schematic = BlockSchematic::from_json(&text).unwrap();
@@ -2557,7 +2654,9 @@ mod tests {
 
     #[test]
     fn adjusts_start_pos_for_origins() {
-        let Some(text) = shipped_text("survival/worldgen/schematics/underground/lakes/small10.json") else {
+        let Some(text) =
+            shipped_text("survival/worldgen/schematics/underground/lakes/small10.json")
+        else {
             return;
         };
         let schematic = BlockSchematic::from_json(&text).unwrap();
@@ -2581,7 +2680,9 @@ mod tests {
 
     #[test]
     fn parses_monument_schematic() {
-        let Some(text) = shipped_text("survival/worldgen/schematics/surface/standalone/monument-s1.json") else {
+        let Some(text) =
+            shipped_text("survival/worldgen/schematics/surface/standalone/monument-s1.json")
+        else {
             return;
         };
         let schematic = BlockSchematic::from_json(&text).unwrap();
@@ -2601,4 +2702,3 @@ mod tests {
         }
     }
 }
-

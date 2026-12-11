@@ -206,12 +206,10 @@ impl UdpServer {
             Ok(socket) => socket,
             Err(err) if bind == "0.0.0.0" => {
                 let fallback = format!("0.0.0.0:{port}");
-                tracing::warn!(
-                    "dual-stack UDP bind on {address} failed: {err}; using {fallback}"
-                );
-                UdpSocket::bind(&fallback).await.map_err(|err| {
-                    anyhow::anyhow!("could not bind UDP {fallback}: {err}")
-                })?
+                tracing::warn!("dual-stack UDP bind on {address} failed: {err}; using {fallback}");
+                UdpSocket::bind(&fallback)
+                    .await
+                    .map_err(|err| anyhow::anyhow!("could not bind UDP {fallback}: {err}"))?
             }
             Err(err) => {
                 return Err(anyhow::anyhow!("could not bind UDP {address}: {err}"));
@@ -415,6 +413,131 @@ impl UdpServer {
                 false
             }
         }
+    }
+
+    /// Send several raw `UdpPacket` datagrams to one client. The endpoint is
+    /// looked up once and, on Linux, the datagrams leave in `sendmmsg` calls
+    /// instead of one syscall each. Datagrams the socket cannot accept are
+    /// dropped, as with `send_raw`. Returns how many were sent.
+    pub fn send_raw_batch<T: AsRef<[u8]>>(&self, client_id: i32, payloads: &[T]) -> usize {
+        let endpoint = self
+            .clients
+            .read()
+            .expect("udp clients lock")
+            .get(&client_id)
+            .map(|(endpoint, _)| *endpoint);
+        let Some(endpoint) = endpoint else {
+            return 0;
+        };
+        let payloads: Vec<&[u8]> = payloads
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|payload| payload.len() <= MAX_PACKET_SIZE)
+            .collect();
+        let (sent, bytes) = self.send_batch_to(endpoint, &payloads);
+        if sent > 0 {
+            self.metrics
+                .udp_bytes_written
+                .fetch_add(bytes as u64, Ordering::Relaxed);
+            self.metrics
+                .udp_packets_written
+                .fetch_add(sent as u64, Ordering::Relaxed);
+        }
+        sent
+    }
+
+    #[cfg(target_os = "linux")]
+    fn send_batch_to(&self, endpoint: SocketAddr, payloads: &[&[u8]]) -> (usize, usize) {
+        use std::os::fd::AsRawFd;
+        const BATCH: usize = 64;
+        if payloads.len() == 1 {
+            return match self.socket.try_send_to(payloads[0], endpoint) {
+                Ok(written) => (1, written),
+                Err(err) => {
+                    if err.kind() != std::io::ErrorKind::WouldBlock {
+                        debug!("UDP send to {endpoint} failed: {err}");
+                    }
+                    (0, 0)
+                }
+            };
+        }
+        let (addr, addr_len) = socket_addr_to_raw(endpoint);
+        let fd = self.socket.as_raw_fd();
+        let (mut sent, mut bytes) = (0usize, 0usize);
+        let mut next = 0;
+        while next < payloads.len() {
+            let batch = &payloads[next..(next + BATCH).min(payloads.len())];
+            let mut iovs: Vec<libc::iovec> = batch
+                .iter()
+                .map(|payload| libc::iovec {
+                    iov_base: payload.as_ptr() as *mut libc::c_void,
+                    iov_len: payload.len(),
+                })
+                .collect();
+            let mut msgs: Vec<libc::mmsghdr> = iovs
+                .iter_mut()
+                .map(|iov| {
+                    // SAFETY: an all-zero msghdr is a valid empty header.
+                    let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
+                    hdr.msg_name = &addr as *const libc::sockaddr_storage as *mut libc::c_void;
+                    hdr.msg_namelen = addr_len;
+                    hdr.msg_iov = iov as *mut libc::iovec;
+                    hdr.msg_iovlen = 1;
+                    libc::mmsghdr {
+                        msg_hdr: hdr,
+                        msg_len: 0,
+                    }
+                })
+                .collect();
+            // SAFETY: every header points at `addr` and at an iovec over a
+            // live payload slice; all of them outlive the call.
+            let n = unsafe {
+                libc::sendmmsg(
+                    fd,
+                    msgs.as_mut_ptr(),
+                    msgs.len() as libc::c_uint,
+                    libc::MSG_DONTWAIT,
+                )
+            };
+            if n < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::WouldBlock {
+                    break;
+                }
+                // The first datagram failed: drop it and go on with the rest,
+                // like a failed single send.
+                debug!("UDP send to {endpoint} failed: {err}");
+                next += 1;
+                continue;
+            }
+            let n = n as usize;
+            sent += n;
+            bytes += msgs[..n]
+                .iter()
+                .map(|msg| msg.msg_len as usize)
+                .sum::<usize>();
+            next += n.max(1).min(batch.len());
+            if n == 0 {
+                break;
+            }
+        }
+        (sent, bytes)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn send_batch_to(&self, endpoint: SocketAddr, payloads: &[&[u8]]) -> (usize, usize) {
+        let (mut sent, mut bytes) = (0usize, 0usize);
+        for payload in payloads {
+            match self.socket.try_send_to(payload, endpoint) {
+                Ok(written) => {
+                    sent += 1;
+                    bytes += written;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(err) => debug!("UDP send to {endpoint} failed: {err}"),
+            }
+        }
+        (sent, bytes)
     }
 
     pub fn register_token(&self, token: &str, client_id: i32) {
@@ -665,18 +788,18 @@ impl UdpServer {
             );
             return;
         };
-        self.apply_mount_position_packet(client_id, position_packet, packet.channel_packet.as_ref());
+        self.apply_mount_position_packet(
+            client_id,
+            position_packet,
+            packet.channel_packet.as_ref(),
+        );
     }
 
     /// Apply a client `UdpPacket{Id=2}` position, shared with the TCP
     /// `Packet_Client{Id=35}` fallback. Mirrors vanilla
     /// `ServerUdpNetwork.HandlePlayerPosition`: version check, per-player tick,
     /// 128-block sanity rejection and an authoritative correction.
-    pub fn apply_player_position(
-        &self,
-        client_id: i32,
-        packet: &proto::EntityPosition,
-    ) -> bool {
+    pub fn apply_player_position(&self, client_id: i32, packet: &proto::EntityPosition) -> bool {
         let Some(player) = self.world.player(client_id) else {
             debug!("UDP position for missing client {client_id}");
             return false;
@@ -1147,7 +1270,7 @@ mod tests {
             0,
             &packets::PositionExtra::default(),
         );
-        let raw = packets::udp_bulk_payload(&[first.into(), second.into()]);
+        let raw = packets::udp_bulk_payload::<std::sync::Arc<[u8]>>(&[first.into(), second.into()]);
         assert!(udp.send_raw(7, &raw));
 
         let bulk = tokio::time::timeout(Duration::from_secs(2), async {
@@ -1165,6 +1288,39 @@ mod tests {
         assert_eq!(bulk.entity_positions.len(), 2);
         assert_eq!(bulk.entity_positions[0].entity_id, Some(11));
         assert_eq!(bulk.entity_positions[1].entity_id, Some(12));
+
+        // A batch arrives as separate datagrams in order.
+        let batch: Vec<Vec<u8>> = (21..24)
+            .map(|id| {
+                let entry = packets::position_entry_payload(
+                    id,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    7,
+                    0,
+                    &packets::PositionExtra::default(),
+                );
+                packets::udp_single_payload(&entry)
+            })
+            .collect();
+        assert_eq!(udp.send_raw_batch(7, &batch), 3);
+        assert_eq!(udp.send_raw_batch(99, &batch), 0);
+        let mut ids = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while ids.len() < 3 {
+                let (len, _) = client.recv_from(&mut buffer).await.unwrap();
+                let packet = proto::UdpPacket::decode(&buffer[..len]).unwrap();
+                if packet.id == Some(5) {
+                    ids.push(packet.entity_position.unwrap().entity_id.unwrap());
+                }
+            }
+        })
+        .await
+        .expect("batched single position datagrams");
+        assert_eq!(ids, [21, 22, 23]);
 
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1317,4 +1473,45 @@ mod tests {
         assert!(!udp.is_connected(7));
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[cfg(target_os = "linux")]
+fn socket_addr_to_raw(addr: SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
+    // SAFETY: an all-zero sockaddr_storage is valid; the matching family
+    // struct is written into its start below.
+    let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let len = match addr {
+        SocketAddr::V4(v4) => {
+            let sin = libc::sockaddr_in {
+                sin_family: libc::AF_INET as libc::sa_family_t,
+                sin_port: v4.port().to_be(),
+                sin_addr: libc::in_addr {
+                    s_addr: u32::from_ne_bytes(v4.ip().octets()),
+                },
+                sin_zero: [0; 8],
+            };
+            // SAFETY: sockaddr_storage is larger than and aligned for sockaddr_in.
+            unsafe {
+                std::ptr::write(&mut storage as *mut _ as *mut libc::sockaddr_in, sin);
+            }
+            std::mem::size_of::<libc::sockaddr_in>()
+        }
+        SocketAddr::V6(v6) => {
+            let sin6 = libc::sockaddr_in6 {
+                sin6_family: libc::AF_INET6 as libc::sa_family_t,
+                sin6_port: v6.port().to_be(),
+                sin6_flowinfo: v6.flowinfo(),
+                sin6_addr: libc::in6_addr {
+                    s6_addr: v6.ip().octets(),
+                },
+                sin6_scope_id: v6.scope_id(),
+            };
+            // SAFETY: sockaddr_storage is larger than and aligned for sockaddr_in6.
+            unsafe {
+                std::ptr::write(&mut storage as *mut _ as *mut libc::sockaddr_in6, sin6);
+            }
+            std::mem::size_of::<libc::sockaddr_in6>()
+        }
+    };
+    (storage, len as libc::socklen_t)
 }

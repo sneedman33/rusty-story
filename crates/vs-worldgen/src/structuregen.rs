@@ -5,6 +5,7 @@
 //! schematic rotations and rock-type remaps at load time, and pastes the
 //! selected schematic with vanilla's replace-mode rules.
 
+use crate::fastmath::FloorI32;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -631,7 +632,10 @@ impl StructureGen {
             ));
         };
         let Some(schematic) = rotations.get(rotation) else {
-            return Err(format!("rotation_index is out of range: 0-{}", rotations.len() as i32 - 1));
+            return Err(format!(
+                "rotation_index is out of range: 0-{}",
+                rotations.len() as i32 - 1
+            ));
         };
         let pos = (pos.0, pos.1 + struc.config.offset_y.unwrap_or(0), pos.2);
         let placement = struc.config.placement();
@@ -900,7 +904,7 @@ impl StructureGen {
         }
         let climate = world.climate_corners(chunk_x, chunk_z);
         let forest = forest_corners(world, chunk_x, chunk_z);
-        if std::env::var_os("VS_STRUC_DEBUG").is_some() && chunk_x == 16005 && chunk_z == 16000 {
+        if crate::env_flag!("VS_STRUC_DEBUG") && chunk_x == 16005 && chunk_z == 16000 {
             for (position, index) in order.iter().enumerate() {
                 eprintln!(
                     "shuffle {position} {} {}",
@@ -930,10 +934,7 @@ impl StructureGen {
                 }
                 let dx = self.shuffle_rng.next_int(32);
                 let dz = self.shuffle_rng.next_int(32);
-                if std::env::var_os("VS_STRUC_DEBUG").is_some()
-                    && chunk_x == 16005
-                    && chunk_z == 16000
-                {
+                if crate::env_flag!("VS_STRUC_DEBUG") && chunk_x == 16005 && chunk_z == 16000 {
                     eprintln!("rawdraw {index} {} {dx} {dz}", struc.config.code);
                 }
                 let y_surface = world.terrain_height(chunk_x * 32 + dx, chunk_z * 32 + dz);
@@ -950,7 +951,7 @@ impl StructureGen {
                     y_surface
                 };
                 let start = (chunk_x * 32 + dx, y, chunk_z * 32 + dz);
-                if std::env::var_os("VS_STRUC_DEBUG").is_some() {
+                if crate::env_flag!("VS_STRUC_DEBUG") {
                     eprintln!("chunkattempt {} {start:?}", struc.config.code);
                 }
                 if start.1 <= 0 || !satisfies_min_spawn_distance(self.spawn, struc, start) {
@@ -1154,7 +1155,7 @@ fn try_generate(
     let rain = get_rain_fall((color >> 8) & 0xFF, start.1);
     let scaled_temp = get_scaled_adjusted_temperature((color >> 16) & 0xFF, start.1 - 110);
     let unscaled_temp = descale_temperature(scaled_temp as f32);
-    let debug = std::env::var_os("VS_STRUC_DEBUG").is_some();
+    let debug = crate::env_flag!("VS_STRUC_DEBUG");
     if rain < struc.unscaled_min_rain
         || rain > struc.unscaled_max_rain
         || unscaled_temp < struc.unscaled_min_temp
@@ -1272,7 +1273,7 @@ fn try_generate_underground(
     start: (i32, i32, i32),
     generated: &[GeneratedStructure],
 ) -> Option<PlacementResult> {
-    let debug = std::env::var_os("VS_STRUC_DEBUG").is_some();
+    let debug = crate::env_flag!("VS_STRUC_DEBUG");
     if struc.schematics.is_empty() {
         return None;
     }
@@ -1441,7 +1442,7 @@ fn try_generate_attached_to_cave(
     }
     let orient = chosen?;
     let schematic = &rotations[orient];
-    if std::env::var_os("VS_STRUC_DEBUG").is_some() {
+    if crate::env_flag!("VS_STRUC_DEBUG") {
         eprintln!(
             "attached {} @ {:?} orient={orient} place={:?} file={:?}",
             struc.config.code,
@@ -1755,14 +1756,22 @@ fn find_clear_entrance_rotation(
     let low_side = if entrance_rot == 1 || entrance_rot == 3 {
         if weighted_height_e < weighted_height_w {
             if weighted_height_n2 >= weighted_height_s2 {
-                if weighted_height_e < weighted_height_s2 { 1 } else { 2 }
+                if weighted_height_e < weighted_height_s2 {
+                    1
+                } else {
+                    2
+                }
             } else if weighted_height_e < weighted_height_n2 {
                 1
             } else {
                 0
             }
         } else if weighted_height_n2 >= weighted_height_s2 {
-            if weighted_height_w < weighted_height_s2 { 3 } else { 2 }
+            if weighted_height_w < weighted_height_s2 {
+                3
+            } else {
+                2
+            }
         } else if weighted_height_w < weighted_height_n2 {
             3
         } else {
@@ -1770,14 +1779,22 @@ fn find_clear_entrance_rotation(
         }
     } else if weighted_height_n < weighted_height_s {
         if weighted_height_e2 >= weighted_height_w2 {
-            if weighted_height_n >= weighted_height_w2 { 3 } else { 0 }
+            if weighted_height_n >= weighted_height_w2 {
+                3
+            } else {
+                0
+            }
         } else if weighted_height_n >= weighted_height_e2 {
             1
         } else {
             0
         }
     } else if weighted_height_e2 >= weighted_height_w2 {
-        if weighted_height_s >= weighted_height_w2 { 3 } else { 0 }
+        if weighted_height_s >= weighted_height_w2 {
+            3
+        } else {
+            0
+        }
     } else if weighted_height_s >= weighted_height_e2 {
         1
     } else {
@@ -2015,10 +2032,7 @@ impl SchematicWorld for ColumnWorld<'_> {
     fn add_schematic_entity(&mut self, start: (i32, i32, i32), data: &str) {
         let position = crate::generator::schematic_entity_position(data);
         let (x, z) = position
-            .map(|(x, _, z)| (
-                start.0 + x.floor() as i32,
-                start.2 + z.floor() as i32,
-            ))
+            .map(|(x, _, z)| (start.0 + x.floor_i32(), start.2 + z.floor_i32()))
             .unwrap_or((start.0, start.2));
         if let Some(column) = self.column_mut(x.div_euclid(32), z.div_euclid(32)) {
             column.add_entity(start, data);

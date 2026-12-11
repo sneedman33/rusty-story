@@ -60,8 +60,8 @@ pub fn install(value: &serde_json::Value) -> Result<usize, String> {
         .ok_or_else(|| "Roles must be an array".to_string())?;
     let mut parsed = HashMap::new();
     for (index, item) in array.iter().enumerate() {
-        let role: RoleJson = serde_json::from_value(item.clone())
-            .map_err(|err| format!("Roles[{index}]: {err}"))?;
+        let role: RoleJson =
+            serde_json::from_value(item.clone()).map_err(|err| format!("Roles[{index}]: {err}"))?;
         if role.code.is_empty() {
             return Err(format!("Roles[{index}]: empty Code"));
         }
@@ -118,6 +118,40 @@ pub fn definition(code: &str) -> Option<RoleDef> {
         .expect("role registry lock")
         .get(&code.to_ascii_lowercase())
         .cloned()
+}
+
+/// Vanilla 1.22.7 default role privilege levels, plus the server's aliases.
+pub const DEFAULT_PRIVILEGE_LEVELS: [(&str, i32); 14] = [
+    ("suvisitor", -1),
+    ("crvisitor", -1),
+    ("limitedsuplayer", -1),
+    ("limitedcrplayer", -1),
+    ("suplayer", 0),
+    ("survival", 0),
+    ("crplayer", 100),
+    ("creative", 100),
+    ("sumod", 200),
+    ("moderator", 200),
+    ("crmod", 500),
+    ("admin", 99999),
+    ("server", 9999),
+    ("spectator", 5),
+];
+
+/// `PlayerRole.PrivilegeLevel`: the imported role's level, else the vanilla
+/// default for the code. `guest` is -1; unknown codes are 0.
+pub fn privilege_level(code: &str) -> i32 {
+    if let Some(role) = definition(code) {
+        return role.privilege_level;
+    }
+    let code = code.to_ascii_lowercase();
+    if code == "guest" {
+        return -1;
+    }
+    DEFAULT_PRIVILEGE_LEVELS
+        .iter()
+        .find(|(name, _)| *name == code)
+        .map_or(0, |(_, level)| *level)
 }
 
 pub fn privileges(code: &str) -> Option<Vec<String>> {

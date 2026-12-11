@@ -72,7 +72,7 @@ impl ForestFloorSystem {
         };
         let forestness =
             climate.forest_density * climate.forest_density * 4.0 * (climate.fertility + 0.25);
-        if std::env::var("VS_TREE_TRACE").is_ok() {
+        if crate::env_flag!("VS_TREE_TRACE") {
             eprintln!(
                 "ff pos={},{},{} temp={} rain={} forest={} fert={} forestness={} seed={}",
                 pos.0,
@@ -270,7 +270,7 @@ impl ForestFloorSystem {
                 .block_codes
                 .iter()
                 .any(|c| c == "mushroom-bitterbolete-normal")
-                && std::env::var("VS_RNG_TRACE").is_ok()
+                && crate::env_flag!("VS_RNG_TRACE")
             {
                 eprintln!(
                     "P32 chance={chance} patchChance={} forestness={forestness}",
@@ -280,7 +280,7 @@ impl ForestFloorSystem {
             let dbg_tree5 = pos.0 == 512049
                 && pos.1 == 149
                 && pos.2 == 512036
-                && std::env::var("VS_TREE_TRACE").is_ok();
+                && crate::env_flag!("VS_TREE_TRACE");
             if dbg_tree5 {
                 eprintln!(
                     "under patch i={i} code={} typ={:?} skip={} seed={}",
@@ -300,7 +300,7 @@ impl ForestFloorSystem {
                 .block_codes
                 .iter()
                 .any(|c| c.starts_with("loosestick"));
-            if dbg_loose && std::env::var("VS_TREE_TRACE").is_ok() {
+            if dbg_loose && crate::env_flag!("VS_TREE_TRACE") {
                 let mut probe = rnd.clone();
                 probe.next_float();
                 probe.next_int(10);
@@ -322,7 +322,7 @@ impl ForestFloorSystem {
                 if !(prev > body) {
                     break;
                 }
-                if dbg_loose && std::env::var("VS_TREE_TRACE").is_ok() {
+                if dbg_loose && crate::env_flag!("VS_TREE_TRACE") {
                     eprintln!("loose body chance={chance}");
                 }
                 let dx = rnd.next_int(2 * radius) - radius;
@@ -340,7 +340,7 @@ impl ForestFloorSystem {
                     .block_codes
                     .iter()
                     .any(|c| c == "mushroom-golddropmilkcap-normal")
-                    && std::env::var("VS_RNG_TRACE").is_ok()
+                    && crate::env_flag!("VS_RNG_TRACE")
                 {
                     eprintln!(
                         "P31 target {x}/{y}/{z} temp={} rain={} forest={} fert={} suitable={suitable} map={:?} density={}",
@@ -379,7 +379,7 @@ impl ForestFloorSystem {
                     }
                 }
                 if found {
-                    if dbg_loose && std::env::var("VS_TREE_TRACE").is_ok() {
+                    if dbg_loose && crate::env_flag!("VS_TREE_TRACE") {
                         eprintln!(
                             "loose gen origin {x}/{y}/{z} seed={} tree={},{},{}",
                             rnd.current_seed(),
@@ -389,7 +389,7 @@ impl ForestFloorSystem {
                         );
                     }
                     patch.generate(world, rnd, x, y, z, first_block_id, None);
-                    if dbg_loose && std::env::var("VS_TREE_TRACE").is_ok() {
+                    if dbg_loose && crate::env_flag!("VS_TREE_TRACE") {
                         eprintln!("loose gen exit seed={}", rnd.current_seed());
                     }
                 }

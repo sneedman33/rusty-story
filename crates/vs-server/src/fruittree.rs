@@ -501,7 +501,7 @@ fn offset(pos: (i32, i32, i32), face: i32, len: i32) -> (i32, i32, i32) {
 }
 
 /// `Api.World.Rand` stand-in: a process-wide SplitMix64 stream.
-fn rand_f64() -> f64 {
+pub(crate) fn rand_f64() -> f64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEED: AtomicU64 = AtomicU64::new(0);
     if SEED.load(Ordering::Relaxed) == 0 {

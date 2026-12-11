@@ -298,7 +298,7 @@ impl TreeSupplier {
                 let size = variant.min_size
                     + roll * (variant.max_size - variant.min_size)
                     + suitability_bonus;
-                if std::env::var("VS_TREE_TRACE").is_ok() {
+                if crate::env_flag!("VS_TREE_TRACE") {
                     eprintln!("  select variant={} weight={} distance={distance} bonus={suitability_bonus} roll={roll} size={size} min={} max={} fert={fertility} rain={rain} temp={temp} forest={forest}", variant.generator, variant.weight, variant.min_size, variant.max_size);
                 }
                 let descaled_temp = descale_temperature(temp as f32) as f32;

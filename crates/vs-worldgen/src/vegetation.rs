@@ -185,7 +185,7 @@ pub fn generate_trees(
     let wetboost = 1.0 + 3.0 * (wetrel - 0.75).max(0.0);
     let mut tries_trees =
         (supplier.trees_per_chunk.clone().next_float(1.0, rnd) * drypenalty * wetboost) as i32;
-    if std::env::var("VS_TREE_TRACE").is_ok() {
+    if crate::env_flag!("VS_TREE_TRACE") {
         eprintln!(
             "gen_trees tries={tries_trees} wet={wetrel} y={}",
             world.tree_rain_height(base_x + 16, base_z + 16)
@@ -226,7 +226,7 @@ pub fn generate_trees(
         }
         let soil = world.tree_get_block(base_x + x, y, base_z + z);
         if registry.fertility(soil) == 0 {
-            if std::env::var("VS_TREE_TRACE").is_ok() && dx < 3 {
+            if crate::env_flag!("VS_TREE_TRACE") && dx < 3 {
                 eprintln!("  skip fert dx={dx} dz={dz} y={y} soil={soil}");
             }
             continue;
@@ -262,14 +262,14 @@ pub fn generate_trees(
             underwater,
         );
         let Some(instance) = inst else {
-            if std::env::var("VS_TREE_TRACE").is_ok() {
+            if crate::env_flag!("VS_TREE_TRACE") {
                 eprintln!(
                     "  no instance dx={dx} dz={dz} y={y} density={tree_density} climate={climate}"
                 );
             }
             continue;
         };
-        if std::env::var("VS_TREE_TRACE").is_ok() {
+        if crate::env_flag!("VS_TREE_TRACE") {
             eprintln!(
                 "tree grow pos={}/{}/{} size={} seed={} code={}",
                 base_x + x,
@@ -325,7 +325,7 @@ pub fn generate_trees(
         }
         trees_generated += 1;
     }
-    if std::env::var("VS_TREE_TRACE").is_ok() {
+    if crate::env_flag!("VS_TREE_TRACE") {
         eprintln!("gen_trees generated={trees_generated}");
     }
 }
@@ -470,7 +470,7 @@ pub fn generate_patches<W: PatchWorld>(
             }
         }
     }
-    if std::env::var("VS_PATCH_TRACE").is_ok() {
+    if crate::env_flag!("VS_PATCH_TRACE") {
         eprintln!(
             "generate_patches post={post_pass} generated={generated} iterations={iterations}"
         );
@@ -512,7 +512,7 @@ pub fn generate_shrubs(
     let (shrub_ul, shrub_ur, shrub_bl, shrub_br) = corners(shrub_map);
     let (climate_ul, climate_ur, climate_bl, climate_br) = corners(climate_map);
     let mut tries = supplier.shrubs_per_chunk.clone().next_float(1.0, rnd) as i32;
-    if std::env::var("VS_TREE_TRACE").is_ok() {
+    if crate::env_flag!("VS_TREE_TRACE") {
         eprintln!("gen_shrubs tries={tries}");
     }
     let mut shrub_try_random = LcgRandom::new(seed - 87_698);
@@ -556,7 +556,7 @@ pub fn generate_shrubs(
         let inst =
             supplier.get_random_shrub(&mut shrub_try_random, climate, shrub_chance as i32, y);
         let Some(instance) = inst else {
-            if std::env::var("VS_TREE_TRACE").is_ok() {
+            if crate::env_flag!("VS_TREE_TRACE") {
                 eprintln!(
                     "  shrub no instance dx={dx} dz={dz} y={y} density={shrub_chance} climate={climate}"
                 );
@@ -580,7 +580,7 @@ pub fn generate_shrubs(
         }
         let config = supplier.generators[instance.generator_index].clone();
         let generator = TreeGen::new(config, registry);
-        if std::env::var("VS_TREE_TRACE").is_ok() {
+        if crate::env_flag!("VS_TREE_TRACE") {
             eprintln!(
                 "shrub grow pos={x}/{y}/{z} size={} seed={} code={}",
                 instance.size,

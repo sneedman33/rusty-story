@@ -25,9 +25,7 @@ use crate::mob_activities::{
     Action as ActivityAction, ActivityCollection, Condition as ActivityCondition,
 };
 use crate::packets;
-use crate::persistence::{
-    SavedMob, SavedMobBehavior, SavedNest, SavedStack, SavedTraderInventory,
-};
+use crate::persistence::{SavedMob, SavedMobBehavior, SavedNest, SavedStack, SavedTraderInventory};
 use crate::treeattr::{self, Attr, Tree};
 use crate::world::{Position, World};
 
@@ -129,15 +127,15 @@ pub struct MobDefinition {
     #[serde(default)]
     pub diet: Option<MobDiet>,
     /// Official entity attributes (creature diet, egg types, trappability...).
-    #[serde(default)]
-    pub attributes: serde_json::Value,
-    #[serde(default)]
-    pub tasks: Vec<AiTask>,
+    #[serde(default, deserialize_with = "interned")]
+    pub attributes: Arc<serde_json::Value>,
+    #[serde(default, deserialize_with = "interned")]
+    pub tasks: Arc<Vec<AiTask>>,
     /// Server entity behaviors keyed by their registry code. Values are the
     /// fully resolved official behavior configuration (per-variant
     /// `...ByType` fields already collapsed).
-    #[serde(default)]
-    pub behaviors: HashMap<String, serde_json::Value>,
+    #[serde(default, deserialize_with = "interned")]
+    pub behaviors: Arc<HashMap<String, serde_json::Value>>,
     #[serde(default)]
     pub drops: Vec<MobDrop>,
     #[serde(default)]
@@ -162,21 +160,21 @@ pub struct MobDefinition {
     pub harvest_duration: f32,
     /// Raw `EntityType` properties with vanilla defaults (habitat, box
     /// sizes, climb, fall damage, knockback resistance...).
-    #[serde(default)]
-    pub props: serde_json::Value,
+    #[serde(default, deserialize_with = "interned")]
+    pub props: Arc<serde_json::Value>,
     /// `EntityProperties.Server.Attributes`.
-    #[serde(default)]
-    pub server_attributes: serde_json::Value,
+    #[serde(default, deserialize_with = "interned")]
+    pub server_attributes: Arc<serde_json::Value>,
     /// `EntityProperties.Client.Animations` metadata.
-    #[serde(default)]
-    pub client_animations: Vec<serde_json::Value>,
+    #[serde(default, deserialize_with = "interned")]
+    pub client_animations: Arc<Vec<serde_json::Value>>,
     /// Shape animation timing by animation code (`QuantityFrames`,
     /// `OnAnimationEnd`, `OnActivityStopped`).
-    #[serde(default)]
-    pub shape_animations: HashMap<String, serde_json::Value>,
+    #[serde(default, deserialize_with = "interned")]
+    pub shape_animations: Arc<HashMap<String, serde_json::Value>>,
     /// Raw resolved `server.spawnconditions` (`runtime`, `worldgen`, `climate`).
-    #[serde(default)]
-    pub spawn_conditions: serde_json::Value,
+    #[serde(default, deserialize_with = "interned")]
+    pub spawn_conditions: Arc<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -448,10 +446,39 @@ struct HarvestDrop {
 
 /// `EnumTool` names in ordinal order.
 const ENUM_TOOL_NAMES: [&str; 33] = [
-    "knife", "pickaxe", "axe", "sword", "shovel", "hammer", "spear", "bow", "shears", "sickle",
-    "hoe", "saw", "chisel", "scythe", "sling", "wrench", "probe", "meter", "drill", "firearm",
-    "crossbow", "javelin", "pike", "shield", "club", "mace", "warhammer", "poleaxe", "halberd",
-    "polearm", "staff", "tongs", "crowbar",
+    "knife",
+    "pickaxe",
+    "axe",
+    "sword",
+    "shovel",
+    "hammer",
+    "spear",
+    "bow",
+    "shears",
+    "sickle",
+    "hoe",
+    "saw",
+    "chisel",
+    "scythe",
+    "sling",
+    "wrench",
+    "probe",
+    "meter",
+    "drill",
+    "firearm",
+    "crossbow",
+    "javelin",
+    "pike",
+    "shield",
+    "club",
+    "mace",
+    "warhammer",
+    "poleaxe",
+    "halberd",
+    "polearm",
+    "staff",
+    "tongs",
+    "crowbar",
 ];
 
 impl HarvestDrop {
@@ -485,7 +512,11 @@ impl HarvestDrop {
         Self {
             item_class: drop.item_class,
             code: drop.code.clone(),
-            quantity: crate::ai::NatFloat::new(drop.avg, drop.var, crate::ai::Distribution::Uniform),
+            quantity: crate::ai::NatFloat::new(
+                drop.avg,
+                drop.var,
+                crate::ai::Distribution::Uniform,
+            ),
             tool: None,
             drop_mod_by_stat: None,
             last_drop: false,
@@ -898,6 +929,27 @@ pub struct MobStep {
     pub player_contacts: Vec<(i32, String, crate::ai::collide::ContactDamage)>,
 }
 
+impl MobStep {
+    /// Move another step's entries onto the end of this one.
+    pub fn append(&mut self, other: &mut MobStep) {
+        self.moved.append(&mut other.moved);
+        self.attacks.append(&mut other.attacks);
+        self.loot.append(&mut other.loot);
+        self.despawned.append(&mut other.despawned);
+        self.died.append(&mut other.died);
+        self.animations.append(&mut other.animations);
+        self.particles.append(&mut other.particles);
+        self.eaten.append(&mut other.eaten);
+        self.eaten_items.append(&mut other.eaten_items);
+        self.block_changes.append(&mut other.block_changes);
+        self.spawned.append(&mut other.spawned);
+        self.projectiles.append(&mut other.projectiles);
+        self.attributes.append(&mut other.attributes);
+        self.trade_closed.append(&mut other.trade_closed);
+        self.player_contacts.append(&mut other.player_contacts);
+    }
+}
+
 /// A positioned hit on a mob (`DamageSource` fields used by
 /// `Entity.ReceiveDamage`).
 #[derive(Clone, Copy, Debug)]
@@ -932,7 +984,11 @@ pub(crate) fn vanilla_knockback(
     y_dir_div: f32,
     resistance: f32,
 ) -> ([f64; 3], f32) {
-    let (dx, dy, dz) = (target.0 - source.0, target.1 - source.1, target.2 - source.2);
+    let (dx, dy, dz) = (
+        target.0 - source.0,
+        target.1 - source.1,
+        target.2 - source.2,
+    );
     // `GetAttackAngle` (source - target), |pitch| only.
     let pitch = ((-dy).atan2((dx * dx + dz * dz).sqrt() as f32 as f64) as f32 as f64).abs();
     let vertical = pitch > 1.3962633609771729 || pitch < 0.1745329201221466;
@@ -1270,9 +1326,18 @@ impl MobManager {
                         .unwrap_or_default()
                 });
                 for (index, structure) in generation.generated_structures.iter().enumerate() {
-                    let cx = x.clamp(structure.x1.min(structure.x2), structure.x2.max(structure.x1));
-                    let cy = y.clamp(structure.y1.min(structure.y2), structure.y2.max(structure.y1));
-                    let cz = z.clamp(structure.z1.min(structure.z2), structure.z2.max(structure.z1));
+                    let cx = x.clamp(
+                        structure.x1.min(structure.x2),
+                        structure.x2.max(structure.x1),
+                    );
+                    let cy = y.clamp(
+                        structure.y1.min(structure.y2),
+                        structure.y2.max(structure.y1),
+                    );
+                    let cz = z.clamp(
+                        structure.z1.min(structure.z2),
+                        structure.z2.max(structure.z1),
+                    );
                     let distance = (((x - cx) as f64).powi(2)
                         + ((y - cy) as f64).powi(2)
                         + ((z - cz) as f64).powi(2))
@@ -1301,7 +1366,12 @@ impl MobManager {
 
     /// `ModSystemStructureLocator.ConsumeStructureLocation`: append to the
     /// region's `consumedStrucLocPos` moddata.
-    pub fn consume_structure_location(&self, position: (i32, i32, i32), region_x: i32, region_z: i32) {
+    pub fn consume_structure_location(
+        &self,
+        position: (i32, i32, i32),
+        region_x: i32,
+        region_z: i32,
+    ) {
         let official = self.world.official();
         self.consumed_structure_locations
             .lock()
@@ -1309,7 +1379,9 @@ impl MobManager {
             .entry((region_x, region_z))
             .or_insert_with(|| {
                 official
-                    .and_then(|official| official.region_moddata(region_x, region_z, "consumedStrucLocPos"))
+                    .and_then(|official| {
+                        official.region_moddata(region_x, region_z, "consumedStrucLocPos")
+                    })
                     .map(|data| crate::official::decode_vec3i_list(&data))
                     .unwrap_or_default()
             })
@@ -1364,7 +1436,10 @@ impl MobManager {
         &self,
         generic: Arc<crate::generic_entities::GenericEntityManager>,
     ) {
-        *self.generic_entities.write().expect("mob generic entities lock") = Some(generic);
+        *self
+            .generic_entities
+            .write()
+            .expect("mob generic entities lock") = Some(generic);
     }
 
     pub fn set_item_entities(&self, items: Arc<ItemEntityManager>) {
@@ -1407,7 +1482,11 @@ impl MobManager {
             antler_last_shed_days: -1.0,
             // `EntityBehaviorHarvestable.AfterInitialized(onSpawn: true)`.
             animal_weight: def.behavior("harvestable").map(|config| {
-                if config.get("fixedweight").and_then(serde_json::Value::as_bool) == Some(true) {
+                if config
+                    .get("fixedweight")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                {
                     1.0
                 } else {
                     0.66 + 0.2 * self.rng_unit() as f32
@@ -1439,17 +1518,14 @@ impl MobManager {
         if crate::trading::is_trading_humanoid(def) {
             if let Some(assets) = self.assets.as_deref() {
                 let mut rng = self.trader_rng.lock().expect("trader rng lock");
-                if let Some(inventory) =
-                    crate::trading::create_initial_inventory(
-                        assets,
-                        def,
-                        &mut rng,
-                        self.world.official().is_some(),
-                    )
-                {
+                if let Some(inventory) = crate::trading::create_initial_inventory(
+                    assets,
+                    def,
+                    &mut rng,
+                    self.world.official().is_some(),
+                ) {
                     behavior.trader_inventory = Some(inventory);
-                    behavior.trader_last_refresh_days =
-                        self.total_days() - rng.next_double() * 6.0;
+                    behavior.trader_last_refresh_days = self.total_days() - rng.next_double() * 6.0;
                 }
             }
         }
@@ -1674,7 +1750,12 @@ impl MobManager {
 
     /// `ModSystemDevastationEffects.saveErel`: the snapshot of one mob.
     pub fn snapshot_one(&self, entity_id: i64) -> Option<SavedMob> {
-        let mob = self.mobs.read().expect("mobs lock").get(&entity_id).cloned()?;
+        let mob = self
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&entity_id)
+            .cloned()?;
         Some(Self::saved_mob(&mob))
     }
 
@@ -1691,7 +1772,12 @@ impl MobManager {
 
     /// `EntityErel.Annoyed`.
     pub fn erel_annoyed(&self, entity_id: i64) -> Option<bool> {
-        let mob = self.mobs.read().expect("mobs lock").get(&entity_id).cloned()?;
+        let mob = self
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&entity_id)
+            .cloned()?;
         let runtime = mob.runtime.lock().expect("mob runtime lock");
         Some(runtime.behavior.annoyed)
     }
@@ -1701,7 +1787,15 @@ impl MobManager {
     #[allow(clippy::type_complexity)]
     pub fn save_entities(
         &self,
-    ) -> Vec<(i64, String, String, Position, (f64, f64, f64), Vec<u8>, Vec<u8>)> {
+    ) -> Vec<(
+        i64,
+        String,
+        String,
+        Position,
+        (f64, f64, f64),
+        Vec<u8>,
+        Vec<u8>,
+    )> {
         let mobs: Vec<Arc<Mob>> = self
             .mobs
             .read()
@@ -1862,9 +1956,7 @@ impl MobManager {
                 }
             }
             let defaults = self.initial_behavior(&def);
-            if crate::trading::is_trading_humanoid(&def)
-                && behavior.trader_inventory.is_none()
-            {
+            if crate::trading::is_trading_humanoid(&def) && behavior.trader_inventory.is_none() {
                 behavior.trader_inventory = defaults.trader_inventory.clone();
             }
             if behavior.trader_inventory.is_some() && behavior.trader_last_refresh_days <= 0.0 {
@@ -1960,7 +2052,7 @@ impl MobManager {
                     emotion: restored_emotion,
                     last_attacker: None,
                     hurt_by_player_uids: HashSet::new(),
-                active_task: (behavior.active_task >= 0).then_some((
+                    active_task: (behavior.active_task >= 0).then_some((
                         behavior.active_task as usize,
                         def.tasks
                             .get(behavior.active_task as usize)
@@ -1986,10 +2078,10 @@ impl MobManager {
                     invulnerable_until: None,
                     laying: None,
                     breath_damage_accum: 0.0,
-                // Check air on the first active tick.
-                breath_accum: 1.0,
+                    // Check air on the first active tick.
+                    breath_accum: 1.0,
                     fire_damage_accum: 0.0,
-                        behavior_dirty: false,
+                    behavior_dirty: false,
                     weight_accum: 0.0,
                     mounted_at: None,
                     activities: ActivityState::default(),
@@ -2000,7 +2092,7 @@ impl MobManager {
                 }),
                 controls: std::sync::atomic::AtomicI32::new(-1),
                 mount_controls: std::sync::atomic::AtomicI32::new(0),
-            pos_tick: std::sync::atomic::AtomicI32::new(2),
+                pos_tick: std::sync::atomic::AtomicI32::new(2),
             });
             self.mobs.write().expect("mobs lock").insert(entity_id, mob);
             restored += 1;
@@ -2066,9 +2158,7 @@ impl MobManager {
         if behavior.oxygen <= 0.0 && def.has_behavior("breathe") {
             behavior.oxygen = 40_000.0;
         }
-        if crate::trading::is_trading_humanoid(&def)
-            && behavior.trader_inventory.is_none()
-        {
+        if crate::trading::is_trading_humanoid(&def) && behavior.trader_inventory.is_none() {
             let mut defaults = self.initial_behavior(&def);
             behavior.trader_inventory = defaults.trader_inventory.take();
             if behavior.trader_last_refresh_days <= 0.0 {
@@ -2107,7 +2197,7 @@ impl MobManager {
                 next_path: Instant::now(),
                 turn_deg_per_sec: turn_rate_for(entity_id, &def),
                 vertical_velocity: 0.0,
-                    knockback_velocity: (0.0, 0.0),
+                knockback_velocity: (0.0, 0.0),
                 attack_anim_until: Instant::now(),
                 attack_anim_code: None,
                 attack_anim_speed: 1024,
@@ -2520,7 +2610,13 @@ impl MobManager {
     /// `EntityPlayerBot.OnInteract`: a sneaking creative player empties the
     /// bot's hands, or its whole gear inventory when the hands are empty.
     pub fn playerbot_creative_clear(&self, entity_id: i64) -> bool {
-        let Some(mob) = self.mobs.read().expect("mobs lock").get(&entity_id).cloned() else {
+        let Some(mob) = self
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&entity_id)
+            .cloned()
+        else {
             return false;
         };
         if mob.def.class != "EntityPlayerBot" {
@@ -2529,7 +2625,10 @@ impl MobManager {
         let mut runtime = mob.runtime.lock().expect("mob runtime lock");
         let gear = &mut runtime.behavior.wearables;
         let hands = [crate::npc::GEAR_RIGHT_HAND, crate::npc::GEAR_LEFT_HAND];
-        if hands.iter().any(|&i| gear.get(i).is_some_and(|s| s.is_some())) {
+        if hands
+            .iter()
+            .any(|&i| gear.get(i).is_some_and(|s| s.is_some()))
+        {
             for i in hands {
                 if let Some(slot) = gear.get_mut(i) {
                     *slot = None;
@@ -3102,7 +3201,13 @@ impl MobManager {
     fn erel_tower(&self, position: Position, home: Position) -> Position {
         let dimension = crate::dimensions::dimension_of_y(position.y);
         match self.world.deva_location(dimension) {
-            Some((x, y, z)) => Position { x, y, z, yaw: 0.0, pitch: 0.0 },
+            Some((x, y, z)) => Position {
+                x,
+                y,
+                z,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
             None => home,
         }
     }
@@ -3115,17 +3220,36 @@ impl MobManager {
             // `spawnTeleportParticles(Pos)`: `Pos.Y` is dimension-less, the
             // second burst is shifted into the old dimension.
             let local = crate::dimensions::local_y(from.y);
-            for y in [local, local + old as f64 * crate::dimensions::DIMENSION_HEIGHT] {
-                let at = Position { x: from.x, y, z: from.z, yaw: 0.0, pitch: 0.0 };
+            for y in [
+                local,
+                local + old as f64 * crate::dimensions::DIMENSION_HEIGHT,
+            ] {
+                let at = Position {
+                    x: from.x,
+                    y,
+                    z: from.z,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                };
                 let data = crate::timeswitch::teleport_particles(
                     from.x,
                     y,
                     from.z,
                     crate::timeswitch::EREL_TELEPORT_PARTICLES,
                 );
-                let frame = packets::frame(&packets::spawn_particles("simple", data), self.compress);
+                let frame =
+                    packets::frame(&packets::spawn_particles("simple", data), self.compress);
                 self.world.broadcast_around(at, 128.0, frame.into(), None);
-                let sound = packets::sound("sounds/effect/timeswitch", from.x, y, from.z, 1.0, 128.0, 1.0, 0);
+                let sound = packets::sound(
+                    "sounds/effect/timeswitch",
+                    from.x,
+                    y,
+                    from.z,
+                    1.0,
+                    128.0,
+                    1.0,
+                    0,
+                );
                 let frame = packets::frame(&sound, self.compress);
                 self.world.broadcast_around(at, 128.0, frame.into(), None);
             }
@@ -3201,11 +3325,7 @@ impl MobManager {
                 if let Some(ai) = runtime.ai.as_mut() {
                     ai.pending_eidolon_wake = true;
                 }
-                self.play_sound_path(
-                    "sounds/creature/eidolon/awaken",
-                    position,
-                    32.0,
-                );
+                self.play_sound_path("sounds/creature/eidolon/awaken", position, 32.0);
             }
             return;
         }
@@ -3307,11 +3427,15 @@ impl MobManager {
                         self.vanilla_note_player_hurt(mob, &mut runtime, client, damage)
                     }
                     TargetRef::Mob(id) => {
-                        let mut source =
-                            crate::ai::task::DamageSource::new(crate::ai::task::DamageSourceKind::Entity, "BluntAttack");
+                        let mut source = crate::ai::task::DamageSource::new(
+                            crate::ai::task::DamageSourceKind::Entity,
+                            "BluntAttack",
+                        );
                         source.cause_entity = Some(id);
                         source.source_entity = Some(id);
-                        source.source_pos = self.position(id).map(|p| crate::ai::geom::Vec3d::new(p.x, p.y, p.z));
+                        source.source_pos = self
+                            .position(id)
+                            .map(|p| crate::ai::geom::Vec3d::new(p.x, p.y, p.z));
                         if let Some(ai) = runtime.ai.as_mut() {
                             ai.pending_hurts.push((source, damage));
                         }
@@ -3437,10 +3561,10 @@ impl MobManager {
             None
         } else {
             choose_emotion(
-            &mob.def,
-            &runtime,
-            &mut self.rng.lock().expect("mob rng lock"),
-        )
+                &mob.def,
+                &runtime,
+                &mut self.rng.lock().expect("mob rng lock"),
+            )
         };
         if let (Some(rule), Some(attacker)) = (emotion, attacker) {
             runtime.emotion = Some((
@@ -3499,7 +3623,8 @@ impl MobManager {
     }
 
     pub fn entity_debug_mode(&self) -> bool {
-        self.entity_debug_mode.load(std::sync::atomic::Ordering::Relaxed)
+        self.entity_debug_mode
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn set_entity_debug_mode(&self, on: bool) {
@@ -3513,7 +3638,13 @@ impl MobManager {
     /// `EntityBehaviorEmotionStates` ("emotionstates").
     pub fn debug_attribute_trees(&self) -> Vec<(i64, Vec<u8>)> {
         use vs_treeattr::Attr;
-        let mobs: Vec<Arc<Mob>> = self.mobs.read().expect("mobs lock").values().cloned().collect();
+        let mobs: Vec<Arc<Mob>> = self
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .values()
+            .cloned()
+            .collect();
         let mut out = Vec::with_capacity(mobs.len());
         for mob in mobs {
             let runtime = mob.runtime.lock().expect("mob runtime lock");
@@ -3590,7 +3721,8 @@ impl MobManager {
     pub fn step(&self, dt: f64) -> MobStep {
         let step_started = Instant::now();
         let result = self.step_inner(dt);
-        self.vanilla.timing.lock().expect("ai timing lock").0 += step_started.elapsed().as_micros() as u64;
+        self.vanilla.timing.lock().expect("ai timing lock").0 +=
+            step_started.elapsed().as_micros() as u64;
         result
     }
 
@@ -3640,17 +3772,11 @@ impl MobManager {
         slow_phase("snapshot", phase);
         let phase = Instant::now();
         let mut vanilla_out = vanilla::FrameOut::default();
-        // One block memo for the whole frame: block edits made by mobs are
-        // applied after the frame, so the world is constant until then.
-        let vanilla_be = vanilla::WorldBeState(self);
-        let vanilla_ba = crate::ai::blocks::BlockAccess::new(
-            &collision,
-            &self.vanilla.table,
-            &vanilla_be,
-            self.world_height(),
-        );
+        // Vanilla-AI mobs found by the sequential pass below, ticked
+        // afterwards in parallel: (index into `mobs`, nearest player sq).
+        let mut vanilla_jobs: Vec<(usize, f64)> = Vec::new();
 
-        for mob in &mobs {
+        for (mob_index, mob) in mobs.iter().enumerate() {
             let mut runtime = mob.runtime.lock().expect("mob runtime lock");
             if !runtime.alive {
                 let dead_animation = vec![animation_entry(&mob.def, "die")];
@@ -3782,47 +3908,12 @@ impl MobManager {
                 }
             }
 
-            if let Some(frame) = vanilla_frame.as_ref() {
-                if vanilla::supported(&mob.def) && runtime.behavior.mounted_by.is_none() {
-                    let tick_started = Instant::now();
-                    self.vanilla_tick(
-                        mob,
-                        &mut runtime,
-                        frame,
-                        &mut vanilla_out,
-                        &vanilla_ba,
-                        nearest,
-                        &mut result,
-                    );
-                    self.update_erel_boss_state(mob, &mut runtime);
-                    let took = tick_started.elapsed();
-                    if took > Duration::from_millis(40) {
-                        warn!(
-                            "slow vanilla mob tick {} ({}): {} ms, tasks {:?}",
-                            mob.def.code,
-                            mob.entity_id,
-                            took.as_millis(),
-                            runtime.ai.as_ref().map(|ai| ai.tasks.active_codes()).unwrap_or_default()
-                        );
-                    }
-                    if runtime.behavior_dirty {
-                        runtime.behavior_dirty = false;
-                        let data = build_mob_data(
-                            mob.entity_id,
-                            &mob.def,
-                            mob.position(),
-                            mob.motion(),
-                            runtime.health,
-                            runtime.alive,
-                            runtime.harvested,
-                            &runtime.harvest_inv,
-                            &runtime.behavior,
-                            hours,
-                        );
-                        result.attributes.push((mob.entity_id, mob.position(), data));
-                    }
-                    continue;
-                }
+            if vanilla_frame.is_some()
+                && vanilla::supported(&mob.def)
+                && runtime.behavior.mounted_by.is_none()
+            {
+                vanilla_jobs.push((mob_index, nearest));
+                continue;
             }
             if nearest > MOB_ACTIVE_RANGE * MOB_ACTIVE_RANGE {
                 runtime.next_ai = now + Duration::from_secs(1);
@@ -4626,6 +4717,16 @@ impl MobManager {
             }
         }
 
+        if let Some(frame) = vanilla_frame.as_ref() {
+            self.vanilla_tick_parallel(
+                &mobs,
+                &vanilla_jobs,
+                frame,
+                &collision,
+                &mut vanilla_out,
+                &mut result,
+            );
+        }
         slow_phase("entity ticks", phase);
         if vanilla_frame.is_some() {
             self.vanilla_after_frame(&mut vanilla_out);
@@ -5630,13 +5731,23 @@ impl MobManager {
     /// The wearable slot `EntityBehaviorAttachable` resolves for a clicked
     /// selection box (`seleBox - 1`).
     pub fn wearable_slot_for_selection(&self, entity_id: i64, selection: i32) -> Option<usize> {
-        let mob = self.mobs.read().expect("mobs lock").get(&entity_id).cloned()?;
+        let mob = self
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&entity_id)
+            .cloned()?;
         let index = usize::try_from(selection - 1).ok()?;
         (index < wearable_slot_configs(mob.def.as_ref()).len()).then_some(index)
     }
 
     pub fn wearable_at(&self, entity_id: i64, index: usize) -> Option<proto::ItemStack> {
-        let mob = self.mobs.read().expect("mobs lock").get(&entity_id).cloned()?;
+        let mob = self
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&entity_id)
+            .cloned()?;
         let runtime = mob.runtime.lock().expect("mob runtime lock");
         runtime
             .behavior
@@ -5654,7 +5765,13 @@ impl MobManager {
         index: usize,
         stack: Option<proto::ItemStack>,
     ) -> bool {
-        let Some(mob) = self.mobs.read().expect("mobs lock").get(&entity_id).cloned() else {
+        let Some(mob) = self
+            .mobs
+            .read()
+            .expect("mobs lock")
+            .get(&entity_id)
+            .cloned()
+        else {
             return false;
         };
         let slots = wearable_slot_configs(mob.def.as_ref()).len();
@@ -6047,7 +6164,8 @@ impl MobManager {
                 };
                 let outcome = items.spawn_item_unmerged(stack, position, (0.0, 0.1, 0.0));
                 if let Some(frame) = outcome.spawn_frame.or(outcome.update_frame) {
-                    self.world.broadcast_around(outcome.position, 64.0, frame, None);
+                    self.world
+                        .broadcast_around(outcome.position, 64.0, frame, None);
                 }
             }
         }
@@ -6123,9 +6241,10 @@ impl MobManager {
                 && runtime.behavior.trading_player_uid.is_none()
                 && runtime.behavior.trader_inventory.is_some()
             {
-                if let (Some(assets), Some(properties)) =
-                    (self.assets.as_deref(), crate::trading::trade_properties(&mob.def))
-                {
+                if let (Some(assets), Some(properties)) = (
+                    self.assets.as_deref(),
+                    crate::trading::trade_properties(&mob.def),
+                ) {
                     let mut rng = self.trader_rng.lock().expect("trader rng lock");
                     let mut refreshes = 0;
                     while total_days - runtime.behavior.trader_last_refresh_days > 7.0
@@ -6136,8 +6255,7 @@ impl MobManager {
                             .trader_inventory
                             .as_mut()
                             .expect("trader inventory");
-                        let trader_assets =
-                            crate::trading::trader_assets(assets, inventory);
+                        let trader_assets = crate::trading::trader_assets(assets, inventory);
                         let give_rel = 0.07 + rng.next_double() * 0.21;
                         let mut money = properties.money;
                         let now_wealth = money.next_float(1.0, &mut rng);
@@ -6145,8 +6263,7 @@ impl MobManager {
                             -3.0,
                             f64::min(
                                 now_wealth as f64,
-                                trader_assets as f64
-                                    + give_rel * (now_wealth as i32) as f64,
+                                trader_assets as f64 + give_rel * (now_wealth as i32) as f64,
                             ) - trader_assets as f64,
                         )) as i32;
                         crate::trading::give_to_trader(assets, inventory, to_give);
@@ -6568,8 +6685,10 @@ impl MobManager {
                 .iter()
                 .any(|accepted| wildcard_match(accepted, code))
             {
-                items.remove_item(entity_id);
-                return Some(stack);
+                // Only eat it if this call actually removed it.
+                if items.remove_item(entity_id).is_some() {
+                    return Some(stack);
+                }
             }
         }
         None
@@ -7791,7 +7910,10 @@ impl MobManager {
                                         y + runtime.behavior.import_offset_y,
                                         z + runtime.behavior.import_offset_z,
                                     );
-                                    self.bed_seat_at(pos, collision).map(|_| pos).into_iter().collect()
+                                    self.bed_seat_at(pos, collision)
+                                        .map(|_| pos)
+                                        .into_iter()
+                                        .collect()
                                 }
                                 None => {
                                     self.mountable_beds(position, code.as_deref(), range, collision)
@@ -7829,7 +7951,12 @@ impl MobManager {
                                 .unwrap_or_default();
                             let sign = if op == "decrementby" { -1.0 } else { 1.0 };
                             let next = cs_to_double(&current) + sign * cs_to_double(&value);
-                            self.set_activity_variable(runtime, scope, &name, cs_double_string(next));
+                            self.set_activity_variable(
+                                runtime,
+                                scope,
+                                &name,
+                                cs_double_string(next),
+                            );
                         }
                         _ => {}
                     }
@@ -8146,7 +8273,13 @@ impl MobManager {
     }
 
     /// `VariablesModSystem.SetVariable` for a non-player entity.
-    fn set_activity_variable(&self, runtime: &mut MobRuntime, scope: i32, name: &str, value: String) {
+    fn set_activity_variable(
+        &self,
+        runtime: &mut MobRuntime,
+        scope: i32,
+        name: &str,
+        value: String,
+    ) {
         match scope {
             crate::variables::SCOPE_ENTITY => {
                 runtime.behavior.variables.insert(name.to_string(), value);
@@ -8172,13 +8305,21 @@ impl MobManager {
     }
 
     fn storm_strength(&self) -> f32 {
-        f32::from_bits(self.storm_strength.load(std::sync::atomic::Ordering::Relaxed))
+        f32::from_bits(
+            self.storm_strength
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
     }
 
     /// Block activations queued by `ActivateBlockAction`, applied by the
     /// server loop: `(pos, opened, closeAfterMs, entityId)`.
     pub fn take_block_activations(&self) -> Vec<BlockActivation> {
-        std::mem::take(&mut *self.block_activations.lock().expect("block activations lock"))
+        std::mem::take(
+            &mut *self
+                .block_activations
+                .lock()
+                .expect("block activations lock"),
+        )
     }
 
     fn activity_matches(
@@ -8309,9 +8450,11 @@ impl MobManager {
                 let level = self.light_level(position, &kind) as f64;
                 level >= *min && level <= *max
             }
-            ActivityCondition::AfterActivity { activities, .. } => activities
-                .iter()
-                .any(|activity| runtime.behavior.last_activity.as_deref() == Some(activity.as_str())),
+            ActivityCondition::AfterActivity { activities, .. } => {
+                activities.iter().any(|activity| {
+                    runtime.behavior.last_activity.as_deref() == Some(activity.as_str())
+                })
+            }
             ActivityCondition::Random { chance, .. } => (self.rng_unit() as f64) < *chance,
             ActivityCondition::BlockVicinity { code, range, .. } => {
                 self.activity_block_near(position, code, *range)
@@ -9437,7 +9580,10 @@ impl MobManager {
             return;
         }
         runtime.weight_accum = 0.0;
-        let fixed = config.get("fixedweight").and_then(serde_json::Value::as_bool) == Some(true);
+        let fixed = config
+            .get("fixedweight")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
         if !self.harsh_winters.load(Ordering::Relaxed) || fixed {
             if runtime.behavior.animal_weight != Some(1.0) {
                 runtime.behavior.animal_weight = Some(1.0);
@@ -9514,12 +9660,8 @@ impl MobManager {
                     self.world.player(client).map(|player| player.name.clone());
             }
             Some(TargetRef::Mob(id)) => {
-                runtime.behavior.death_by_entity = self
-                    .mobs
-                    .read()
-                    .expect("mobs lock")
-                    .get(&id)
-                    .map(|other| {
+                runtime.behavior.death_by_entity =
+                    self.mobs.read().expect("mobs lock").get(&id).map(|other| {
                         if other.def.code.contains(':') {
                             other.def.code.clone()
                         } else {
@@ -9828,10 +9970,47 @@ fn unregister_cloth_packet(ids: &[i32]) -> Vec<u8> {
     out
 }
 
+thread_local! {
+    /// Catalog fields already parsed during this `load_catalog`, keyed by
+    /// field type and JSON text.
+    static CATALOG_INTERNER: std::cell::RefCell<
+        HashMap<(std::any::TypeId, String), Box<dyn std::any::Any>>,
+    > = std::cell::RefCell::new(HashMap::new());
+}
+
+/// Deserializes a catalog field once per distinct JSON text and shares it:
+/// mob variants repeat the same tasks, behaviors and animation tables, and
+/// a parsed copy per variant cost tens of megabytes.
+fn interned<'de, D, T>(deserializer: D) -> std::result::Result<Arc<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + 'static,
+{
+    use serde::de::Error;
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let key = (std::any::TypeId::of::<T>(), raw.to_string());
+    if let Some(found) = CATALOG_INTERNER.with(|interner| {
+        interner
+            .borrow()
+            .get(&key)
+            .and_then(|value| value.downcast_ref::<Arc<T>>().cloned())
+    }) {
+        return Ok(found);
+    }
+    let value = Arc::new(serde_json::from_value::<T>(raw).map_err(D::Error::custom)?);
+    CATALOG_INTERNER.with(|interner| {
+        interner
+            .borrow_mut()
+            .insert(key, Box::new(Arc::clone(&value)));
+    });
+    Ok(value)
+}
+
 fn load_catalog(path: &Path) -> Result<HashMap<String, Arc<MobDefinition>>> {
     let data = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    let definitions: Vec<MobDefinition> =
-        serde_json::from_slice(&data).with_context(|| format!("parse {}", path.display()))?;
+    let parsed: serde_json::Result<Vec<MobDefinition>> = serde_json::from_slice(&data);
+    CATALOG_INTERNER.with(|interner| interner.borrow_mut().clear());
+    let definitions = parsed.with_context(|| format!("parse {}", path.display()))?;
     let mut out = HashMap::with_capacity(definitions.len());
     for definition in definitions {
         out.insert(definition.code.clone(), Arc::new(definition));
@@ -9951,7 +10130,10 @@ fn build_mob_data(
     // `onHurt` flashes the entity red when `onHurtCounter` changes; it runs
     // for full attribute packets as well as partial updates.
     if behavior.hurt_counter != 0 {
-        tree.push(("onHurtCounter".to_string(), Attr::Int(behavior.hurt_counter)));
+        tree.push((
+            "onHurtCounter".to_string(),
+            Attr::Int(behavior.hurt_counter),
+        ));
         tree.push(("onHurt".to_string(), Attr::Float(behavior.on_hurt)));
         tree.push(("onHurtDir".to_string(), Attr::Float(behavior.on_hurt_dir)));
         tree.push(("kbdirX".to_string(), Attr::Double(behavior.kb_dir[0])));
@@ -10088,7 +10270,10 @@ fn build_mob_data(
         tree.push(("animalWeight".to_string(), Attr::Float(weight)));
     }
     if let Some(hours) = behavior.last_weight_update_hours {
-        tree.push(("lastWeightUpdateTotalHours".to_string(), Attr::Double(hours)));
+        tree.push((
+            "lastWeightUpdateTotalHours".to_string(),
+            Attr::Double(hours),
+        ));
     }
     if let Some(hours) = behavior.last_meal_hours {
         tree.push(("lastMealEatenTotalHours".to_string(), Attr::Double(hours)));
@@ -10955,7 +11140,10 @@ mod tests {
 
     #[test]
     fn walk_blocks_center_order_matches_vanilla() {
-        assert_eq!(center_order(10, 14).collect::<Vec<_>>(), vec![12, 13, 11, 14, 10]);
+        assert_eq!(
+            center_order(10, 14).collect::<Vec<_>>(),
+            vec![12, 13, 11, 14, 10]
+        );
         assert_eq!(center_order(5, 8).collect::<Vec<_>>(), vec![6, 7, 5, 8]);
         assert_eq!(center_order(3, 3).collect::<Vec<_>>(), vec![3]);
     }
@@ -11079,7 +11267,10 @@ mod tests {
         assert!(dormant, "eidolon should start on the inactive task");
         manager.apply_damage(&mob, 100.0, TargetRef::Player(1));
         let health_after = mob.runtime.lock().expect("mob runtime lock").health;
-        assert_eq!(health_before, health_after, "dormant eidolon ignores damage");
+        assert_eq!(
+            health_before, health_after,
+            "dormant eidolon ignores damage"
+        );
         // A survival player within 12 blocks wakes the dormant boss.
         let frame: Arc<[u8]> = Arc::from(Vec::<u8>::new());
         let player = Arc::new(PlayerHandle::new(
@@ -11114,7 +11305,12 @@ mod tests {
             .ai
             .as_ref()
             .is_some_and(|ai| ai.tasks.is_task_id_active("inactive"));
-        let flag = mob.runtime.lock().expect("mob runtime lock").behavior.eidolon_awake;
+        let flag = mob
+            .runtime
+            .lock()
+            .expect("mob runtime lock")
+            .behavior
+            .eidolon_awake;
         assert!(
             awake,
             "approaching survival player should wake the eidolon (awake flag {flag})"
@@ -11129,7 +11325,10 @@ mod tests {
             .ai
             .as_ref()
             .is_some_and(|ai| ai.tasks.is_task_id_active("inactive"));
-        assert!(dormant_again, "/entity starttask inactive should re-enter dormancy");
+        assert!(
+            dormant_again,
+            "/entity starttask inactive should re-enter dormancy"
+        );
         assert!(manager.notify_task(spawned.entity_id, false, "inactive"));
         manager.step(0.1);
         let (awake, codes) = {
@@ -11197,7 +11396,8 @@ mod tests {
     #[test]
     fn devastation_spawn_tags_origin_and_daylight_flee() {
         let (manager, dir) = test_manager("deva-spawn");
-        let mut behavior = manager.initial_behavior(&manager.definition("drifter-corrupt").expect("drifter"));
+        let mut behavior =
+            manager.initial_behavior(&manager.definition("drifter-corrupt").expect("drifter"));
         behavior.origin = Some("devastation".to_string());
         behavior.ignore_daylight_flee = true;
         let spawned = manager
@@ -11341,11 +11541,11 @@ mod tests {
             speed: 0.4,
             tags: Vec::new(),
             diet: None,
-            attributes: serde_json::Value::Null,
-            behaviors: HashMap::new(),
+            attributes: serde_json::Value::Null.into(),
+            behaviors: HashMap::new().into(),
             fall_damage_multiplier: 1.0,
             knockback_resistance: 0.0,
-            tasks: Vec::new(),
+            tasks: Vec::new().into(),
             drops: Vec::new(),
             despawn: None,
             emotions: Vec::new(),
@@ -11356,11 +11556,11 @@ mod tests {
             idle_sound_chance: 0.3,
             animation_speeds: HashMap::new(),
             harvest_duration: 5.0,
-            props: serde_json::Value::Null,
-            server_attributes: serde_json::Value::Null,
-            client_animations: Vec::new(),
-            shape_animations: HashMap::new(),
-            spawn_conditions: serde_json::Value::Null,
+            props: serde_json::Value::Null.into(),
+            server_attributes: serde_json::Value::Null.into(),
+            client_animations: Vec::new().into(),
+            shape_animations: HashMap::new().into(),
+            spawn_conditions: serde_json::Value::Null.into(),
         };
         let data = build_mob_data(
             42,
@@ -11472,7 +11672,10 @@ mod tests {
             .collect();
         assert_eq!(hits.len(), 1, "{:?}", step.player_contacts);
         let hit = &hits[0].2;
-        assert_eq!((hit.damage_type.as_str(), hit.tier, hit.pos), ("PiercingAttack", 1, (0, 100, 0)));
+        assert_eq!(
+            (hit.damage_type.as_str(), hit.tier, hit.pos),
+            ("PiercingAttack", 1, (0, 100, 0))
+        );
         assert!((hit.amount - 5.625).abs() < 1e-3, "damage {}", hit.amount);
         // Standing on the spikes: no new impact.
         player.set_position(at(100.125));
@@ -11640,7 +11843,10 @@ mod tests {
             manager.step(1.0 / 30.0);
             frames += 1;
         }
-        assert!((55..=125).contains(&frames), "lookaround lasted {frames} frames");
+        assert!(
+            (55..=125).contains(&frames),
+            "lookaround lasted {frames} frames"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -11884,7 +12090,10 @@ mod tests {
             Arc::clone(&manager.world),
             assets,
         )));
-        let stone = assets.block_by_code("rock-granite").and_then(|b| b.block_id).expect("stone");
+        let stone = assets
+            .block_by_code("rock-granite")
+            .and_then(|b| b.block_id)
+            .expect("stone");
         let base = 512_000;
         // Scattered walls and plateaus so pathfinding has work to do.
         let mut seed = 12345u64;
@@ -11900,7 +12109,11 @@ mod tests {
             let along_x = rnd(2) == 0;
             for i in 0..len {
                 for y in 100..100 + h {
-                    let p = if along_x { (x + i, y, z) } else { (x, y, z + i) };
+                    let p = if along_x {
+                        (x + i, y, z)
+                    } else {
+                        (x, y, z + i)
+                    };
                     manager.world.set_block(p, stone);
                 }
             }
@@ -11916,7 +12129,13 @@ mod tests {
                 Arc::clone(&empty_frame),
                 Arc::clone(&empty_frame),
                 None,
-                Position { x: base as f64 + dx as f64 + 0.5, y: 100.0, z: base as f64 + dz as f64 + 0.5, yaw: 0.0, pitch: 0.0 },
+                Position {
+                    x: base as f64 + dx as f64 + 0.5,
+                    y: 100.0,
+                    z: base as f64 + dz as f64 + 0.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
                 PlayerInventory::new(),
                 "player".to_string(),
                 128,
@@ -12009,7 +12228,12 @@ mod tests {
             100,
             collision::surface_block(Some(assets)),
         );
-        let ba = BlockAccess::new(&collision, &manager.vanilla.table, &crate::ai::blocks::NoBlockEntityState, 256);
+        let ba = BlockAccess::new(
+            &collision,
+            &manager.vanilla.table,
+            &crate::ai::blocks::NoBlockEntityState,
+            256,
+        );
         let mut astar = AStar::default();
         let mut rng = crate::ai::Rng::new(7);
         let path = astar
@@ -12029,10 +12253,19 @@ mod tests {
                 crate::ai::blocks::CreatureType::Default,
             )
             .expect("vanilla A* path");
-        assert!(path.iter().any(|w| (w.z - 100.5).abs() > 2.5), "path must leave the blocked row: {path:?}");
+        assert!(
+            path.iter().any(|w| (w.z - 100.5).abs() > 2.5),
+            "path must leave the blocked row: {path:?}"
+        );
         let last = path.last().expect("waypoint");
-        assert_eq!((last.x as i32, last.y as i32, last.z as i32), (110, 101, 100));
-        assert!(path.iter().any(|w| w.y >= 101.0), "path must step up onto the plateau");
+        assert_eq!(
+            (last.x as i32, last.y as i32, last.z as i32),
+            (110, 101, 100)
+        );
+        assert!(
+            path.iter().any(|w| w.y >= 101.0),
+            "path must step up onto the plateau"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -12040,7 +12273,9 @@ mod tests {
     fn vanilla_physics_lands_on_the_ground_and_stops() {
         use crate::ai::blocks::BlockAccess;
         use crate::ai::geom::{Cuboidf, Vec3d};
-        use crate::ai::physics::{physics_tick, CollisionTester, Habitat, PhysicsConfig, PhysicsEnv, PhysicsState};
+        use crate::ai::physics::{
+            physics_tick, CollisionTester, Habitat, PhysicsConfig, PhysicsEnv, PhysicsState,
+        };
         struct NoEnv;
         impl PhysicsEnv for NoEnv {
             fn elapsed_ms(&self) -> i64 {
@@ -12060,7 +12295,12 @@ mod tests {
             100,
             collision::surface_block(Some(assets)),
         );
-        let ba = BlockAccess::new(&collision, &manager.vanilla.table, &crate::ai::blocks::NoBlockEntityState, 256);
+        let ba = BlockAccess::new(
+            &collision,
+            &manager.vanilla.table,
+            &crate::ai::blocks::NoBlockEntityState,
+            256,
+        );
         let cfg = PhysicsConfig::new(
             Cuboidf::entity_box(0.9, 1.0),
             Cuboidf::entity_box(0.9, 1.0),
@@ -12091,9 +12331,16 @@ mod tests {
             }
         }
         let (tick, before, motion_y) = landed.expect("entity never landed");
-        assert!((st.pos.y - 100.0).abs() < 1e-6, "rests on the ground, y={}", st.pos.y);
+        assert!(
+            (st.pos.y - 100.0).abs() < 1e-6,
+            "rests on the ground, y={}",
+            st.pos.y
+        );
         assert!(st.on_ground && st.motion.y == 0.0);
-        assert!((before.y - 104.0).abs() < 1e-6, "fall started at the drop height");
+        assert!(
+            (before.y - 104.0).abs() < 1e-6,
+            "fall started at the drop height"
+        );
         assert!(motion_y < -0.1, "landing speed {motion_y}");
         // 4 blocks with 0.37 g/s per 1/60 frame and 0.983 drag: about 1 s.
         // 4 blocks: n ticks fall ~0.0123*n^2 blocks (0.37/s per 1/60 frame, x2 per tick).
@@ -12314,7 +12561,9 @@ mod tests {
             stat: &|_| 0.0,
             ..neutral_harvest()
         };
-        assert!(manager.generate_harvest_drops(&def, &behavior, &none).is_empty());
+        assert!(manager
+            .generate_harvest_drops(&def, &behavior, &none)
+            .is_empty());
         let full: i32 = (0..40)
             .flat_map(|_| manager.generate_harvest_drops(&def, &behavior, &neutral_harvest()))
             .map(|stack| stack.stack_size.unwrap_or(0))
@@ -12631,14 +12880,18 @@ mod tests {
             tree.iter().any(|(key, _)| key == "traderInventory"),
             "entity blob carries traderInventory"
         );
-        let outfit_codes = tree.iter().find_map(|(key, value)| match (key.as_str(), value) {
-            ("outfitcodes", crate::treeattr::Attr::StringArray(values)) => Some(values),
-            _ => None,
-        });
-        let outfit_slots = tree.iter().find_map(|(key, value)| match (key.as_str(), value) {
-            ("outfitslots", crate::treeattr::Attr::StringArray(values)) => Some(values),
-            _ => None,
-        });
+        let outfit_codes = tree
+            .iter()
+            .find_map(|(key, value)| match (key.as_str(), value) {
+                ("outfitcodes", crate::treeattr::Attr::StringArray(values)) => Some(values),
+                _ => None,
+            });
+        let outfit_slots = tree
+            .iter()
+            .find_map(|(key, value)| match (key.as_str(), value) {
+                ("outfitslots", crate::treeattr::Attr::StringArray(values)) => Some(values),
+                _ => None,
+            });
         let codes = outfit_codes.expect("outfitcodes watched attribute");
         let slots = outfit_slots.expect("outfitslots watched attribute");
         assert!(!codes.is_empty(), "trader outfit must not be empty");
@@ -12828,24 +13081,33 @@ mod projectile_hurt_tests {
     }
 
     fn at(x: f64, y: f64, z: f64) -> Position {
-        Position { x, y, z, yaw: 0.0, pitch: 0.0 }
+        Position {
+            x,
+            y,
+            z,
+            yaw: 0.0,
+            pitch: 0.0,
+        }
     }
 
     #[test]
     fn knockback_matches_entity_receive_damage() {
         // Source level with the target: horizontal attack -> Y = 0.05, then
         // normalized; resistance 0 -> factor = strength / 10.
-        let (kb, dir) = vanilla_knockback((101.0, 100.0, 100.0), (100.0, 100.0, 100.0), 2.0, 1.0, 0.0);
+        let (kb, dir) =
+            vanilla_knockback((101.0, 100.0, 100.0), (100.0, 100.0, 100.0), 2.0, 1.0, 0.0);
         let len = (1.0f64 + 0.05 * 0.05).sqrt();
         assert!((kb[0] - 0.2 / len).abs() < 1e-6, "{kb:?}");
         assert!((kb[1] - 0.2 * 0.05 / len).abs() < 1e-6);
         assert_eq!(kb[2], 0.0);
         assert!((dir - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
         // Source above at 45 degrees -> Y = 0.7, divided by YDirKnockbackDiv.
-        let (kb, _) = vanilla_knockback((101.0, 100.0, 100.0), (100.0, 101.0, 100.0), 1.0, 3.0, 0.0);
+        let (kb, _) =
+            vanilla_knockback((101.0, 100.0, 100.0), (100.0, 101.0, 100.0), 1.0, 3.0, 0.0);
         assert!((kb[1] - 0.7 / 3.0 * 0.1).abs() < 1e-9, "{kb:?}");
         // Full knockback resistance cancels knockback.
-        let (kb, _) = vanilla_knockback((101.0, 100.0, 100.0), (100.0, 100.0, 100.0), 2.0, 1.0, 1.0);
+        let (kb, _) =
+            vanilla_knockback((101.0, 100.0, 100.0), (100.0, 100.0, 100.0), 2.0, 1.0, 1.0);
         assert_eq!(kb, [0.0, 0.0, 0.0]);
     }
 
@@ -12885,7 +13147,12 @@ mod projectile_hurt_tests {
                 mob.entity_id,
                 0,
                 0,
-                hit(at(start.x - 1.0, start.y + 0.5, start.z), strength, 1.0, false)
+                hit(
+                    at(start.x - 1.0, start.y + 0.5, start.z),
+                    strength,
+                    1.0,
+                    false
+                )
             ));
             let mut max_dx: f64 = 0.0;
             for _ in 0..6 {
@@ -12899,7 +13166,10 @@ mod projectile_hurt_tests {
         let pushed = push("projectile-knockback", 0.3 * 0.65 * 10.0);
         let control = push("projectile-knockback-none", 0.0);
         eprintln!("knockback displacement {pushed:.3} (no-knockback control {control:.3})");
-        assert!(pushed > control + 0.2, "pushed {pushed:.3}, control {control:.3}");
+        assert!(
+            pushed > control + 0.2,
+            "pushed {pushed:.3}, control {control:.3}"
+        );
     }
 
     #[test]
@@ -12925,7 +13195,10 @@ mod projectile_hurt_tests {
         player.mark_ready();
         manager.world.add_player(Arc::clone(&player));
         let spawned = manager
-            .spawn("trader-female-commodities-temperate", at(110.5, 100.0, 110.5))
+            .spawn(
+                "trader-female-commodities-temperate",
+                at(110.5, 100.0, 110.5),
+            )
             .or_else(|| manager.spawn("trader-male-commodities-temperate", at(110.5, 100.0, 110.5)))
             .expect("spawn trader");
         let mob = Arc::clone(&manager.mobs.read().unwrap()[&spawned.entity_id]);
@@ -12996,4 +13269,3 @@ mod projectile_hurt_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
-

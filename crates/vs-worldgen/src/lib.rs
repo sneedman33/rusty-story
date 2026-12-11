@@ -5,6 +5,17 @@
 //! the generated map regions can be compared byte-for-byte against an
 //! official save in tests.
 
+/// Debug switch from the environment, read once per call site. Plain
+/// `std::env::var` takes the process-wide environment lock on every call,
+/// and these checks sit inside per-block and per-column worldgen loops.
+#[macro_export]
+macro_rules! env_flag {
+    ($name:literal) => {{
+        static FLAG: ::std::sync::OnceLock<bool> = ::std::sync::OnceLock::new();
+        *FLAG.get_or_init(|| ::std::env::var_os($name).is_some())
+    }};
+}
+
 pub mod beach;
 pub mod blocklayers;
 pub mod caves;
@@ -17,8 +28,8 @@ pub mod devastation;
 pub mod distortion;
 pub mod distributions;
 pub mod dungeonmeta;
-pub mod support_beams;
 pub mod dungeons;
+pub mod fastmath;
 pub mod forest;
 pub mod forestfloor;
 pub mod generator;
@@ -42,6 +53,7 @@ pub mod storygen;
 pub mod storyplace;
 pub mod structuregen;
 pub mod structures;
+pub mod support_beams;
 pub mod terrain;
 pub mod terrain_noise;
 pub mod tree_properties;

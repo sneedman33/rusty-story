@@ -1,6 +1,7 @@
 //! Vanilla terrain height generation (`GenTerra` height/solidity stage).
 
 use crate::distortion::{apply_isotropic_distortion_threshold, DistortionNoise, GeoUpheavalNoise};
+use crate::fastmath::FloorI32;
 use crate::landforms::Landforms;
 use crate::noise::normalized_noise_value_curve_inverse;
 use crate::terrain_noise::NewNormalizedSimplexFractalNoise;
@@ -291,7 +292,7 @@ fn generate_chunk_heights_inner(
                 );
                 let mut col_thresholds = Vec::new();
                 for k in 100..=116 {
-                    let y_base = ((k as f32 + num6).floor() as i32).clamp(0, mapsize_ym2);
+                    let y_base = ((k as f32 + num6).floor_i32()).clamp(0, mapsize_ym2);
                     let mut threshold = 0.0f64;
                     for (index, weight) in weights.iter().enumerate() {
                         if *weight != 0.0 {
@@ -329,7 +330,7 @@ fn generate_chunk_heights_inner(
             }
 
             for k in 1..=mapsize_ym2 {
-                let y_base = ((k as f32 + num6).floor() as i32).clamp(0, mapsize_ym2);
+                let y_base = ((k as f32 + num6).floor_i32()).clamp(0, mapsize_ym2);
                 let mut threshold = 0.0f64;
                 for &(weight, thresholds) in &active {
                     let y0 = thresholds[y_base as usize];

@@ -1514,19 +1514,20 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         }
     });
 
-    // Ground-item simulation and pickup. Runs at 10 Hz, which is plenty for
-    // slow falling item stacks and keeps the entity path off the hot player
-    // snapshot workers.
+    // Ground-item simulation and pickup. Vanilla's `PhysicsManager` sends
+    // entity positions at 15 Hz (two 30 Hz physics ticks per send), and the
+    // client's `EntityBehaviorInterpolatePosition` plays each packet over
+    // 1/15 s per tick step, so items must be sent on the same cadence.
     let item_state = Arc::clone(&state);
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(100));
+        const ITEM_SEND_INTERVAL: f64 = 1.0 / 15.0;
+        let mut interval = tokio::time::interval(Duration::from_secs_f64(ITEM_SEND_INTERVAL));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
-            let step = item_state.entities.step(0.1);
+            let step = item_state.entities.step(ITEM_SEND_INTERVAL);
             for (id, _, next, motion) in step.moved {
-                let tick = item_state.world.next_tick();
-                if let Some(payload) = item_state.entities.position_payload(id, tick) {
+                if let Some(payload) = item_state.entities.position_payload(id) {
                     item_state.position_queue.push_entity(
                         id,
                         next,
@@ -1564,7 +1565,10 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
                     .world
                     .broadcast_around(position, 64.0, frame, None);
             }
-            for (id, client_id, stack) in item_state.entities.pickup_candidates(0.1) {
+            for (id, client_id, stack) in item_state
+                .entities
+                .pickup_candidates(ITEM_SEND_INTERVAL as f32)
+            {
                 let position = item_state.entities.item_position(id).unwrap_or_default();
                 if session::deliver_item_pickup(&item_state, client_id, stack).await {
                     item_state.entities.remove_item(id);

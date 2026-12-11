@@ -597,7 +597,10 @@ impl<'a> CavePartial<'a> {
                     };
                     let ydist_rel = num2 * num2 / (vr2 + height_off_fac);
                     if !(xdist_rel + ydist_rel + zdist_rel > 1.0) && y <= world_height - 1 {
-                        if registry.is_liquid(self.column.get_fluid(lx, y, lz)) {
+                        // Id 0 (no fluid) is never liquid; skip the
+                        // registry call for the common empty cell.
+                        let fluid = self.column.get_fluid(lx, y, lz);
+                        if fluid != 0 && registry.is_liquid(fluid) {
                             return false;
                         }
                     }

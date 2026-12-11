@@ -176,11 +176,22 @@ impl BlockProps {
         }
     }
 
-    fn from_proto(block: &vs_proto::BlockType) -> Self {
-        let attributes: Option<serde_json::Value> = block
-            .attributes
-            .as_deref()
-            .and_then(|text| serde_json::from_str(text).ok());
+    fn from_proto(
+        block: &vs_proto::BlockType,
+        parsed: &mut HashMap<String, Option<std::sync::Arc<serde_json::Value>>>,
+    ) -> Self {
+        // Block variants often carry identical attribute text: parse each
+        // distinct text once and share the tree.
+        let shared_attributes: Option<std::sync::Arc<serde_json::Value>> =
+            block.attributes.as_deref().and_then(|text| {
+                if let Some(found) = parsed.get(text) {
+                    return found.clone();
+                }
+                let value = serde_json::from_str(text).ok().map(std::sync::Arc::new);
+                parsed.insert(text.to_string(), value.clone());
+                value
+            });
+        let attributes: Option<&serde_json::Value> = shared_attributes.as_deref();
         let attr_bool = |key: &str| {
             attributes
                 .as_ref()
@@ -286,7 +297,7 @@ impl BlockProps {
                     None => super::geom::Vec3d::new(0.5, 1.0, 0.5),
                 }
             },
-            attributes: attributes.clone().map(std::sync::Arc::new),
+            attributes: shared_attributes.clone(),
             inside_damage: attr_f32("insideDamage").unwrap_or(0.0),
             inside_damage_type: attributes
                 .as_ref()
@@ -327,13 +338,14 @@ impl BlockTable {
         let mut by_id: Vec<Arc<BlockProps>> = Vec::new();
         let mut by_code = HashMap::new();
         let air = Arc::new(BlockProps::air());
+        let mut parsed_attributes = HashMap::new();
         if let Some(assets) = assets {
             for block in assets.blocks() {
                 let Some(id) = block.block_id else { continue };
                 if id < 0 {
                     continue;
                 }
-                let props = BlockProps::from_proto(block);
+                let props = BlockProps::from_proto(block, &mut parsed_attributes);
                 let idx = id as usize;
                 if by_id.len() <= idx {
                     by_id.resize(idx + 1, Arc::clone(&air));
@@ -361,7 +373,9 @@ impl BlockTable {
         use std::sync::{Mutex, Weak};
         static SHARED: Mutex<Option<(usize, Weak<BlockTable>)>> = Mutex::new(None);
         let key = assets.map_or(0, |assets| assets as *const AssetRegistry as usize);
-        let mut shared = SHARED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut shared = SHARED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some((cached_key, table)) = shared.as_ref() {
             if *cached_key == key {
                 if let Some(table) = table.upgrade() {
@@ -522,7 +536,10 @@ impl<'a> BlockAccess<'a> {
         if let Some(v) = self.layers.borrow().get(&(x, y, z)) {
             return *v;
         }
-        let v = (self.collision.solid_layer(x, y, z), self.collision.fluid_layer(x, y, z));
+        let v = (
+            self.collision.solid_layer(x, y, z),
+            self.collision.fluid_layer(x, y, z),
+        );
         self.layers.borrow_mut().insert((x, y, z), v);
         v
     }
@@ -575,7 +592,11 @@ impl<'a> BlockAccess<'a> {
             return v.clone();
         }
         let list = self.collision_boxes_uncached(x, y, z, id);
-        let v = if list.is_empty() { Boxes::default() } else { Boxes(Some(list.into())) };
+        let v = if list.is_empty() {
+            Boxes::default()
+        } else {
+            Boxes(Some(list.into()))
+        };
         self.boxes.borrow_mut().insert((x, y, z, id), v.clone());
         v
     }

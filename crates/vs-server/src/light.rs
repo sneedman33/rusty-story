@@ -5,7 +5,7 @@
 //! `MaxLight` queries with vanilla's 0..31 brightness scale and absorption
 //! rules.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
 use vs_assets::AssetRegistry;
@@ -51,24 +51,16 @@ impl BlockLightMap {
             if id < 0 {
                 continue;
             }
-            let value = block
-                .light_hsv
-                .get(2)
-                .copied()
-                .unwrap_or(0)
-                .clamp(0, 31) as u8;
+            let value = block.light_hsv.get(2).copied().unwrap_or(0).clamp(0, 31) as u8;
             let absorption = block.light_absorption.unwrap_or(0).clamp(0, 255) as u8;
             if let Some(slot) = props.get_mut(id as usize) {
-                *slot = LightProps {
-                    absorption,
-                    value,
-                };
+                *slot = LightProps { absorption, value };
             }
         }
         Self {
             world,
             props,
-            chunks: RwLock::new(HashMap::new()),
+            chunks: RwLock::new(HashMap::default()),
             pending: Mutex::new(std::collections::HashSet::new()),
             builder: std::sync::OnceLock::new(),
         }
@@ -107,8 +99,14 @@ impl BlockLightMap {
             pos.1.div_euclid(CHUNK_SIZE),
             pos.2.div_euclid(CHUNK_SIZE),
         );
-        let levels = self.chunks.read().expect("light chunks lock").get(&key).cloned()?;
-        let local = ((pos.1.rem_euclid(CHUNK_SIZE) * CHUNK_SIZE + pos.2.rem_euclid(CHUNK_SIZE)) * CHUNK_SIZE
+        let levels = self
+            .chunks
+            .read()
+            .expect("light chunks lock")
+            .get(&key)
+            .cloned()?;
+        let local = ((pos.1.rem_euclid(CHUNK_SIZE) * CHUNK_SIZE + pos.2.rem_euclid(CHUNK_SIZE))
+            * CHUNK_SIZE
             + pos.0.rem_euclid(CHUNK_SIZE)) as usize;
         Some(levels.get(local).copied())
     }
@@ -131,7 +129,11 @@ impl BlockLightMap {
                 .spawn(move || {
                     while let Ok(key) = rx.recv() {
                         let Some(map) = map.upgrade() else { break };
-                        map.block_light_at((key.0 * CHUNK_SIZE, key.1 * CHUNK_SIZE, key.2 * CHUNK_SIZE));
+                        map.block_light_at((
+                            key.0 * CHUNK_SIZE,
+                            key.1 * CHUNK_SIZE,
+                            key.2 * CHUNK_SIZE,
+                        ));
                         map.pending.lock().expect("light pending lock").remove(&key);
                     }
                 })
@@ -163,9 +165,9 @@ impl BlockLightMap {
         } else {
             let built = self.build_region(key)?;
             let mut chunks = self.chunks.write().expect("light chunks lock");
-            for (offset_x, offset_y, offset_z) in (0..3).flat_map(|x| {
-                (0..3).flat_map(move |y| (0..3).map(move |z| (x, y, z)))
-            }) {
+            for (offset_x, offset_y, offset_z) in
+                (0..3).flat_map(|x| (0..3).flat_map(move |y| (0..3).map(move |z| (x, y, z))))
+            {
                 let chunk_key = (
                     key.0 + offset_x - 1,
                     key.1 + offset_y - 1,
@@ -185,8 +187,7 @@ impl BlockLightMap {
             }
             chunks.get(&key).cloned()?
         };
-        let local = ((pos.1.rem_euclid(CHUNK_SIZE) * CHUNK_SIZE
-            + pos.2.rem_euclid(CHUNK_SIZE))
+        let local = ((pos.1.rem_euclid(CHUNK_SIZE) * CHUNK_SIZE + pos.2.rem_euclid(CHUNK_SIZE))
             * CHUNK_SIZE
             + pos.0.rem_euclid(CHUNK_SIZE)) as usize;
         levels.get(local).copied()
@@ -213,30 +214,49 @@ impl BlockLightMap {
                     any = true;
                     let solid_edits = self.world.block_edits_in_chunk(key);
                     let fluid_edits = self.world.liquid_edits_in_chunk(key);
+                    // Copy layer rows (32 x-values each) straight into the
+                    // region, then overlay the sparse edits: a per-cell edit
+                    // lookup costs ~900k hash probes per region build.
+                    let row = CHUNK_SIZE as usize;
                     for y in 0..CHUNK_SIZE {
                         for z in 0..CHUNK_SIZE {
-                            for x in 0..CHUNK_SIZE {
-                                let local = (y * CHUNK_SIZE + z) * CHUNK_SIZE + x;
-                                let pos = (
-                                    key.0 * CHUNK_SIZE + x,
-                                    key.1 * CHUNK_SIZE + y,
-                                    key.2 * CHUNK_SIZE + z,
-                                );
-                                let solid_id = solid_edits
-                                    .get(&pos)
-                                    .copied()
-                                    .unwrap_or_else(|| solid_layer.get(local as usize).copied().unwrap_or(0));
-                                let fluid_id = fluid_edits
-                                    .get(&pos)
-                                    .copied()
-                                    .unwrap_or_else(|| fluid_layer.get(local as usize).copied().unwrap_or(0));
-                                let region = (((oy * CHUNK_SIZE + y) * REGION_SIZE
-                                    + (oz * CHUNK_SIZE + z))
+                            let local = ((y * CHUNK_SIZE + z) * CHUNK_SIZE) as usize;
+                            let region =
+                                (((oy * CHUNK_SIZE + y) * REGION_SIZE + (oz * CHUNK_SIZE + z))
                                     * REGION_SIZE
-                                    + (ox * CHUNK_SIZE + x)) as usize;
-                                solid[region] = solid_id;
-                                fluid[region] = fluid_id;
+                                    + ox * CHUNK_SIZE) as usize;
+                            for (dst, layer) in
+                                [(&mut solid, &solid_layer), (&mut fluid, &fluid_layer)]
+                            {
+                                match layer.get(local..local + row) {
+                                    Some(src) => dst[region..region + row].copy_from_slice(src),
+                                    None => {
+                                        for x in 0..row {
+                                            dst[region + x] =
+                                                layer.get(local + x).copied().unwrap_or(0);
+                                        }
+                                    }
+                                }
                             }
+                        }
+                    }
+                    for (edits, dst) in [(&solid_edits, &mut solid), (&fluid_edits, &mut fluid)] {
+                        for (&pos, &id) in edits.iter() {
+                            let x = pos.0 - key.0 * CHUNK_SIZE;
+                            let y = pos.1 - key.1 * CHUNK_SIZE;
+                            let z = pos.2 - key.2 * CHUNK_SIZE;
+                            if !(0..CHUNK_SIZE).contains(&x)
+                                || !(0..CHUNK_SIZE).contains(&y)
+                                || !(0..CHUNK_SIZE).contains(&z)
+                            {
+                                continue;
+                            }
+                            let region = (((oy * CHUNK_SIZE + y) * REGION_SIZE
+                                + (oz * CHUNK_SIZE + z))
+                                * REGION_SIZE
+                                + (ox * CHUNK_SIZE + x))
+                                as usize;
+                            dst[region] = id;
                         }
                     }
                 }
@@ -300,7 +320,7 @@ impl BlockLightMap {
             }
         }
 
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         for ox in 0..REGION_CHUNKS {
             for oy in 0..REGION_CHUNKS {
                 for oz in 0..REGION_CHUNKS {
@@ -313,8 +333,7 @@ impl BlockLightMap {
                                     * REGION_SIZE
                                     + (ox * CHUNK_SIZE + x))
                                     as usize;
-                                let target =
-                                    ((y * CHUNK_SIZE + z) * CHUNK_SIZE + x) as usize;
+                                let target = ((y * CHUNK_SIZE + z) * CHUNK_SIZE + x) as usize;
                                 slice[target] = levels[source];
                             }
                         }

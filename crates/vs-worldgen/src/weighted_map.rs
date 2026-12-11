@@ -1,5 +1,6 @@
 //! Port of vanilla `LerpedWeightedIndex2DMap`.
 
+use crate::fastmath::FloorI32;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy)]
@@ -80,15 +81,25 @@ impl LerpedWeightedIndex2DMap {
             out
         }
         let pad = self.top_left_padding;
-        let pos_x_left = (x - 0.5).floor() as i32;
+        let pos_x_left = (x - 0.5).floor_i32();
         let pos_x_right = pos_x_left + 1;
-        let pos_z_left = (z - 0.5).floor() as i32;
+        let pos_z_left = (z - 0.5).floor_i32();
         let pos_z_right = pos_z_left + 1;
         let fx = x - (pos_x_left as f32 + 0.5);
         let fz = z - (pos_z_left as f32 + 0.5);
-        let group = |gx: i32, gz: i32| &self.groups[((gz + pad) as usize) * self.size_x + (gx + pad) as usize];
-        let top = lerp(group(pos_x_left, pos_z_left), group(pos_x_right, pos_z_left), fx);
-        let bottom = lerp(group(pos_x_left, pos_z_right), group(pos_x_right, pos_z_right), fx);
+        let group = |gx: i32, gz: i32| {
+            &self.groups[((gz + pad) as usize) * self.size_x + (gx + pad) as usize]
+        };
+        let top = lerp(
+            group(pos_x_left, pos_z_left),
+            group(pos_x_right, pos_z_left),
+            fx,
+        );
+        let bottom = lerp(
+            group(pos_x_left, pos_z_right),
+            group(pos_x_right, pos_z_right),
+            fx,
+        );
         let mut out = lerp(&top, &bottom, fz);
         out.sort_by_key(|entry| entry.index);
         out
@@ -96,9 +107,9 @@ impl LerpedWeightedIndex2DMap {
 
     pub fn weights_at(&self, x: f32, z: f32, output: &mut [f32]) {
         output.fill(0.0);
-        let pos_x_left = ((x - 0.5).floor() as i32 + self.top_left_padding) as usize;
+        let pos_x_left = ((x - 0.5).floor_i32() + self.top_left_padding) as usize;
         let pos_x_right = pos_x_left + 1;
-        let pos_z_left = ((z - 0.5).floor() as i32 + self.top_left_padding) as usize;
+        let pos_z_left = ((z - 0.5).floor_i32() + self.top_left_padding) as usize;
         let pos_z_right = pos_z_left + 1;
         let fx = x - ((pos_x_left as i32 - self.top_left_padding) as f32 + 0.5);
         let fz = z - ((pos_z_left as i32 - self.top_left_padding) as f32 + 0.5);

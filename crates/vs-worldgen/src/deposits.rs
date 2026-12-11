@@ -5,7 +5,10 @@
 //! `childdeposit-pointcloud`). It keeps the exact vanilla RNG order and
 //! per-column placement logic.
 
+use crate::fastmath::FloorI32;
 use std::collections::HashMap;
+
+use rustc_hash::FxHashMap;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -205,11 +208,18 @@ pub struct DepositGenerator {
     deposit_rand: LcgRandom,
     propick_rand: LcgRandom,
     distort_noise: NormalizedSimplexNoise,
+    /// `distort_noise` at (x/3, z/3) for the columns of one chunk. Many
+    /// deposits overlap the same chunk, and the value depends only on the
+    /// column, so each column is evaluated once. NaN marks unfilled slots.
+    distort_cache: Box<[f64; 1024]>,
+    distort_cache_chunk: Option<(i32, i32)>,
     climate_config: ClimateConfig,
-    climate_cache: HashMap<(i32, i32), Vec<i32>>,
-    ore_map_cache: HashMap<(i32, i32, String), Vec<i32>>,
-    vertical_top: HashMap<(i32, i32), Vec<i32>>,
-    vertical_bottom: HashMap<(i32, i32), Vec<i32>>,
+    climate_cache: FxHashMap<(i32, i32), Vec<i32>>,
+    /// Ore maps per region, then per deposit code, so lookups by `&str`
+    /// need no allocation.
+    ore_map_cache: FxHashMap<(i32, i32), FxHashMap<String, Vec<i32>>>,
+    /// Vertical distort maps per region: (top, bottom).
+    vertical_maps: FxHashMap<(i32, i32), (Vec<i32>, Vec<i32>)>,
 }
 
 impl DepositGenerator {
@@ -234,11 +244,12 @@ impl DepositGenerator {
             deposit_rand: LcgRandom::new(seed + 34_613),
             propick_rand: LcgRandom::new(seed + 34_613),
             distort_noise,
+            distort_cache: Box::new([f64::NAN; 1024]),
+            distort_cache_chunk: None,
             climate_config,
-            climate_cache: HashMap::new(),
-            ore_map_cache: HashMap::new(),
-            vertical_top: HashMap::new(),
-            vertical_bottom: HashMap::new(),
+            climate_cache: FxHashMap::default(),
+            ore_map_cache: FxHashMap::default(),
+            vertical_maps: FxHashMap::default(),
         };
         generator.variants = file
             .variants
@@ -250,13 +261,10 @@ impl DepositGenerator {
 
     /// Drop cached region maps outside the active region window.
     pub fn retain_regions(&mut self, min_rx: i32, max_rx: i32, min_rz: i32, max_rz: i32) {
-        let keep = |rx: i32, rz: i32| {
-            rx >= min_rx && rx <= max_rx && rz >= min_rz && rz <= max_rz
-        };
+        let keep = |rx: i32, rz: i32| rx >= min_rx && rx <= max_rx && rz >= min_rz && rz <= max_rz;
         self.climate_cache.retain(|(rx, rz), _| keep(*rx, *rz));
-        self.ore_map_cache.retain(|(rx, rz, _), _| keep(*rx, *rz));
-        self.vertical_top.retain(|(rx, rz), _| keep(*rx, *rz));
-        self.vertical_bottom.retain(|(rx, rz), _| keep(*rx, *rz));
+        self.ore_map_cache.retain(|(rx, rz), _| keep(*rx, *rz));
+        self.vertical_maps.retain(|(rx, rz), _| keep(*rx, *rz));
     }
 
     /// Use the region's authoritative climate map for deposit climate checks.
@@ -277,14 +285,15 @@ impl DepositGenerator {
         for (code, data) in ore_maps {
             if data.len() == ORE_MAP_SIZE * ORE_MAP_SIZE {
                 self.ore_map_cache
-                    .insert((region.0, region.1, code.clone()), data.clone());
+                    .entry(region)
+                    .or_default()
+                    .insert(code.clone(), data.clone());
             }
         }
-        if let Some(data) = vertical_top {
-            self.vertical_top.insert(region, data);
-        }
-        if let Some(data) = vertical_bottom {
-            self.vertical_bottom.insert(region, data);
+        // Vanilla saves both maps together; a region missing either is
+        // regenerated as a pair on first use.
+        if let (Some(top), Some(bottom)) = (vertical_top, vertical_bottom) {
+            self.vertical_maps.insert(region, (top, bottom));
         }
     }
 
@@ -310,12 +319,13 @@ impl DepositGenerator {
             variant.ore_map_contrast,
             variant.ore_map_sub,
         );
-        let key = (region.0, region.1, code.to_string());
-        if !self.ore_map_cache.contains_key(&key) {
-            let map = generate_ore_map(self.seed, code, scale, contrast, sub, region.0, region.1);
-            self.ore_map_cache.insert(key.clone(), map);
-        }
-        self.ore_map_cache.get(&key).cloned()
+        let seed = self.seed;
+        Some(
+            Self::cached_ore_map(&mut self.ore_map_cache, region, code, || {
+                generate_ore_map(seed, code, scale, contrast, sub, region.0, region.1)
+            })
+            .clone(),
+        )
     }
 
     /// `MapRegion.OreMapVerticalDistortTop` (260x260, padding 2).
@@ -332,16 +342,16 @@ impl DepositGenerator {
         Option<Vec<i32>>,
         Option<Vec<i32>>,
     ) {
-        let mut ore = HashMap::new();
-        for ((rx, rz, code), data) in &self.ore_map_cache {
-            if (*rx, *rz) == region {
-                ore.insert(code.clone(), data.clone());
-            }
-        }
+        let ore: HashMap<String, Vec<i32>> = self
+            .ore_map_cache
+            .get(&region)
+            .map(|maps| maps.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
+        let vertical = self.vertical_maps.get(&region);
         (
             ore,
-            self.vertical_top.get(&region).cloned(),
-            self.vertical_bottom.get(&region).cloned(),
+            vertical.map(|(top, _)| top.clone()),
+            vertical.map(|(_, bottom)| bottom.clone()),
         )
     }
 
@@ -811,9 +821,7 @@ impl DepositGenerator {
                 let distz = posz - center.2;
                 let distance_to_edge =
                     1.0 - if radius > 3 {
-                        self.distort_noise
-                            .noise(posx as f64 / 3.0, posz as f64 / 3.0)
-                            * 0.2
+                        self.distort_at(posx, posz) * 0.2
                     } else {
                         0.0
                     } - (x_sq + (distz * distz) as f32 * z_rad_sq_inv) as f64;
@@ -1031,12 +1039,7 @@ impl DepositGenerator {
                 let Some(alluvial_id) = alluvial_id else {
                     continue;
                 };
-                let shape = 1.0
-                    - self
-                        .distort_noise
-                        .noise(pos_x as f64 / 3.0, pos_z as f64 / 3.0)
-                        * 1.5
-                    + 0.15
+                let shape = 1.0 - self.distort_at(pos_x, pos_z) * 1.5 + 0.15
                     - (x_sq + (dist_z * dist_z) as f32 * z_rad_sq_inv) as f64;
                 if shape < 0.0 {
                     continue;
@@ -1236,16 +1239,45 @@ impl DepositGenerator {
     }
 
     fn vertical_map(&mut self, region: (i32, i32)) -> (&Vec<i32>, &Vec<i32>) {
-        if !self.vertical_top.contains_key(&region) {
-            let top = generate_vertical_distort(self.seed + 28, region.0, region.1);
-            let bottom = generate_vertical_distort(self.seed + 12, region.0, region.1);
-            self.vertical_top.insert(region, top);
-            self.vertical_bottom.insert(region, bottom);
+        let seed = self.seed;
+        let (top, bottom) = self.vertical_maps.entry(region).or_insert_with(|| {
+            (
+                generate_vertical_distort(seed + 28, region.0, region.1),
+                generate_vertical_distort(seed + 12, region.0, region.1),
+            )
+        });
+        (top, bottom)
+    }
+
+    /// `distort_noise.noise(x / 3, z / 3)`, cached per chunk column.
+    fn distort_at(&mut self, x: i32, z: i32) -> f64 {
+        let chunk = (x.div_euclid(32), z.div_euclid(32));
+        if self.distort_cache_chunk != Some(chunk) {
+            self.distort_cache.fill(f64::NAN);
+            self.distort_cache_chunk = Some(chunk);
         }
-        (
-            self.vertical_top.get(&region).unwrap(),
-            self.vertical_bottom.get(&region).unwrap(),
-        )
+        let slot = (z.rem_euclid(32) * 32 + x.rem_euclid(32)) as usize;
+        let cached = self.distort_cache[slot];
+        if !cached.is_nan() {
+            return cached;
+        }
+        let value = self.distort_noise.noise(x as f64 / 3.0, z as f64 / 3.0);
+        // A NaN result would just be recomputed next time.
+        self.distort_cache[slot] = value;
+        value
+    }
+
+    fn cached_ore_map<'c>(
+        cache: &'c mut FxHashMap<(i32, i32), FxHashMap<String, Vec<i32>>>,
+        region: (i32, i32),
+        code: &str,
+        generate: impl FnOnce() -> Vec<i32>,
+    ) -> &'c Vec<i32> {
+        let maps = cache.entry(region).or_default();
+        if !maps.contains_key(code) {
+            maps.insert(code.to_string(), generate());
+        }
+        &maps[code]
     }
 
     fn should_gen_climate(
@@ -1315,27 +1347,25 @@ impl DepositGenerator {
         chunk_z: i32,
     ) -> f32 {
         let region = (chunk_x * 32 / REGION_SIZE, chunk_z * 32 / REGION_SIZE);
-        let key = (region.0, region.1, code.to_string());
-        if !self.ore_map_cache.contains_key(&key) {
-            let map = generate_ore_map(
-                self.seed,
+        let seed = self.seed;
+        let map = Self::cached_ore_map(&mut self.ore_map_cache, region, code, || {
+            generate_ore_map(
+                seed,
                 code,
                 ore_map_scale,
                 ore_map_contrast,
                 ore_map_sub,
                 region.0,
                 region.1,
-            );
-            self.ore_map_cache.insert(key.clone(), map);
-        }
-        let map = self.ore_map_cache.get(&key).unwrap();
+            )
+        });
         let lx = (chunk_x * 32 + 16).rem_euclid(REGION_SIZE);
         let lz = (chunk_z * 32 + 16).rem_euclid(REGION_SIZE);
         let pos_x = (lx as f32 / REGION_SIZE as f32 * 32.0).clamp(0.0, 31.0);
         let pos_z = (lz as f32 / REGION_SIZE as f32 * 32.0).clamp(0.0, 31.0);
         let map2d = Map2D::new(map, 33, 0, 32);
         let factor = (map2d.get_unpadded_color_lerped(pos_x, pos_z) & 0xFF) as f32 / 255.0;
-        if std::env::var("VS_ORE_DBG").is_ok()
+        if crate::env_flag!("VS_ORE_DBG")
             && code.contains("emerald")
             && chunk_x == 16004
             && chunk_z == 16001
@@ -1725,8 +1755,8 @@ fn round_random(rand: &mut LcgRandom, value: f32) -> i32 {
 }
 
 fn get_int_lerped_correctly(data: &[i32], size: usize, pad: usize, x: f32, z: f32) -> f32 {
-    let pos_x_left = (x - 0.5).floor() as i32;
-    let pos_z_left = (z - 0.5).floor() as i32;
+    let pos_x_left = (x - 0.5).floor_i32();
+    let pos_z_left = (z - 0.5).floor_i32();
     let fx = x - (pos_x_left as f32 + 0.5);
     let fz = z - (pos_z_left as f32 + 0.5);
     let index = (pos_z_left + pad as i32) * size as i32 + pos_x_left + pad as i32;

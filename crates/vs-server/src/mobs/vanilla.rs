@@ -115,7 +115,8 @@ pub struct VanillaShared {
     types: Mutex<HashMap<String, (Arc<EntityType>, Arc<PhysicsConfig>)>>,
     /// `World.ElapsedMilliseconds` advanced by the mob frame clock.
     pub elapsed_ms: AtomicI64,
-    astar: Mutex<AStar>,
+    /// Pathfinder scratch buffers, one per concurrently ticking mob.
+    astar: Mutex<Vec<AStar>>,
     rng: Mutex<Rng>,
     climate: OnceLock<Arc<dyn Fn(Position) -> ClimateAt + Send + Sync>>,
     farmland: OnceLock<Arc<dyn Fn((i32, i32, i32), i32) -> Vec<(i32, i32, i32)> + Send + Sync>>,
@@ -131,7 +132,6 @@ pub struct VanillaShared {
     /// Server-side remote player physics state for block contact:
     /// client id -> (last position, `CollidedVertically`, `lastCoalBurnTick`).
     player_contact: Mutex<HashMap<i32, (Vec3d, bool, i64)>>,
-    pending_emotions: Mutex<Vec<(i64, String, i64)>>,
     spawner: Mutex<Option<(crate::ai::spawner::EntitySpawner, f32)>>,
     /// (frames, mobs ticked, mobs simulated) since the last summary log.
     stats: Mutex<(u64, u64, u64)>,
@@ -159,7 +159,7 @@ impl VanillaShared {
             spawn_cap_player_scaling,
             types: Mutex::new(HashMap::new()),
             elapsed_ms: AtomicI64::new(0),
-            astar: Mutex::new(AStar::default()),
+            astar: Mutex::new(Vec::new()),
             rng: Mutex::new(Rng::new(0x5eed_1234)),
             climate: OnceLock::new(),
             farmland: OnceLock::new(),
@@ -169,17 +169,12 @@ impl VanillaShared {
             player_contact: Mutex::new(HashMap::new()),
             block_state: OnceLock::new(),
             pending_crop_eats: Mutex::new(Vec::new()),
-            pending_emotions: Mutex::new(Vec::new()),
             spawner: Mutex::new(None),
             stats: Mutex::new((0, 0, 0)),
             timing: Mutex::new((0, 0)),
             prof: Mutex::new([0; 8]),
             prof_logged: Mutex::new([0; 8]),
         }
-    }
-
-    fn pending_emotions(&self) -> std::sync::MutexGuard<'_, Vec<(i64, String, i64)>> {
-        self.pending_emotions.lock().expect("pending emotions lock")
     }
 }
 
@@ -300,7 +295,13 @@ fn build_type(def: &MobDefinition) -> (Arc<EntityType>, Arc<PhysicsConfig>) {
             .iter()
             .map(|(code, v)| {
                 use crate::ai::anim::{AnimEnd, ShapeAnim};
-                let end = match v.get("onAnimationEnd").and_then(|e| e.as_str()).unwrap_or("Repeat").to_ascii_lowercase().as_str() {
+                let end = match v
+                    .get("onAnimationEnd")
+                    .and_then(|e| e.as_str())
+                    .unwrap_or("Repeat")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
                     "stop" => AnimEnd::Stop,
                     "hold" => AnimEnd::Hold,
                     "easeout" => AnimEnd::EaseOut,
@@ -394,7 +395,11 @@ impl Env<'_> {
             Some(f) => f(x, z),
             None => super::day_light_level(self.mgr.total_hours(), self.mgr.hours_per_day()) as f32,
         };
-        self.memo.daylight.lock().expect("daylight memo").insert(key, v);
+        self.memo
+            .daylight
+            .lock()
+            .expect("daylight memo")
+            .insert(key, v);
         v
     }
 
@@ -409,7 +414,11 @@ impl Env<'_> {
             yaw: 0.0,
             pitch: 0.0,
         });
-        self.memo.block_light.lock().expect("light memo").insert(pos, v);
+        self.memo
+            .block_light
+            .lock()
+            .expect("light memo")
+            .insert(pos, v);
         v
     }
 }
@@ -769,20 +778,20 @@ impl crate::ai::spawner::SpawnWorld for SpawnEnv<'_> {
         }
         self.mgr.flat || self.mgr.world.official_chunk_blocks((cx, cy, cz)).is_some()
     }
-    fn entities_in_chunk(&self, cx: i32, cy: i32, cz: i32) -> Vec<String> {
-        self.mgr
-            .mobs
-            .read()
-            .expect("mobs lock")
-            .values()
-            .filter(|m| {
-                let p = m.position();
-                (p.x as i32).div_euclid(32) == cx
-                    && (p.y as i32).div_euclid(32) == cy
-                    && (p.z as i32).div_euclid(32) == cz
-            })
-            .map(|m| m.def.code.clone())
-            .collect()
+    fn entities_by_chunk(&self) -> HashMap<(i32, i32, i32), Vec<String>> {
+        let mut by_chunk: HashMap<(i32, i32, i32), Vec<String>> = HashMap::new();
+        for m in self.mgr.mobs.read().expect("mobs lock").values() {
+            let p = m.position();
+            by_chunk
+                .entry((
+                    (p.x as i32).div_euclid(32),
+                    (p.y as i32).div_euclid(32),
+                    (p.z as i32).div_euclid(32),
+                ))
+                .or_default()
+                .push(m.def.code.clone());
+        }
+        by_chunk
     }
     fn loaded_entity_codes(&self) -> Vec<String> {
         self.mgr
@@ -863,6 +872,66 @@ pub struct Frame {
     pub views: Vec<EntityView>,
     pub players: Vec<Arc<PlayerHandle>>,
     pub elapsed_ms: i64,
+    /// Indices into `views` of the entities `EntityBehaviorRepulseAgents`
+    /// pushes away, bucketed by `REPULSE_CELL` cells, so each mob only
+    /// checks its neighbors instead of every entity in the frame.
+    pub repulse_grid: RepulseGrid,
+}
+
+const REPULSE_CELL: f64 = 4.0;
+
+#[derive(Default)]
+pub struct RepulseGrid {
+    cells: rustc_hash::FxHashMap<(i32, i32, i32), Vec<u32>>,
+    max_touch: f64,
+}
+
+impl RepulseGrid {
+    fn build(views: &[EntityView]) -> Self {
+        let mut grid = Self::default();
+        for (idx, e) in views.iter().enumerate() {
+            if !e.repulses || !e.interactable {
+                continue;
+            }
+            grid.max_touch = grid.max_touch.max(e.touch_distance);
+            grid.cells
+                .entry(Self::cell(e.pos))
+                .or_default()
+                .push(idx as u32);
+        }
+        grid
+    }
+
+    fn cell(pos: Vec3d) -> (i32, i32, i32) {
+        (
+            (pos.x / REPULSE_CELL).floor() as i32,
+            (pos.y / REPULSE_CELL).floor() as i32,
+            (pos.z / REPULSE_CELL).floor() as i32,
+        )
+    }
+
+    /// Every repulsing entity that could be within touch range of `pos`, in
+    /// ascending `views` order (the order the full scan used, so the summed
+    /// push is bit-identical).
+    fn candidates(&self, pos: Vec3d, own_touch: f64, out: &mut Vec<u32>) {
+        out.clear();
+        if self.cells.is_empty() {
+            return;
+        }
+        let reach = (own_touch * own_touch + self.max_touch * self.max_touch).sqrt();
+        let lo = Self::cell(Vec3d::new(pos.x - reach, pos.y - reach, pos.z - reach));
+        let hi = Self::cell(Vec3d::new(pos.x + reach, pos.y + reach, pos.z + reach));
+        for cx in lo.0..=hi.0 {
+            for cy in lo.1..=hi.1 {
+                for cz in lo.2..=hi.2 {
+                    if let Some(cell) = self.cells.get(&(cx, cy, cz)) {
+                        out.extend_from_slice(cell);
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+    }
 }
 
 /// Cross-entity effects queued during a frame.
@@ -872,6 +941,49 @@ pub struct FrameOut {
     pub mob_damage: Vec<(i64, i64, DamageSource, f32)>,
     pub notify: Vec<(i64, i64)>,
     pub chases: Vec<(i64, i64, f32)>,
+    /// `TriggerEmotion` actions: (target, state, source).
+    pub emotions: Vec<(i64, String, i64)>,
+}
+
+impl FrameOut {
+    /// Append another mob's queued effects (merge in mob order).
+    pub fn append(&mut self, other: &mut FrameOut) {
+        self.mob_damage.append(&mut other.mob_damage);
+        self.notify.append(&mut other.notify);
+        self.chases.append(&mut other.chases);
+        self.emotions.append(&mut other.emotions);
+    }
+}
+
+/// Threads for the vanilla mob tick: `VS_MOB_THREADS`, else derived from
+/// the CPU (`default_tick_workers`).
+fn vanilla_tick_workers() -> usize {
+    static WORKERS: OnceLock<usize> = OnceLock::new();
+    *WORKERS.get_or_init(|| {
+        let workers = std::env::var("VS_MOB_THREADS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| {
+                default_tick_workers(std::thread::available_parallelism().map_or(1, |n| n.get()))
+            })
+            .max(1);
+        tracing::info!("vanilla mob AI tick uses up to {workers} threads");
+        workers
+    })
+}
+
+/// Small CPUs use every hardware thread; larger ones leave two for the
+/// network, visibility and worldgen threads. Capped at 16, past which the
+/// per-frame hand-off costs more than the few mobs each thread would get.
+fn default_tick_workers(cpus: usize) -> usize {
+    cpus.saturating_sub(2).max(cpus.min(4)).clamp(1, 16)
+}
+
+/// SplitMix64 finalizer: spreads nearby seeds over the whole range.
+fn mix64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
 }
 
 impl MobManager {
@@ -922,13 +1034,22 @@ impl MobManager {
         std::thread::Builder::new()
             .name("ai-pathfinding".into())
             .spawn(move || {
-                struct Be(Option<Arc<dyn Fn((i32, i32, i32), f64) -> Option<(bool, f32)> + Send + Sync>>, f64);
+                struct Be(
+                    Option<Arc<dyn Fn((i32, i32, i32), f64) -> Option<(bool, f32)> + Send + Sync>>,
+                    f64,
+                );
                 impl BlockEntityState for Be {
                     fn is_burning(&self, pos: (i32, i32, i32)) -> bool {
-                        self.0.as_ref().and_then(|f| f(pos, self.1)).is_some_and(|(b, _)| b)
+                        self.0
+                            .as_ref()
+                            .and_then(|f| f(pos, self.1))
+                            .is_some_and(|(b, _)| b)
                     }
                     fn mold_temperature(&self, pos: (i32, i32, i32)) -> f32 {
-                        self.0.as_ref().and_then(|f| f(pos, self.1)).map_or(20.0, |(_, t)| t)
+                        self.0
+                            .as_ref()
+                            .and_then(|f| f(pos, self.1))
+                            .map_or(20.0, |(_, t)| t)
                     }
                 }
                 let mut astar = AStar::default();
@@ -1140,41 +1261,38 @@ impl MobManager {
             .expect("item entities lock")
             .as_ref()
         {
-            let mut seen = std::collections::HashSet::new();
-            for p in players {
-                for (id, stack, pos) in items.nearby_items(p.position(), SIMULATION_RANGE) {
-                    if !seen.insert(id) {
-                        continue;
-                    }
-                    views.push(EntityView {
-                        id,
-                        code: "item".into(),
-                        kind: ViewKind::Item {
-                            item_class: stack.item_class.unwrap_or(1),
-                            item_id: stack.item_id.unwrap_or(0),
-                            stack_size: stack.stack_size.unwrap_or(0),
-                        },
-                        pos: vec3(pos),
-                        motion: Vec3d::ZERO,
-                        yaw: 0.0,
-                        alive: true,
-                        interactable: true,
-                        should_despawn: false,
-                        on_ground: true,
-                        selection_box: Cuboidf::entity_box(0.25, 0.25),
-                        weight: 1.0,
-                        tags: Arc::new(Vec::new()),
-                        health: 1.0,
-                        max_health: 1.0,
-                        herd_id: 0,
-                        generation: 0,
-                        owner_uid: None,
-                        aggressive_targets: Vec::new(),
-                        guards: None,
-                        repulses: false,
-                        touch_distance: 0.125,
-                    });
-                }
+            let centers: Vec<Position> = players.iter().map(|p| p.position()).collect();
+            for (id, item_class, item_id, stack_size, pos) in
+                items.items_near_any(&centers, SIMULATION_RANGE)
+            {
+                views.push(EntityView {
+                    id,
+                    code: "item".into(),
+                    kind: ViewKind::Item {
+                        item_class,
+                        item_id,
+                        stack_size,
+                    },
+                    pos: vec3(pos),
+                    motion: Vec3d::ZERO,
+                    yaw: 0.0,
+                    alive: true,
+                    interactable: true,
+                    should_despawn: false,
+                    on_ground: true,
+                    selection_box: Cuboidf::entity_box(0.25, 0.25),
+                    weight: 1.0,
+                    tags: Arc::new(Vec::new()),
+                    health: 1.0,
+                    max_health: 1.0,
+                    herd_id: 0,
+                    generation: 0,
+                    owner_uid: None,
+                    aggressive_targets: Vec::new(),
+                    guards: None,
+                    repulses: false,
+                    touch_distance: 0.125,
+                });
             }
         }
         {
@@ -1206,17 +1324,127 @@ impl MobManager {
                 *timing = (0, 0);
             }
         }
+        let repulse_grid = RepulseGrid::build(&views);
         Frame {
             memo: FrameMemo::default(),
             views,
             players: players.to_vec(),
             elapsed_ms,
+            repulse_grid,
         }
     }
 
     /// Simulate one vanilla frame for one live mob. Returns false when the
     /// mob is outside the simulation range (vanilla `EnumEntityState.Inactive`).
     #[allow(clippy::too_many_arguments)]
+    /// Tick every vanilla-AI mob of the frame, spread over worker threads.
+    ///
+    /// Each mob only mutates its own runtime and writes its effects into its
+    /// own `MobStep`/`FrameOut` (with its own RNG stream); cross-mob effects
+    /// are applied after the frame. The outputs are merged in `jobs` order,
+    /// so the result does not depend on scheduling or thread count.
+    pub(super) fn vanilla_tick_parallel(
+        &self,
+        mobs: &[Arc<Mob>],
+        jobs: &[(usize, f64)],
+        frame: &Frame,
+        collision: &crate::collision::Collision<'_>,
+        fout: &mut FrameOut,
+        result: &mut MobStep,
+    ) {
+        /// Below this many mobs a single thread is cheaper than the hand-off.
+        const PARALLEL_MIN_JOBS: usize = 24;
+        /// Mobs claimed per grab; keeps a worker's block memo warm.
+        const CHUNK: usize = 4;
+        let workers = if jobs.len() < PARALLEL_MIN_JOBS {
+            1
+        } else {
+            vanilla_tick_workers().min(jobs.len().div_ceil(CHUNK))
+        };
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let height = self.world_height();
+        let hours = self.total_hours();
+        let run = || {
+            // Block edits made by mobs are applied after the frame, so a
+            // worker's block memo stays valid for the whole frame.
+            let be = WorldBeState(self);
+            let ba = BlockAccess::new(collision, &self.vanilla.table, &be, height);
+            let mut done: Vec<(usize, MobStep, FrameOut)> = Vec::new();
+            loop {
+                let start = next.fetch_add(CHUNK, Ordering::Relaxed);
+                if start >= jobs.len() {
+                    break;
+                }
+                for (job, &(index, nearest)) in jobs.iter().enumerate().skip(start).take(CHUNK) {
+                    let mob = &mobs[index];
+                    let mut step = MobStep::default();
+                    let mut out = FrameOut::default();
+                    let mut runtime = mob.runtime.lock().expect("mob runtime lock");
+                    let tick_started = std::time::Instant::now();
+                    self.vanilla_tick(mob, &mut runtime, frame, &mut out, &ba, nearest, &mut step);
+                    self.update_erel_boss_state(mob, &mut runtime);
+                    let took = tick_started.elapsed();
+                    if took > std::time::Duration::from_millis(40) {
+                        tracing::warn!(
+                            "slow vanilla mob tick {} ({}): {} ms, tasks {:?}",
+                            mob.def.code,
+                            mob.entity_id,
+                            took.as_millis(),
+                            runtime
+                                .ai
+                                .as_ref()
+                                .map(|ai| ai.tasks.active_codes())
+                                .unwrap_or_default()
+                        );
+                    }
+                    if runtime.behavior_dirty {
+                        runtime.behavior_dirty = false;
+                        let data = super::build_mob_data(
+                            mob.entity_id,
+                            &mob.def,
+                            mob.position(),
+                            mob.motion(),
+                            runtime.health,
+                            runtime.alive,
+                            runtime.harvested,
+                            &runtime.harvest_inv,
+                            &runtime.behavior,
+                            hours,
+                        );
+                        step.attributes.push((mob.entity_id, mob.position(), data));
+                    }
+                    done.push((job, step, out));
+                }
+            }
+            done
+        };
+        let mut slots: Vec<Option<(MobStep, FrameOut)>> = Vec::new();
+        slots.resize_with(jobs.len(), || None);
+        let mut place = |done: Vec<(usize, MobStep, FrameOut)>| {
+            for (job, step, out) in done {
+                slots[job] = Some((step, out));
+            }
+        };
+        if workers <= 1 {
+            place(run());
+        } else {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = (1..workers).map(|_| scope.spawn(&run)).collect();
+                place(run());
+                for handle in handles {
+                    match handle.join() {
+                        Ok(done) => place(done),
+                        Err(panic) => std::panic::resume_unwind(panic),
+                    }
+                }
+            });
+        }
+        for (mut step, mut out) in slots.into_iter().flatten() {
+            result.append(&mut step);
+            fout.append(&mut out);
+        }
+    }
+
     pub(super) fn vanilla_tick(
         &self,
         mob: &Arc<Mob>,
@@ -1236,8 +1464,22 @@ impl MobManager {
             elapsed_ms: frame.elapsed_ms,
             memo: &frame.memo,
         };
-        let mut astar = std::mem::take(&mut *self.vanilla.astar.lock().expect("astar lock"));
-        let rng = self.vanilla.rng.lock().expect("ai rng lock").clone();
+        let mut astar = self
+            .vanilla
+            .astar
+            .lock()
+            .expect("astar lock")
+            .pop()
+            .unwrap_or_default();
+        // Per-mob stream so mobs can tick in parallel with results that do
+        // not depend on tick order or thread count.
+        let rng = {
+            Rng::new(mix64(
+                0x5eed_1234
+                    ^ (mob.entity_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ (frame.elapsed_ms as u64).rotate_left(32),
+            ))
+        };
         let hours = self.total_hours();
         let hpd = self.hours_per_day();
         let mut w = World {
@@ -1699,7 +1941,9 @@ impl MobManager {
             let own = me.phys.pos;
             let own_touch = (sel.x_size() / 2.0) as f64;
             let mut push = Vec3d::ZERO;
-            for e in frame.views.iter() {
+            let mut nearby = Vec::new();
+            frame.repulse_grid.candidates(own, own_touch, &mut nearby);
+            for e in nearby.iter().map(|&idx| &frame.views[idx as usize]) {
                 if e.id == me.id || !e.repulses || !e.interactable {
                     continue;
                 }
@@ -1841,7 +2085,18 @@ impl MobManager {
         self.vanilla_finish(mob, rt, frame, fout, w, astar, result, true);
         let p7 = std::time::Instant::now();
         let mut prof = self.vanilla.prof.lock().expect("ai prof lock");
-        for (i, (a, b)) in [(p0, p1), (p1, p2), (p2, p3), (p3, p4), (p4, p5), (p5, p6), (p6, p7)].into_iter().enumerate() {
+        for (i, (a, b)) in [
+            (p0, p1),
+            (p1, p2),
+            (p2, p3),
+            (p3, p4),
+            (p4, p5),
+            (p5, p6),
+            (p6, p7),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let slot = if i == 0 { 0 } else { i + 1 };
             prof[slot] += (b - a).as_nanos() as u64;
         }
@@ -1872,7 +2127,9 @@ impl MobManager {
                     let (ty, cfg) = build_type(d);
                     Some(crate::ai::spawner::SpawnType {
                         code: d.code.clone(),
-                        sc: crate::ai::spawner::RuntimeSpawnConditions::from_json(runtime, climate),
+                        sc: Arc::new(crate::ai::spawner::RuntimeSpawnConditions::from_json(
+                            runtime, climate,
+                        )),
                         collision_box: cfg.collision_box,
                         habitat_water: matches!(cfg.habitat, Habitat::Sea | Habitat::Underwater),
                         spawn_closer_low_stability: ty.spawn_closer_low_stability,
@@ -1900,7 +2157,12 @@ impl MobManager {
         }
         let step_dt = std::mem::take(accum);
         let be_state = WorldBeState(self);
-        let ba = BlockAccess::new(collision, &self.vanilla.table, &be_state, self.world_height());
+        let ba = BlockAccess::new(
+            collision,
+            &self.vanilla.table,
+            &be_state,
+            self.world_height(),
+        );
         let memo = FrameMemo::default();
         let env = Env {
             mgr: self,
@@ -1986,7 +2248,12 @@ impl MobManager {
             return;
         }
         let be_state = WorldBeState(self);
-        let ba = BlockAccess::new(collision, &self.vanilla.table, &be_state, self.world_height());
+        let ba = BlockAccess::new(
+            collision,
+            &self.vanilla.table,
+            &be_state,
+            self.world_height(),
+        );
         let mut rnd = {
             let mut rng = self.rng.lock().expect("mob rng lock");
             crate::ai::Rng::new(super::next_u64(&mut rng))
@@ -2160,10 +2427,19 @@ impl MobManager {
         use crate::ai::collide::{on_entity_collide, on_entity_inside, ContactEntity};
         use crate::ai::geom::{Cuboidd, Cuboidf};
         let be_state = WorldBeState(self);
-        let ba = BlockAccess::new(collision, &self.vanilla.table, &be_state, self.world_height());
+        let ba = BlockAccess::new(
+            collision,
+            &self.vanilla.table,
+            &be_state,
+            self.world_height(),
+        );
         let now = self.vanilla.elapsed_ms.load(Ordering::Relaxed);
         let player_box = Cuboidf::entity_box(0.6, 1.85);
-        let mut state = self.vanilla.player_contact.lock().expect("player contact lock");
+        let mut state = self
+            .vanilla
+            .player_contact
+            .lock()
+            .expect("player contact lock");
         state.retain(|id, _| players.iter().any(|p| p.client_id == *id));
         let mut rng = self.vanilla.rng.lock().expect("ai rng lock");
         let mut tester = CollisionTester::default();
@@ -2184,7 +2460,16 @@ impl MobManager {
                 continue;
             }
             tester.collided.clear();
-            let col = tester.apply_terrain_collision(&ba, &player_box, last_pos, delta, 1.0, 0.0, 0.0, entry.1);
+            let col = tester.apply_terrain_collision(
+                &ba,
+                &player_box,
+                last_pos,
+                delta,
+                1.0,
+                0.0,
+                0.0,
+                entry.1,
+            );
             entry.1 = col.collided_vertically;
             let (_, _, _, _, _, motion) = player.rotation_and_motion();
             let mut last = entry.2;
@@ -2196,14 +2481,20 @@ impl MobManager {
             };
             for c in &tester.collided {
                 let props = ba.table.get(c.block);
-                if let Some(hit) = on_entity_collide(&props, &be_state, c, &mut entity, now, &mut || rng.next_double()) {
+                if let Some(hit) =
+                    on_entity_collide(&props, &be_state, c, &mut entity, now, &mut || {
+                        rng.next_double()
+                    })
+                {
                     out.push((player.client_id, props.code.clone(), hit));
                 }
             }
             let inside = physics::traversed_blocks(&ba, &Cuboidd::from_rel(&player_box, pos));
             for (bpos, id) in inside {
                 let props = ba.table.get(id);
-                if let Some(hit) = on_entity_inside(&props, bpos, &entity, &mut || rng.next_double()) {
+                if let Some(hit) =
+                    on_entity_inside(&props, bpos, &entity, &mut || rng.next_double())
+                {
                     out.push((player.client_id, props.code.clone(), hit));
                 }
             }
@@ -2239,14 +2530,17 @@ impl MobManager {
             for c in &events.collided {
                 let props = cx.w.ba.table.get(c.block);
                 if let Some(hit) =
-                    on_entity_collide(&props, cx.w.ba.be_state, c, &mut entity, now, &mut || rng.next_double())
+                    on_entity_collide(&props, cx.w.ba.be_state, c, &mut entity, now, &mut || {
+                        rng.next_double()
+                    })
                 {
                     hits.push(hit);
                 }
             }
             for &(pos, id) in &events.traversed {
                 let props = cx.w.ba.table.get(id);
-                if let Some(hit) = on_entity_inside(&props, pos, &entity, &mut || rng.next_double()) {
+                if let Some(hit) = on_entity_inside(&props, pos, &entity, &mut || rng.next_double())
+                {
                     hits.push(hit);
                 }
             }
@@ -2282,8 +2576,7 @@ impl MobManager {
         simulated: bool,
     ) {
         std::mem::swap(&mut w.astar, &mut astar);
-        *self.vanilla.astar.lock().expect("astar lock") = astar;
-        *self.vanilla.rng.lock().expect("ai rng lock") = w.rng.clone();
+        self.vanilla.astar.lock().expect("astar lock").push(astar);
         let out = std::mem::take(&mut w.out);
         let elapsed = w.elapsed_ms;
         drop(w);
@@ -2337,13 +2630,19 @@ impl MobManager {
         // `ServerAnimator`: one-iteration shape animations end on their own.
         body.anims.now_ms = elapsed;
         let shape = Arc::clone(&body.ty);
-        body.anims.tick(&shape.shape_anims, (FRAME_DT * 1000.0) as i64);
+        body.anims
+            .tick(&shape.shape_anims, (FRAME_DT * 1000.0) as i64);
         if shape.shape_anims.is_empty() {
             // No shape data for this variant: fixed fallbacks.
             if body.anims.running_seconds("hurt").is_some_and(|s| s >= 0.5) {
                 body.anims.stop("hurt");
             }
-            let codes: Vec<String> = body.anims.codes().filter(|c| c.contains("attack")).map(str::to_string).collect();
+            let codes: Vec<String> = body
+                .anims
+                .codes()
+                .filter(|c| c.contains("attack"))
+                .map(str::to_string)
+                .collect();
             for code in codes {
                 if body.anims.running_seconds(&code).is_some_and(|s| s >= 1.5) {
                     body.anims.stop(&code);
@@ -2423,11 +2722,7 @@ impl MobManager {
                     target,
                     state,
                     source,
-                } => {
-                    self.vanilla
-                        .pending_emotions()
-                        .push((target, state, source));
-                }
+                } => fout.emotions.push((target, state, source)),
                 AiAction::Sound {
                     path, pos, range, ..
                 } => {
@@ -2540,13 +2835,24 @@ impl MobManager {
                 }
             }
         }
-        result.eaten.extend(
-            self.vanilla
+        {
+            // Only this mob's eats: other mobs may be ticking concurrently.
+            let mut eats = self
+                .vanilla
                 .pending_crop_eats
                 .lock()
-                .expect("crop eats lock")
-                .drain(..),
-        );
+                .expect("crop eats lock");
+            if eats.iter().any(|(eater, _)| *eater == mob.entity_id) {
+                eats.retain(|e| {
+                    if e.0 == mob.entity_id {
+                        result.eaten.push(*e);
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+        }
     }
 
     /// Apply cross-mob effects queued during the frame.
@@ -2583,7 +2889,7 @@ impl MobManager {
                 }
             }
         }
-        for (target, state, source) in std::mem::take(&mut *self.vanilla.pending_emotions()) {
+        for (target, state, source) in std::mem::take(&mut frame.emotions) {
             if let Some(m) = mobs.get(&target) {
                 let mut rt = m.runtime.lock().expect("mob runtime lock");
                 if let Some(ai) = rt.ai.as_mut() {
@@ -2599,7 +2905,8 @@ struct SpawnTimer<'a>(&'a MobManager, std::time::Instant);
 
 impl Drop for SpawnTimer<'_> {
     fn drop(&mut self) {
-        self.0.vanilla.timing.lock().expect("ai timing lock").1 += self.1.elapsed().as_micros() as u64;
+        self.0.vanilla.timing.lock().expect("ai timing lock").1 +=
+            self.1.elapsed().as_micros() as u64;
     }
 }
 
@@ -2646,7 +2953,12 @@ impl crate::ai::task::AiTask for NoopTask {
 }
 
 /// `INpcCommand.Start()`.
-fn npc_start(me: &mut Body, w: &mut World<'_>, npc: &mut crate::npc::NpcRuntime, cmd: &crate::npc::NpcCommand) {
+fn npc_start(
+    me: &mut Body,
+    w: &mut World<'_>,
+    npc: &mut crate::npc::NpcRuntime,
+    cmd: &crate::npc::NpcCommand,
+) {
     use crate::npc::NpcCommand;
     match cmd {
         NpcCommand::Tp { x, y, z } => {
@@ -2689,7 +3001,14 @@ fn npc_start(me: &mut Body, w: &mut World<'_>, npc: &mut crate::npc::NpcRuntime,
                 );
             } else if let Some(line) = npc.line.as_mut() {
                 // `NavigateTo`: target distance 0.12.
-                line.walk_towards(&mut me.phys, &mut w.rng, target, *goto_speed, 0.12, callbacks);
+                line.walk_towards(
+                    &mut me.phys,
+                    &mut w.rng,
+                    target,
+                    *goto_speed,
+                    0.12,
+                    callbacks,
+                );
             }
             // Vanilla compares the animation speed against 0.02 here.
             if *anim_speed != 0.02 {
@@ -2883,5 +3202,14 @@ fn npc_tick(
                 *last = Some(code);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tick_worker_tests {
+    #[test]
+    fn tick_workers_scale_with_cpus() {
+        let got = [1, 2, 4, 6, 8, 10, 16, 64].map(super::default_tick_workers);
+        assert_eq!(got, [1, 2, 4, 4, 6, 8, 14, 16]);
     }
 }

@@ -4,6 +4,7 @@
 //! directly against `MapRegion.ClimateMap` from an official save.
 
 use crate::blocklayers::Map2D;
+use crate::fastmath::FloorI32;
 use crate::noise::{positive_mod, NoiseBase, NormalizedSimplexNoise};
 
 pub const CLIMATE_MAP_SCALE: i32 = 32;
@@ -277,7 +278,13 @@ impl ClimateNoise {
         }
     }
 
-    pub fn get_lerped_climate_at_cached(&self, x: f64, z: f64, cache: &[i32], size_x: usize) -> i32 {
+    pub fn get_lerped_climate_at_cached(
+        &self,
+        x: f64,
+        z: f64,
+        cache: &[i32],
+        size_x: usize,
+    ) -> i32 {
         match self {
             Self::Realistic(noise) => noise.get_lerped_climate_at_cached(x, z, cache, size_x),
             // NoiseClimatePatchy's cached lerp is identical to the realistic one.
@@ -328,8 +335,8 @@ impl MapLayer for ClimateLayer {
     fn gen_layer(&mut self, x: i32, z: i32, size_x: i32, size_z: i32) -> Vec<i32> {
         let cache_size_x = (size_x as f32 / CLIMATE_MAP_SUB_SCALE as f32).ceil() as i32 + 1;
         let cache_size_z = (size_z as f32 / CLIMATE_MAP_SUB_SCALE as f32).ceil() as i32 + 1;
-        let coord_x = (x as f32 / CLIMATE_MAP_SUB_SCALE as f32).floor() as i32;
-        let coord_z = (z as f32 / CLIMATE_MAP_SUB_SCALE as f32).floor() as i32;
+        let coord_x = (x as f32 / CLIMATE_MAP_SUB_SCALE as f32).floor_i32();
+        let coord_z = (z as f32 / CLIMATE_MAP_SUB_SCALE as f32).floor_i32();
         let mut cache = vec![0i32; (cache_size_x * cache_size_z) as usize];
         for cx in 0..cache_size_x {
             for cz in 0..cache_size_z {
@@ -438,7 +445,7 @@ impl<L: MapLayer> MapLayer for PerlinWobble<L> {
                         self.intensity as f64 * ny
                     );
                 }
-                if std::env::var_os("VS_CLIMATE_DEBUG_ALL").is_some() {
+                if crate::env_flag!("VS_CLIMATE_DEBUG_ALL") {
                     eprintln!(
                         "wobble-debug {} {} {} {} {} {} {}",
                         x + xx,

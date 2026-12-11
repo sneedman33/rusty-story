@@ -1394,11 +1394,10 @@ fn handle_entity_interaction_packet(
                 {
                     return;
                 }
-                let attach_key = state.generic.boat_attach_key(
-                    entity_id,
-                    player.ctrl_key(),
-                    player.shift_key(),
-                );
+                let attach_key =
+                    state
+                        .generic
+                        .boat_attach_key(entity_id, player.ctrl_key(), player.shift_key());
                 if attach_key
                     && state
                         .generic
@@ -1426,8 +1425,9 @@ fn handle_entity_interaction_packet(
                         .filter(|slot| attached_bags::can_detach(state, entity_id, *slot))
                         .and_then(|_| state.generic.detach_wearable(entity_id, selection, state))
                     {
-                        if let Some(slot) =
-                            state.generic.boat_wearable_slot_for_selection(entity_id, selection)
+                        if let Some(slot) = state
+                            .generic
+                            .boat_wearable_slot_for_selection(entity_id, selection)
                         {
                             state.close_attached_bags(entity_id, Some(slot));
                         }
@@ -1446,10 +1446,11 @@ fn handle_entity_interaction_packet(
                         .and_then(|stack| stack_code(state, stack))
                         .is_some_and(|code| code.starts_with("rope"))
                 {
-                    if let Some(seat) =
-                        state.generic.boat_seat_for_selection(entity_id, selection)
+                    if let Some(seat) = state.generic.boat_seat_for_selection(entity_id, selection)
                     {
-                        state.generic.mount_boat_seat(entity_id, player, state, seat);
+                        state
+                            .generic
+                            .mount_boat_seat(entity_id, player, state, seat);
                     }
                 }
             }
@@ -1684,7 +1685,10 @@ fn try_entity_interaction(
             .then(|| state.mobs.detach_wearable(entity_id, selection_box))
             .flatten()
         {
-            if let Some(slot) = state.mobs.wearable_slot_for_selection(entity_id, selection_box) {
+            if let Some(slot) = state
+                .mobs
+                .wearable_slot_for_selection(entity_id, selection_box)
+            {
                 state.close_attached_bags(entity_id, Some(slot));
             }
             if give_station_stack(state, player, stack) {
@@ -2361,15 +2365,18 @@ async fn fire_sling(state: &Arc<ServerState>, player: &PlayerHandle) -> Result<(
     // `ItemSling`: "sounds/tool/sling1", range 8, volume 0.25, for everyone.
     play_sound_at_player(state, player, "sounds/tool/sling1", 1.0, 8.0, 0.25, false);
     // EntityThrownStone either breaks or remains as a collectible entity.
-    let spawned = state.projectiles.spawn(crate::projectiles::ProjectileSpawn::new(
-        player.client_id,
-        player.entity_id,
-        &entity_type,
-        stone,
-        spawn_position,
-        motion,
-        damage,
-    ), Some(&state.mobs));
+    let spawned = state.projectiles.spawn(
+        crate::projectiles::ProjectileSpawn::new(
+            player.client_id,
+            player.entity_id,
+            &entity_type,
+            stone,
+            spawn_position,
+            motion,
+            damage,
+        ),
+        Some(&state.mobs),
+    );
     state
         .world
         .broadcast_around(spawned.position, 128.0, spawned.frame, None);
@@ -2630,9 +2637,17 @@ async fn throw_spear(state: &Arc<ServerState>, player: &PlayerHandle) -> Result<
     // (voice pitch * 0.9 + 0..0.2, range 16, volume 0.35), both dual-called
     // by the thrower.
     play_sound_at_player(state, player, "sounds/player/throw", 1.0, 8.0, 1.0, true);
-    let strike_pitch = player_voice_pitch_modifier(player) * 0.9
-        + player.next_damage_random() as f32 * 0.2;
-    play_sound_at_player(state, player, "sounds/player/strike", strike_pitch, 16.0, 0.35, true);
+    let strike_pitch =
+        player_voice_pitch_modifier(player) * 0.9 + player.next_damage_random() as f32 * 0.2;
+    play_sound_at_player(
+        state,
+        player,
+        "sounds/player/strike",
+        strike_pitch,
+        16.0,
+        0.35,
+        true,
+    );
     let spawned = state.projectiles.spawn(spawn, Some(&state.mobs));
     state
         .world
@@ -2880,19 +2895,14 @@ impl LoginFloodGuard {
         let now = Instant::now();
         let mut recent = self.recent.lock().expect("login flood lock");
         if recent.len() > 4096 {
-            recent.retain(|_, entry| {
-                now.duration_since(entry.last) < Duration::from_secs(15 * 60)
-            });
+            recent.retain(|_, entry| now.duration_since(entry.last) < Duration::from_secs(15 * 60));
         }
         match recent.get_mut(&ip) {
             Some(entry) if now.duration_since(entry.last) < Duration::from_millis(500) => {
                 entry.last = now;
                 entry.times = entry.times.saturating_add(1);
                 if temporary_block_list && entry.times > 50 {
-                    self.blocked
-                        .lock()
-                        .expect("ip block lock")
-                        .insert(ip, now);
+                    self.blocked.lock().expect("ip block lock").insert(ip, now);
                     return FloodDecision::Blocked;
                 }
                 FloodDecision::TooMany
@@ -3020,9 +3030,7 @@ pub struct ServerState {
     /// Watering-can sessions: hotbar slot and last step time.
     watering_uses: std::sync::Mutex<HashMap<i32, (i32, Instant)>>,
     /// Timed ripe-fruit harvest sessions keyed by client and block position.
-    pub fruit_harvests: std::sync::Mutex<
-        HashMap<(i32, (i32, i32, i32)), std::time::Instant>,
-    >,
+    pub fruit_harvests: std::sync::Mutex<HashMap<(i32, (i32, i32, i32)), std::time::Instant>>,
     /// Command-block command lines waiting for the console executor.
     pub pending_block_commands: std::sync::Mutex<Vec<(String, (i32, i32, i32))>>,
     /// Timed knife skinning sessions.
@@ -3161,10 +3169,7 @@ impl ServerState {
             config.port,
             config.upnp_infinite_lifetime,
         ));
-        let admission = AdmissionController::new(
-            config.max_clients,
-            config.max_clients_in_queue,
-        );
+        let admission = AdmissionController::new(config.max_clients, config.max_clients_in_queue);
         let login_flood = LoginFloodGuard::default();
         let auctions = Arc::new(crate::auction::AuctionSystem::new(
             official_for_auction
@@ -3424,9 +3429,9 @@ impl ServerState {
         if self.is_config_admin(uid, name) {
             return "admin".to_string();
         }
-        self.world.role(uid).unwrap_or_else(|| {
-            crate::config::map_vanilla_role(&self.config.default_role)
-        })
+        self.world
+            .role(uid)
+            .unwrap_or_else(|| crate::config::map_vanilla_role(&self.config.default_role))
     }
 
     fn next_client_id(&self) -> i32 {
@@ -3564,8 +3569,8 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                 let needed = written as f64;
                 loop {
                     let now = Instant::now();
-                    tokens = (tokens + now.duration_since(last_refill).as_secs_f64() * rate)
-                        .min(burst);
+                    tokens =
+                        (tokens + now.duration_since(last_refill).as_secs_f64() * rate).min(burst);
                     last_refill = now;
                     if tokens >= needed {
                         tokens -= needed;
@@ -3679,12 +3684,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
             {
                 Ok(result) => result,
                 Err(_) => {
-                    let _ = send(
-                        &tx,
-                        &state,
-                        &packets::disconnect("Connection timed out"),
-                    )
-                    .await;
+                    let _ = send(&tx, &state, &packets::disconnect("Connection timed out")).await;
                     debug!("client {client_id} idle for {idle_timeout}s; disconnecting");
                     break;
                 }
@@ -3763,9 +3763,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                         let _ = send(
                             &tx,
                             &state,
-                            &packets::disconnect(
-                                "Your client is sending too many requests",
-                            ),
+                            &packets::disconnect("Your client is sending too many requests"),
                         )
                         .await;
                         break;
@@ -3846,20 +3844,10 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     admitted = true;
                     counted_slot = true;
                 } else if let Some((ticket, position)) = state.admission.enqueue(client_id) {
-                    info!(
-                        "player {name} was put into the connection queue at position {position}"
-                    );
-                    let _ = send(
-                        &tx,
-                        &state,
-                        &packets::queue_packet(position as i32),
-                    )
-                    .await;
+                    info!("player {name} was put into the connection queue at position {position}");
+                    let _ = send(&tx, &state, &packets::queue_packet(position as i32)).await;
                     loop {
-                        if ticket
-                            .admitted
-                            .load(std::sync::atomic::Ordering::Acquire)
-                        {
+                        if ticket.admitted.load(std::sync::atomic::Ordering::Acquire) {
                             admitted = true;
                             counted_slot = true;
                             break;
@@ -3868,27 +3856,18 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                             state.admission.remove(client_id);
                             break;
                         }
-                        let _ = tokio::time::timeout(
-                            Duration::from_secs(1),
-                            ticket.notify.notified(),
-                        )
-                        .await;
-                        if ticket
-                            .admitted
-                            .load(std::sync::atomic::Ordering::Acquire)
-                        {
+                        let _ =
+                            tokio::time::timeout(Duration::from_secs(1), ticket.notify.notified())
+                                .await;
+                        if ticket.admitted.load(std::sync::atomic::Ordering::Acquire) {
                             admitted = true;
                             counted_slot = true;
                             break;
                         }
                         if let Some(position) = state.admission.position(client_id) {
-                            if send(
-                                &tx,
-                                &state,
-                                &packets::queue_packet(position as i32),
-                            )
-                            .await
-                            .is_err()
+                            if send(&tx, &state, &packets::queue_packet(position as i32))
+                                .await
+                                .is_err()
                             {
                                 state.admission.remove(client_id);
                                 break;
@@ -4107,9 +4086,6 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     debug!("client {client_id} sent a block interaction before playing");
                     continue;
                 };
-                if !crate::commands::player_has_privilege(&handle, "build") {
-                    continue;
-                }
                 let Some(action) = client.block_place_or_break.as_ref() else {
                     continue;
                 };
@@ -4118,35 +4094,27 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     action.y.unwrap_or(0),
                     action.z.unwrap_or(0),
                 );
+                // `HandleBlockPlaceOrBreak`: spectators are ignored, every
+                // other refusal reverts the client and shows vanilla's
+                // in-game error (e.g. "It belongs to Trader").
                 let game_mode = handle.game_mode();
-                if game_mode == 0 || game_mode == 3 {
+                if game_mode == 3 {
+                    continue;
+                }
+                if let Some(error) = block_access_error(&state, &handle, pos) {
+                    revert_block_interactions(&tx, &state, pos).await?;
+                    send(&tx, &state, &error).await?;
                     continue;
                 }
                 match action.mode.unwrap_or(0) {
                     0 => {
-                        if !claim_allows(&state, &handle, pos, crate::claims::BUILD_OR_BREAK) {
-                            let current = current_block_id(&state, pos);
-                            send_block(&tx, &state, pos.0, pos.1, pos.2, current).await?;
-                            send(
-                                &tx,
-                                &state,
-                                &packets::chat_line(
-                                    "You don't have permission to break blocks in this claim.",
-                                    0,
-                                    4,
-                                ),
-                            )
-                            .await?;
-                            continue;
-                        }
                         if try_reinforcement_item_interaction(&state, &handle, pos, true) {
                             continue;
                         }
                         // Breaking the pulverizer's invisible top block acts on
                         // its base so drops and station contents are handled.
                         let mut pos = pos;
-                        if let Some(controller) =
-                            crate::blocks::multiblock_controller(&state, pos)
+                        if let Some(controller) = crate::blocks::multiblock_controller(&state, pos)
                         {
                             pos = controller;
                         }
@@ -4530,21 +4498,6 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                         );
                     }
                     1 => {
-                        if !claim_allows(&state, &handle, pos, crate::claims::BUILD_OR_BREAK) {
-                            let current = current_block_id(&state, pos);
-                            send_block(&tx, &state, pos.0, pos.1, pos.2, current).await?;
-                            send(
-                                &tx,
-                                &state,
-                                &packets::chat_line(
-                                    "You don't have permission to place blocks in this claim.",
-                                    0,
-                                    4,
-                                ),
-                            )
-                            .await?;
-                            continue;
-                        }
                         let place_id = handle.inventory().active_block_id();
                         if let (Some(assets), Some(id)) = (state.assets.as_deref(), place_id) {
                             // Vanilla `BlockSupportBeam.TryPlaceBlock` returns
@@ -4600,12 +4553,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                             .and_then(|assets| assets.block(id))
                                             .and_then(|block| block.code.clone())
                                         {
-                                            state.block_log.placed(
-                                                &handle.name,
-                                                &code,
-                                                None,
-                                                pos,
-                                            );
+                                            state.block_log.placed(&handle.name, &code, None, pos);
                                         }
                                     }
                                     if game_mode == 1 {
@@ -4627,12 +4575,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                         }
                                         _ => "Cannot place decor here.",
                                     };
-                                    send(
-                                        &tx,
-                                        &state,
-                                        &packets::chat_line(message, 0, 4),
-                                    )
-                                    .await?;
+                                    send(&tx, &state, &packets::chat_line(message, 0, 4)).await?;
                                     continue;
                                 }
                                 crate::blocks::DecorPlaceResult::NotDecor => {}
@@ -4881,15 +4824,11 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                         }
                     }
                     2 => {
-                        if !claim_allows(&state, &handle, pos, crate::claims::BUILD_OR_BREAK) {
-                            continue;
-                        }
                         // Decor break: remove the decor on the selected face
                         // (including chisel/microblock decor) and broadcast
                         // the new chunk decor dictionary / block entity.
                         let face = action.on_block_face.unwrap_or(0).clamp(0, 5);
-                        let removed =
-                            crate::blocks::break_decor_face(&state, pos, face);
+                        let removed = crate::blocks::break_decor_face(&state, pos, face);
                         if !removed.is_empty() {
                             debug!(
                                 "client {client_id} broke {} decor(s) at {}/{}/{} face {face}",
@@ -5076,10 +5015,10 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                         if let Some(selection) = parsed {
                             if selection.did_select {
                                 if let Some(player) = player.as_ref() {
-                                    let mut selected_class = selection
-                                        .character_class
-                                        .clone()
-                                        .unwrap_or_else(|| state.classes.default_code().to_string());
+                                    let mut selected_class =
+                                        selection.character_class.clone().unwrap_or_else(|| {
+                                            state.classes.default_code().to_string()
+                                        });
                                     if state.classes.class(&selected_class).is_none() {
                                         selected_class = state.classes.default_code().to_string();
                                     }
@@ -5154,13 +5093,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                     continue;
                 }
                 if custom.channel_id == Some(crate::auction::AUCTION_CHANNEL) {
-                    handle_auction_packet(
-                        &tx,
-                        &state,
-                        &handle,
-                        custom.data.as_deref(),
-                    )
-                    .await?;
+                    handle_auction_packet(&tx, &state, &handle, custom.data.as_deref()).await?;
                     continue;
                 }
                 if custom.channel_id == Some(crate::teleporters::TP_CHANNEL) {
@@ -6425,11 +6358,9 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                         take_slot(&state, inventory, kind, slot)
                                     });
                                     if let Some(stack) = taken {
-                                        if let Some(leftover) =
-                                            insert_stack_into_trader_cart(
-                                                &state, &handle, entity_id, stack,
-                                            )
-                                        {
+                                        if let Some(leftover) = insert_stack_into_trader_cart(
+                                            &state, &handle, entity_id, stack,
+                                        ) {
                                             handle.with_inventory(|inventory| {
                                                 set_slot(
                                                     &state,
@@ -6469,20 +6400,14 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                         if stack.stack_size.unwrap_or(0) <= 0 {
                                             break;
                                         }
-                                        if !claim_allows(
-                                            &state,
-                                            &handle,
-                                            pos,
-                                            crate::claims::USE,
-                                        ) {
+                                        if !claim_allows(&state, &handle, pos, crate::claims::USE) {
                                             continue;
                                         }
                                         if state.stations.inventory(pos).is_none() {
                                             continue;
                                         }
-                                        stack = match insert_stack_into_station(
-                                            &state, pos, stack,
-                                        ) {
+                                        stack = match insert_stack_into_station(&state, pos, stack)
+                                        {
                                             Some(rest) => rest,
                                             None => {
                                                 changed_stations.push(pos);
@@ -6493,19 +6418,11 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                         changed_stations.push(pos);
                                     }
                                     let leftover = handle.with_inventory(|inventory| {
-                                        transfer_stack_to_player(
-                                            &state, inventory, stack, kind,
-                                        )
+                                        transfer_stack_to_player(&state, inventory, stack, kind)
                                     });
                                     if let Some(leftover) = leftover {
                                         handle.with_inventory(|inventory| {
-                                            set_slot(
-                                                &state,
-                                                inventory,
-                                                kind,
-                                                slot,
-                                                Some(leftover),
-                                            );
+                                            set_slot(&state, inventory, kind, slot, Some(leftover));
                                         });
                                     }
                                 }
@@ -7449,8 +7366,8 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
             .filter(|stack| !stack_is_empty(stack));
         if let Some(held) = held {
             handle.with_inventory(|inventory| inventory.mouse[0] = None);
-            let leftover = handle
-                .with_inventory(|inventory| add_to_inventory(&state, inventory, held));
+            let leftover =
+                handle.with_inventory(|inventory| add_to_inventory(&state, inventory, held));
             if let Some(leftover) = leftover {
                 spawn_player_drop(&state, &handle, leftover);
             }
@@ -7474,10 +7391,9 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
         let leave_message = handle
             .take_leave_message()
             .unwrap_or_else(|| format!("{} left the game", handle.name));
-        state.world.broadcast(
-            &packets::chat_line(&leave_message, 0, 7),
-            None,
-        );
+        state
+            .world
+            .broadcast(&packets::chat_line(&leave_message, 0, 7), None);
     }
     if outbound.overflowed() {
         debug!("client {client_id} disconnected: outbound queue overflow (slow peer)");
@@ -7646,6 +7562,55 @@ pub(crate) fn default_surface_block_id(state: &ServerState) -> i32 {
         .unwrap_or(1)
 }
 
+/// `WorldMap.TestBlockAccess(player, pos, BuildOrBreak)` as
+/// `HandleBlockPlaceOrBreak` runs it: the in-game error to send when the
+/// player may not build or break at `pos`.
+pub(crate) fn block_access_error(
+    state: &ServerState,
+    player: &PlayerHandle,
+    pos: (i32, i32, i32),
+) -> Option<proto::Server> {
+    let group_uids = state
+        .groups
+        .groups_for(&player.uid)
+        .iter()
+        .map(|group| group.uid)
+        .collect();
+    let who = crate::claims::Accessor::of(player, group_uids);
+    let denied = crate::claims::test_block_access(
+        &state.world.all_claims(),
+        &who,
+        pos,
+        crate::claims::BUILD_OR_BREAK,
+    )
+    .err()?;
+    let (code, param) = denied.build_error();
+    Some(packets::ingame_error_lang(&code, &[param]))
+}
+
+/// `RevertBlockInteractions`: resend the block and its north, east, south,
+/// up and down neighbours (vanilla skips west) so the client drops its
+/// predicted break or placement.
+async fn revert_block_interactions(
+    tx: &Arc<OutboundQueue>,
+    state: &ServerState,
+    pos: (i32, i32, i32),
+) -> Result<()> {
+    for (dx, dy, dz) in [
+        (0, 0, 0),
+        (0, 0, -1),
+        (1, 0, 0),
+        (0, 0, 1),
+        (0, 1, 0),
+        (0, -1, 0),
+    ] {
+        let at = (pos.0 + dx, pos.1 + dy, pos.2 + dz);
+        let current = current_block_id(state, at);
+        send_block(tx, state, at.0, at.1, at.2, current).await?;
+    }
+    Ok(())
+}
+
 /// Current block id for a position known to the server. Flat terrain above
 /// ground is air; edits always win over the generated default.
 pub(crate) fn claim_allows(
@@ -7660,14 +7625,7 @@ pub(crate) fn claim_allows(
         .iter()
         .map(|group| group.uid)
         .collect();
-    crate::claims::can_access(
-        state.config.land_claims,
-        &state.world.all_claims(),
-        player,
-        &group_uids,
-        pos,
-        flag,
-    )
+    crate::claims::can_access(&state.world.all_claims(), player, &group_uids, pos, flag)
 }
 
 /// Block entities placed by runtime schematic pastes, with the class of the
@@ -7730,13 +7688,7 @@ fn put_stack(
             let moved = size.min(max);
             let mut placed = stack.clone();
             placed.stack_size = Some(moved);
-            set_slot(
-                state,
-                inventory,
-                target_kind,
-                target_slot,
-                Some(placed),
-            );
+            set_slot(state, inventory, target_kind, target_slot, Some(placed));
             (size > moved).then(|| {
                 let mut rest = stack;
                 rest.stack_size = Some(size - moved);
@@ -7817,8 +7769,7 @@ fn slot_suitability(
                 1.0
             };
             if target.slot >= BACKPACK_SLOTS as i32 {
-                if let Some((bag_index, _)) =
-                    backpack_slot_location(state, inventory, target.slot)
+                if let Some((bag_index, _)) = backpack_slot_location(state, inventory, target.slot)
                 {
                     if let Some(bag) = inventory.backpack.get(bag_index).and_then(Option::as_ref) {
                         let bag_flags = bag_storage_flags(state, bag);
@@ -7828,25 +7779,21 @@ fn slot_suitability(
                     }
                 }
             }
-            let equipment_bonus = if target.slot < BACKPACK_SLOTS as i32
-                && item_flags & STORAGE_BACKPACK != 0
-            {
-                2.0
-            } else {
-                0.0
-            };
+            let equipment_bonus =
+                if target.slot < BACKPACK_SLOTS as i32 && item_flags & STORAGE_BACKPACK != 0 {
+                    2.0
+                } else {
+                    0.0
+                };
             // `InventoryPlayerBackpacks.GetSuitability` adds +1 for an
             // `InventoryGeneric` source holding a non-tool item. Opening a
             // chest therefore prefers the backpack before empty hotbar slots.
-            let generic_bonus = if source_kind == "station"
-                && !item_has_tool(state, source_stack)
-            {
+            let generic_bonus = if source_kind == "station" && !item_has_tool(state, source_stack) {
                 1.0
             } else {
                 0.0
             };
-            (1.0 + equipment_bonus + generic_bonus + if is_merge { 3.0 } else { 1.0 })
-                * multiplier
+            (1.0 + equipment_bonus + generic_bonus + if is_merge { 3.0 } else { 1.0 }) * multiplier
         }
         _ => 1.0 + if is_merge { 3.0 } else { 1.0 },
     }
@@ -7887,14 +7834,7 @@ fn best_suited_slot(
                 }
                 (
                     true,
-                    slot_suitability(
-                        state,
-                        inventory,
-                        source_kind,
-                        source_stack,
-                        target,
-                        true,
-                    ),
+                    slot_suitability(state, inventory, source_kind, source_stack, target, true),
                 )
             }
             None => {
@@ -7903,14 +7843,7 @@ fn best_suited_slot(
                 }
                 (
                     false,
-                    slot_suitability(
-                        state,
-                        inventory,
-                        source_kind,
-                        source_stack,
-                        target,
-                        false,
-                    ),
+                    slot_suitability(state, inventory, source_kind, source_stack, target, false),
                 )
             }
         };
@@ -8196,9 +8129,7 @@ fn activate_player_slot(
             }
             (Some(mouse), Some(target)) => {
                 let max = slot_max_stack(state, kind, slot, &target);
-                if same_stack(&mouse, &target)
-                    && target.stack_size.unwrap_or(0) < max
-                {
+                if same_stack(&mouse, &target) && target.stack_size.unwrap_or(0) < max {
                     let mut merged = target.clone();
                     merged.stack_size = Some(target.stack_size.unwrap_or(0) + 1);
                     set_slot(state, inventory, kind, slot, Some(merged));
@@ -8230,40 +8161,21 @@ fn activate_player_slot(
                             && target.stack_size.unwrap_or(0)
                                 < slot_max_stack(state, kind, slot, target)
                     });
-                    if (target.is_none()
-                        && slot_accepts_stack(state, inventory, kind, slot, mouse))
+                    if (target.is_none() && slot_accepts_stack(state, inventory, kind, slot, mouse))
                         || can_merge
                     {
-                        let moved = move_between(
-                            state,
-                            inventory,
-                            "mouse",
-                            0,
-                            kind,
-                            slot,
-                            1,
-                            false,
-                        );
+                        let moved =
+                            move_between(state, inventory, "mouse", 0, kind, slot, 1, false);
                         changed |= moved;
                     }
                 }
             } else if let Some(target) = target.as_ref() {
                 let can_merge = mouse.as_ref().is_none_or(|mouse| {
                     same_stack(mouse, target)
-                        && mouse.stack_size.unwrap_or(0)
-                            < max_stack_size(state, target)
+                        && mouse.stack_size.unwrap_or(0) < max_stack_size(state, target)
                 });
                 if can_merge {
-                    let moved = move_between(
-                        state,
-                        inventory,
-                        kind,
-                        slot,
-                        "mouse",
-                        0,
-                        1,
-                        false,
-                    );
+                    let moved = move_between(state, inventory, kind, slot, "mouse", 0, 1, false);
                     changed |= moved;
                 }
             }
@@ -8300,9 +8212,7 @@ fn activate_player_slot(
             }
             (Some(mouse), Some(target)) => {
                 let max = slot_max_stack(state, kind, slot, &target);
-                if same_stack(&mouse, &target)
-                    && target.stack_size.unwrap_or(0) < max
-                {
+                if same_stack(&mouse, &target) && target.stack_size.unwrap_or(0) < max {
                     let room = max - target.stack_size.unwrap_or(0);
                     let moved = room.min(mouse.stack_size.unwrap_or(0));
                     if moved > 0 {
@@ -8487,19 +8397,6 @@ fn give_craft_return(
     }
 }
 
-/// Small deterministic velocity similar to vanilla's random item drop jitter.
-fn drop_jitter(pos: (i32, i32, i32), salt: i32, axis: i32) -> f64 {
-    let mut hash = (pos.0 as u32).wrapping_mul(0x9e37_79b1)
-        ^ (pos.1 as u32).wrapping_mul(0x85eb_ca6b)
-        ^ (pos.2 as u32).wrapping_mul(0xc2b2_ae35)
-        ^ (salt as u32).wrapping_mul(0x27d4_eb2f)
-        ^ (axis as u32).wrapping_mul(0x1656_67b1);
-    hash ^= hash >> 15;
-    hash = hash.wrapping_mul(0x2c1b_3c6d);
-    hash ^= hash >> 12;
-    ((hash & 0xffff) as f64 / 65_535.0 - 0.5) * 0.12
-}
-
 pub(crate) fn block_drop_stacks(state: &ServerState, block_id: i32) -> Vec<proto::ItemStack> {
     block_drop_stacks_with_tool(state, block_id, None)
 }
@@ -8617,8 +8514,7 @@ fn tree_block_info(
 /// `NoChop`. Vanilla stops walking at that branch, so a tree leaning over water
 /// does not fell its whole canopy into the lake.
 fn fruit_branch_no_chop(state: &ServerState, info: &TreeBlockInfo, pos: (i32, i32, i32)) -> bool {
-    if info.blockclass != "BlockDynamicTreeBranch" && !info.blockclass.contains("FruitTreeBranch")
-    {
+    if info.blockclass != "BlockDynamicTreeBranch" && !info.blockclass.contains("FruitTreeBranch") {
         return false;
     }
     let Some(data) = state.world.official_block_entity_data(pos) else {
@@ -9242,7 +9138,9 @@ async fn grant_block_drops_scaled(
         Some((drops, _)) => drops,
         None => crate::extra::block_break_drops(state, pos)
             .or_else(|| crate::extra::loot_vessel_drops(state, player, block_id))
-            .unwrap_or_else(|| block_drop_stacks_with_tool(state, block_id, held_tool(state, player))),
+            .unwrap_or_else(|| {
+                block_drop_stacks_with_tool(state, block_id, held_tool(state, player))
+            }),
     };
     if drops.is_empty() {
         return Ok(());
@@ -9311,11 +9209,7 @@ async fn grant_block_drops_scaled(
             for _ in 0..count {
                 let mut piece = stack.clone();
                 piece.stack_size = Some(1);
-                let motion = (
-                    drop_jitter(pos, salt, 0),
-                    drop_jitter(pos, salt, 1),
-                    drop_jitter(pos, salt, 2),
-                );
+                let motion = crate::item_entities::default_item_velocity();
                 salt = salt.wrapping_add(1);
                 let outcome = state.entities.spawn_item_unmerged(piece, base, motion);
                 state.metrics.item_spawns.fetch_add(1, Ordering::Relaxed);
@@ -10193,8 +10087,7 @@ fn held_bag_is_empty(stack: &proto::ItemStack) -> bool {
     let Ok(tree) = decode_stack_attributes(stack) else {
         return true;
     };
-    let Some((_, treeattr::Attr::Tree(backpack))) =
-        tree.iter().find(|(key, _)| key == "backpack")
+    let Some((_, treeattr::Attr::Tree(backpack))) = tree.iter().find(|(key, _)| key == "backpack")
     else {
         return true;
     };
@@ -10257,12 +10150,7 @@ fn slot_storage_flags(
 
 /// Slot-specific stack cap. Only bag equipment slots override the item's own
 /// max stack size (`ItemSlotBackpack.MaxSlotStackSize == 1`).
-fn slot_max_stack(
-    state: &ServerState,
-    kind: &str,
-    slot: i32,
-    stack: &proto::ItemStack,
-) -> i32 {
+fn slot_max_stack(state: &ServerState, kind: &str, slot: i32, stack: &proto::ItemStack) -> i32 {
     let max = max_stack_size(state, stack);
     if kind == "backpack" && (0..BACKPACK_SLOTS as i32).contains(&slot) {
         max.min(1)
@@ -10309,9 +10197,7 @@ fn slots_can_flip(
     let first = slot_stack(state, inventory, first_kind, first_slot);
     let second = slot_stack(state, inventory, second_kind, second_slot);
     if let Some(stack) = first.as_ref() {
-        if stack.stack_size.unwrap_or(0)
-            > slot_max_stack(state, second_kind, second_slot, stack)
-        {
+        if stack.stack_size.unwrap_or(0) > slot_max_stack(state, second_kind, second_slot, stack) {
             return false;
         }
         if !slot_accepts_stack(state, inventory, second_kind, second_slot, stack) {
@@ -10527,7 +10413,10 @@ pub(crate) fn stack_liquid_content(stack: &proto::ItemStack) -> Option<proto::It
     })
 }
 
-pub(crate) fn set_stack_liquid_content(stack: &mut proto::ItemStack, content: Option<proto::ItemStack>) {
+pub(crate) fn set_stack_liquid_content(
+    stack: &mut proto::ItemStack,
+    content: Option<proto::ItemStack>,
+) {
     let mut tree = decode_stack_attributes(stack).unwrap_or_default();
     tree.retain(|(key, _)| key != "contents");
     if let Some(content) = content {
@@ -13103,9 +12992,7 @@ pub(crate) fn ensure_station_for_block(
                 }
             }
         }
-        state
-            .stations
-            .ensure_block(pos, "WildFruitingBush", code);
+        state.stations.ensure_block(pos, "WildFruitingBush", code);
         return Some(kind);
     }
     if code.starts_with("smallberrybush-") || code.starts_with("bigberrybush-") {
@@ -13431,11 +13318,7 @@ pub(crate) fn give_station_stack(
 
 /// `EntityBlockFalling.DropItems`: a falling block that could not be placed
 /// drops its configured block drops at the final position.
-pub(crate) fn drop_falling_block_items(
-    state: &ServerState,
-    pos: (i32, i32, i32),
-    block_id: i32,
-) {
+pub(crate) fn drop_falling_block_items(state: &ServerState, pos: (i32, i32, i32), block_id: i32) {
     if !state.config.item_drops {
         return;
     }
@@ -13894,9 +13777,7 @@ async fn handle_station_activate(
                                 per_player_take_stack(state, player, pos, slot, 1)
                             {
                                 taken.stack_size = Some(1);
-                                player.with_inventory(|inventory| {
-                                    inventory.mouse_set(Some(taken))
-                                });
+                                player.with_inventory(|inventory| inventory.mouse_set(Some(taken)));
                                 moved = 1;
                             }
                         }
@@ -13909,9 +13790,7 @@ async fn handle_station_activate(
                             let max = max_stack_size(state, &mouse);
                             if mouse.stack_size.unwrap_or(0) < max {
                                 mouse.stack_size = Some(mouse.stack_size.unwrap_or(0) + 1);
-                                player.with_inventory(|inventory| {
-                                    inventory.mouse_set(Some(mouse))
-                                });
+                                player.with_inventory(|inventory| inventory.mouse_set(Some(mouse)));
                                 moved = 1;
                             }
                         }
@@ -14061,8 +13940,7 @@ async fn handle_station_activate(
                                 });
                             }
                             Some(target_stack) if same_stack(target_stack, &mouse_stack) => {
-                                let max =
-                                    station_slot_max_stack(state, pos, slot, target_stack);
+                                let max = station_slot_max_stack(state, pos, slot, target_stack);
                                 if target_stack.stack_size.unwrap_or(0) < max {
                                     target_stack.stack_size =
                                         Some(target_stack.stack_size.unwrap_or(0) + 1);
@@ -15669,7 +15547,9 @@ pub(crate) fn refresh_coal_pile(state: &ServerState, pos: (i32, i32, i32)) {
         .stations
         .station(pos)
         .filter(|station| station.data().kind == crate::stations::StationKind::CoalPile)
-        .map_or(0, |station| crate::stations::coal_pile_layers(&station.data()));
+        .map_or(0, |station| {
+            crate::stations::coal_pile_layers(&station.data())
+        });
     state.world.set_coal_pile_layers(pos, layers);
     if layers > 0 {
         broadcast_station(state, pos, None);
@@ -15705,7 +15585,9 @@ fn coal_pile_layer_count(state: &ServerState, pos: (i32, i32, i32)) -> i32 {
         .stations
         .station(pos)
         .filter(|station| station.data().kind == crate::stations::StationKind::CoalPile)
-        .map_or(0, |station| crate::stations::coal_pile_layers(&station.data()).min(8))
+        .map_or(0, |station| {
+            crate::stations::coal_pile_layers(&station.data()).min(8)
+        })
 }
 
 /// `Block.Replaceable` with air counting as fully replaceable.
@@ -15792,10 +15674,12 @@ fn try_coal_pile_partial_collapse(
         return false;
     }
     let replaceable_beneath = block_replaceable_at(state, (pos.0, pos.1 - 1, pos.2)) > 6000;
-    let replaceable_sideways = [(0, -1), (1, 0), (0, 1), (-1, 0)].into_iter().any(|(dx, dz)| {
-        block_replaceable_at(state, (pos.0 + dx, pos.1, pos.2 + dz)) >= 6000
-            && block_replaceable_at(state, (pos.0 + dx, pos.1 - 1, pos.2 + dz)) >= 6000
-    });
+    let replaceable_sideways = [(0, -1), (1, 0), (0, 1), (-1, 0)]
+        .into_iter()
+        .any(|(dx, dz)| {
+            block_replaceable_at(state, (pos.0 + dx, pos.1, pos.2 + dz)) >= 6000
+                && block_replaceable_at(state, (pos.0 + dx, pos.1 - 1, pos.2 + dz)) >= 6000
+        });
     if !(replaceable_beneath || replaceable_sideways) || state.generic.falling_at(pos) {
         return false;
     }
@@ -16055,7 +15939,9 @@ async fn construct_coal_pile(
     };
     let creative = player.game_mode() == 2;
     let count = if creative {
-        held.stack_size.unwrap_or(1).min(crate::stations::COAL_PILE_MAX_STACK)
+        held.stack_size
+            .unwrap_or(1)
+            .min(crate::stations::COAL_PILE_MAX_STACK)
     } else {
         crate::stations::COAL_PILE_TAKE_QUANTITY.min(held.stack_size.unwrap_or(0))
     };
@@ -16144,7 +16030,10 @@ fn item_pile_player_interact<'a>(
             return coal_pile_player_interact(state, player, above).await;
         }
         let held = player.inventory().active_stack().cloned();
-        let own = pile.as_ref().and_then(|stack| stack.stack_size).unwrap_or(0);
+        let own = pile
+            .as_ref()
+            .and_then(|stack| stack.stack_size)
+            .unwrap_or(0);
         let equal = match (held.as_ref(), pile.as_ref()) {
             (Some(held), Some(pile)) => same_stack(held, pile),
             _ => false,
@@ -16154,8 +16043,11 @@ fn item_pile_player_interact<'a>(
         }
         if shift && own >= crate::stations::COAL_PILE_MAX_STACK {
             let block = crate::blocks::effective_block_id(state, pos);
-            if !block_is_replaceable_by(state, crate::blocks::effective_block_id(state, above), block)
-            {
+            if !block_is_replaceable_by(
+                state,
+                crate::blocks::effective_block_id(state, above),
+                block,
+            ) {
                 return Ok(false);
             }
             state.world.set_block(above, block);
@@ -19388,7 +19280,11 @@ fn try_cheese_block_interaction(
     true
 }
 
-pub(crate) fn item_stack_by_code(state: &ServerState, code: &str, size: i32) -> Option<proto::ItemStack> {
+pub(crate) fn item_stack_by_code(
+    state: &ServerState,
+    code: &str,
+    size: i32,
+) -> Option<proto::ItemStack> {
     let assets = state.assets.as_deref()?;
     if let Some(item) = assets.item_by_code(code) {
         return Some(proto::ItemStack {
@@ -22691,11 +22587,7 @@ async fn try_station_interaction(
                     .station(pos)
                     .map(|station| crate::extra::stored_tree(&station.data()))
                     .unwrap_or_default();
-                crate::extra::tree_set(
-                    &mut tree,
-                    "color",
-                    crate::treeattr::Attr::Int(color),
-                );
+                crate::extra::tree_set(&mut tree, "color", crate::treeattr::Attr::Int(color));
                 state.stations.with_station_data(pos, |data| {
                     data.extra = crate::treeattr::encode(&tree);
                     data.dirty = true;
@@ -22714,7 +22606,9 @@ async fn try_station_interaction(
         }
     }
     match kind {
-        crate::stations::StationKind::CoalPile => coal_pile_player_interact(state, player, pos).await,
+        crate::stations::StationKind::CoalPile => {
+            coal_pile_player_interact(state, player, pos).await
+        }
         crate::stations::StationKind::Anvil => try_anvil_interaction(state, player, pos).await,
         crate::stations::StationKind::AnvilPart => {
             try_anvilpart_interaction(state, player, pos).await
@@ -24254,10 +24148,7 @@ fn try_pickup_boat(state: &ServerState, player: &PlayerHandle, entity_id: i64) -
     true
 }
 
-fn boat_deconstruct_drops(
-    state: &ServerState,
-    code: &str,
-) -> Option<Vec<proto::ItemStack>> {
+fn boat_deconstruct_drops(state: &ServerState, code: &str) -> Option<Vec<proto::ItemStack>> {
     let assets = state.assets.as_deref()?;
     let definition = assets.entity_by_code(code)?;
     if definition.class.as_deref() != Some("EntityBoat") {
@@ -24328,12 +24219,10 @@ fn held_is_entity_deconstruct_tool(state: &ServerState, item_id: i32) -> bool {
             .code
             .as_deref()
             .is_some_and(|code| code == "EntityDeconstructTool")
-    }) || item.code.as_deref().is_some_and(|code| {
-        code.rsplit(':')
-            .next()
-            .unwrap_or(code)
-            .starts_with("saw")
-    })
+    }) || item
+        .code
+        .as_deref()
+        .is_some_and(|code| code.rsplit(':').next().unwrap_or(code).starts_with("saw"))
 }
 
 /// `CollectibleBehaviorEntityDeconstructTool.OnHeldInteractStop`: after six
@@ -25375,9 +25264,7 @@ fn handle_entity_packet(state: &ServerState, player: &PlayerHandle, packet: &pro
             match packet_id {
                 7..=9 => {
                     if let Some(data) = packet.data.as_ref() {
-                        handle_trader_inventory_packet(
-                            state, player, entity_id, packet_id, data,
-                        );
+                        handle_trader_inventory_packet(state, player, entity_id, packet_id, data);
                     }
                     return;
                 }
@@ -25756,10 +25643,7 @@ fn trader_inventory_id(entity_id: i64) -> String {
 }
 
 fn trader_entity_from_inventory(inventory_id: &str) -> Option<i64> {
-    inventory_id
-        .strip_prefix("traderInv-")?
-        .parse::<i64>()
-        .ok()
+    inventory_id.strip_prefix("traderInv-")?.parse::<i64>().ok()
 }
 
 #[derive(Clone, Copy)]
@@ -25780,11 +25664,7 @@ fn player_kind_static(kind: &str) -> Option<&'static str> {
     }
 }
 
-fn resolve_trader_slot(
-    uid: &str,
-    inventory_id: Option<&str>,
-    slot: i32,
-) -> Option<TraderSlotRef> {
+fn resolve_trader_slot(uid: &str, inventory_id: Option<&str>, slot: i32) -> Option<TraderSlotRef> {
     let inventory_id = inventory_id?;
     if trader_entity_from_inventory(inventory_id).is_some() {
         return (0..SavedTraderSlots::COUNT as i32)
@@ -25844,8 +25724,7 @@ fn trader_accepts(
     let Some(assets) = state.assets.as_deref() else {
         return false;
     };
-    if item_storage_flags(state, stack) & SURVIVAL_STORAGE == 0 || !held_bag_is_empty(stack)
-    {
+    if item_storage_flags(state, stack) & SURVIVAL_STORAGE == 0 || !held_bag_is_empty(stack) {
         return false;
     }
     crate::trading::is_trader_interested_in(inventory, assets, stack)
@@ -25904,9 +25783,7 @@ fn broadcast_trader_inventory(
         state.config.compress_packets(),
     )
     .into();
-    state
-        .world
-        .broadcast_around(position, 96.0, frame, None);
+    state.world.broadcast_around(position, 96.0, frame, None);
 }
 
 fn close_trader_for_player(state: &ServerState, player: &PlayerHandle, entity_id: i64) {
@@ -26033,8 +25910,7 @@ fn handle_trader_activate(
         let mut target = trader_slot_stack(&inventory, slot);
         if shift {
             if let Some(stack) = target.take() {
-                let leftover =
-                    player.with_inventory(|inv| add_to_inventory(state, inv, stack));
+                let leftover = player.with_inventory(|inv| add_to_inventory(state, inv, stack));
                 target = leftover;
             }
         } else {
@@ -26066,8 +25942,8 @@ fn handle_trader_activate(
                             placed.stack_size = Some(moved);
                             target = Some(placed);
                             mouse_stack.stack_size = Some(size - moved);
-                            mouse = (mouse_stack.stack_size.unwrap_or(0) > 0)
-                                .then_some(mouse_stack);
+                            mouse =
+                                (mouse_stack.stack_size.unwrap_or(0) > 0).then_some(mouse_stack);
                         } else {
                             mouse = Some(mouse_stack);
                         }
@@ -26105,10 +25981,8 @@ fn handle_trader_activate(
                             .as_ref()
                             .and_then(|stack| stack.stack_size)
                             .unwrap_or(0);
-                        mouse_stack.stack_size =
-                            Some(mouse_stack.stack_size.unwrap_or(0) - moved);
-                        mouse = (mouse_stack.stack_size.unwrap_or(0) > 0)
-                            .then_some(mouse_stack);
+                        mouse_stack.stack_size = Some(mouse_stack.stack_size.unwrap_or(0) - moved);
+                        mouse = (mouse_stack.stack_size.unwrap_or(0) > 0).then_some(mouse_stack);
                     }
                 }
                 13 => {
@@ -26122,8 +25996,7 @@ fn handle_trader_activate(
                             .unwrap_or(0);
                         target_stack.stack_size =
                             Some(target_stack.stack_size.unwrap_or(0) - moved);
-                        target = (target_stack.stack_size.unwrap_or(0) > 0)
-                            .then_some(target_stack);
+                        target = (target_stack.stack_size.unwrap_or(0) > 0).then_some(target_stack);
                     }
                 }
                 _ => match (mouse.take(), target.take()) {
@@ -26463,16 +26336,16 @@ fn handle_trader_flip(
     let target_can_hold_source = match (target, &source_stack) {
         (_, None) => true,
         (TraderSlotRef::Trader(_), Some(stack)) => trader_accepts(state, &inventory, stack),
-        (TraderSlotRef::Player(kind, slot), Some(stack)) => player.with_inventory(|inv| {
-            slot_accepts_stack(state, inv, kind, slot, stack)
-        }),
+        (TraderSlotRef::Player(kind, slot), Some(stack)) => {
+            player.with_inventory(|inv| slot_accepts_stack(state, inv, kind, slot, stack))
+        }
     };
     let source_can_hold_target = match (source, &target_stack) {
         (_, None) => true,
         (TraderSlotRef::Trader(_), Some(stack)) => trader_accepts(state, &inventory, stack),
-        (TraderSlotRef::Player(kind, slot), Some(stack)) => player.with_inventory(|inv| {
-            slot_accepts_stack(state, inv, kind, slot, stack)
-        }),
+        (TraderSlotRef::Player(kind, slot), Some(stack)) => {
+            player.with_inventory(|inv| slot_accepts_stack(state, inv, kind, slot, stack))
+        }
     };
     if !target_can_hold_source || !source_can_hold_target {
         return;
@@ -26520,11 +26393,7 @@ fn player_currency_assets(state: &ServerState, player: &PlayerHandle) -> i32 {
     })
 }
 
-fn deduct_currency_from_player(
-    state: &ServerState,
-    player: &PlayerHandle,
-    mut units: i32,
-) {
+fn deduct_currency_from_player(state: &ServerState, player: &PlayerHandle, mut units: i32) {
     let Some(assets) = state.assets.as_deref() else {
         return;
     };
@@ -26628,9 +26497,7 @@ fn handle_trader_transaction(state: &ServerState, player: &PlayerHandle, entity_
     let trader_assets = crate::trading::trader_assets(assets, &inventory);
     let total_cost = crate::trading::total_cost(&inventory, assets);
     let total_gain = crate::trading::total_gain(&inventory, assets);
-    if player_assets - total_cost + total_gain < 0
-        || trader_assets + total_cost - total_gain < 0
-    {
+    if player_assets - total_cost + total_gain < 0 || trader_assets + total_cost - total_gain < 0 {
         queue_trader_contents(state, player, entity_id, &inventory);
         return;
     }
@@ -26777,7 +26644,9 @@ fn handle_trader_transaction(state: &ServerState, player: &PlayerHandle, entity_
                 set_stack_int_attribute(&mut stack, "positionZ", z);
                 set_stack_int_attribute(&mut stack, "regionX", region_x);
                 set_stack_int_attribute(&mut stack, "regionZ", region_z);
-                state.mobs.consume_structure_location((x, y, z), region_x, region_z);
+                state
+                    .mobs
+                    .consume_structure_location((x, y, z), region_x, region_z);
             }
         }
         give_station_stack(state, player, stack);
@@ -26851,7 +26720,6 @@ fn handle_trader_inventory_packet(
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // Auction house (`ModSystemAuction`)
 
@@ -26875,9 +26743,7 @@ fn send_auction_join_summary(state: &ServerState, player: &PlayerHandle) {
         if auction.seller_uid.as_deref() == Some(player.uid.as_str()) {
             match auction.state {
                 crate::auction::STATE_ACTIVE => active += 1,
-                crate::auction::STATE_SOLD | crate::auction::STATE_SOLD_RETRIEVED => {
-                    sold += 1
-                }
+                crate::auction::STATE_SOLD | crate::auction::STATE_SOLD_RETRIEVED => sold += 1,
                 crate::auction::STATE_EXPIRED => expired += 1,
                 _ => {}
             }
@@ -26958,11 +26824,7 @@ fn queue_auction_packet(
     player.outbound.push(Outbound::Frame(frame));
 }
 
-fn send_auction_slot_contents(
-    state: &ServerState,
-    player: &PlayerHandle,
-    uid: &str,
-) {
+fn send_auction_slot_contents(state: &ServerState, player: &PlayerHandle, uid: &str) {
     let stack = state
         .auctions
         .slot(uid)
@@ -26990,8 +26852,7 @@ fn send_auction_list(
     full_update: bool,
     trader_debt: f32,
 ) {
-    let data =
-        crate::auction::encode_list(auctions, removed, full_update, trader_debt);
+    let data = crate::auction::encode_list(auctions, removed, full_update, trader_debt);
     queue_auction_packet(state, player, crate::auction::LIST_MESSAGE, data);
 }
 
@@ -27003,12 +26864,7 @@ fn broadcast_auction_list(
     let data = crate::auction::encode_list(auctions, removed, false, 0.0);
     for uid in state.auctions.open_players() {
         if let Some(player) = state.world.player_by_uid(&uid) {
-            queue_auction_packet(
-                state,
-                &player,
-                crate::auction::LIST_MESSAGE,
-                data.clone(),
-            );
+            queue_auction_packet(state, &player, crate::auction::LIST_MESSAGE, data.clone());
         }
     }
 }
@@ -27024,14 +26880,8 @@ fn send_auction_response(
     price: i32,
 ) {
     let _ = at_auctioneer_entity_id;
-    let data = crate::auction::encode_response(
-        action,
-        auction_id,
-        0,
-        error_code,
-        money_received,
-        price,
-    );
+    let data =
+        crate::auction::encode_response(action, auction_id, 0, error_code, money_received, price);
     queue_auction_packet(state, player, crate::auction::RESPONSE_MESSAGE, data);
 }
 
@@ -27146,11 +26996,7 @@ async fn handle_auction_packet(
             ) {
                 Ok(outcome) => {
                     deduct_currency_from_player(state, player, outcome.total_cost);
-                    give_trader_money(
-                        state,
-                        packet.at_auctioneer_entity_id,
-                        outcome.trader_credit,
-                    );
+                    give_trader_money(state, packet.at_auctioneer_entity_id, outcome.trader_credit);
                     persist_inventory(state, player);
                     for kind in ["hotbar", "backpack", "character", "mouse"] {
                         queue_inventory_kind(state, player, kind);
@@ -27199,9 +27045,7 @@ async fn handle_auction_packet(
                         give_station_stack(state, player, stack);
                     }
                     if let Some(gears) = outcome.gears {
-                        if let (Some(assets), true) =
-                            (state.assets.as_deref(), gears > 0)
-                        {
+                        if let (Some(assets), true) = (state.assets.as_deref(), gears > 0) {
                             if let Some(stack) = crate::trading::gear_stack(assets, gears) {
                                 give_station_stack(state, player, stack);
                             }
@@ -27359,11 +27203,7 @@ async fn handle_auction_packet(
             ) {
                 Ok((auction, deposit)) => {
                     deduct_currency_from_player(state, player, deposit);
-                    give_trader_money(
-                        state,
-                        packet.at_auctioneer_entity_id,
-                        deposit,
-                    );
+                    give_trader_money(state, packet.at_auctioneer_entity_id, deposit);
                     state.auctions.set_slot(&uid, None);
                     send_auction_slot_contents(state, player, &uid);
                     persist_inventory(state, player);
@@ -27488,9 +27328,7 @@ pub(crate) fn tick_afk(state: &ServerState) {
                     player.name
                 ));
                 let frame: Arc<[u8]> = packets::frame(
-                    &packets::disconnect(
-                        "You have been kicked for being inactive for too long.",
-                    ),
+                    &packets::disconnect("You have been kicked for being inactive for too long."),
                     compress,
                 )
                 .into();
@@ -27558,8 +27396,7 @@ fn handle_auction_slot_activate(
                     } else if auction_slot_accepts(state, &mouse_stack) {
                         std::mem::swap(&mut mouse_stack, &mut target_stack);
                     }
-                    mouse = (mouse_stack.stack_size.unwrap_or(0) > 0)
-                        .then_some(mouse_stack);
+                    mouse = (mouse_stack.stack_size.unwrap_or(0) > 0).then_some(mouse_stack);
                     slot = Some(target_stack);
                 }
                 (Some(mouse_stack), None) => {
@@ -27599,10 +27436,8 @@ fn handle_auction_slot_activate(
                         .as_ref()
                         .and_then(|stack| stack.stack_size)
                         .unwrap_or(0);
-                    mouse_stack.stack_size =
-                        Some(mouse_stack.stack_size.unwrap_or(0) - moved);
-                    mouse = (mouse_stack.stack_size.unwrap_or(0) > 0)
-                        .then_some(mouse_stack);
+                    mouse_stack.stack_size = Some(mouse_stack.stack_size.unwrap_or(0) - moved);
+                    mouse = (mouse_stack.stack_size.unwrap_or(0) > 0).then_some(mouse_stack);
                 }
             }
             13 => {
@@ -27614,10 +27449,8 @@ fn handle_auction_slot_activate(
                         .as_ref()
                         .and_then(|stack| stack.stack_size)
                         .unwrap_or(0);
-                    target_stack.stack_size =
-                        Some(target_stack.stack_size.unwrap_or(0) - moved);
-                    slot = (target_stack.stack_size.unwrap_or(0) > 0)
-                        .then_some(target_stack);
+                    target_stack.stack_size = Some(target_stack.stack_size.unwrap_or(0) - moved);
+                    slot = (target_stack.stack_size.unwrap_or(0) > 0).then_some(target_stack);
                 }
             }
             _ => match (mouse.take(), slot.take()) {
@@ -27651,8 +27484,7 @@ fn handle_auction_slot_activate(
                             let moved = room.min(mouse_stack.stack_size.unwrap_or(0));
                             if moved > 0 {
                                 let mut merged = target_stack.clone();
-                                merged.stack_size =
-                                    Some(merged.stack_size.unwrap_or(0) + moved);
+                                merged.stack_size = Some(merged.stack_size.unwrap_or(0) + moved);
                                 let left = mouse_stack.stack_size.unwrap_or(0) - moved;
                                 next_slot = Some(merged);
                                 next_mouse = (left > 0).then(|| {
@@ -27719,14 +27551,10 @@ fn handle_auction_slot_move(
     ) else {
         return;
     };
-    if matches!(source, AuctionSlotRef::Auction)
-        && matches!(target, AuctionSlotRef::Auction)
-    {
+    if matches!(source, AuctionSlotRef::Auction) && matches!(target, AuctionSlotRef::Auction) {
         return;
     }
-    if !matches!(source, AuctionSlotRef::Auction)
-        && !matches!(target, AuctionSlotRef::Auction)
-    {
+    if !matches!(source, AuctionSlotRef::Auction) && !matches!(target, AuctionSlotRef::Auction) {
         return;
     }
     let mut slot = state.auctions.slot(&uid);
@@ -27740,7 +27568,11 @@ fn handle_auction_slot_move(
     };
     let requested = move_stack.quantity.unwrap_or(0);
     let size = moving.stack_size.unwrap_or(0);
-    let move_count = if requested <= 0 { size } else { requested.min(size) };
+    let move_count = if requested <= 0 {
+        size
+    } else {
+        requested.min(size)
+    };
     if move_count <= 0 {
         return;
     }
@@ -27764,16 +27596,10 @@ fn handle_auction_slot_move(
             let can_hold = player.with_inventory(|inventory| {
                 slot_accepts_stack(state, inventory, kind, index, &moved)
             });
-            let leftover = merge_trader_target(
-                state,
-                &mut target_stack,
-                moved,
-                move_count,
-                can_hold,
-            );
-            player.with_inventory(|inventory| {
-                set_slot(state, inventory, kind, index, target_stack)
-            });
+            let leftover =
+                merge_trader_target(state, &mut target_stack, moved, move_count, can_hold);
+            player
+                .with_inventory(|inventory| set_slot(state, inventory, kind, index, target_stack));
             player_kinds.push(kind);
             leftover
         }
@@ -27835,9 +27661,7 @@ fn handle_auction_slot_flip(
     ) else {
         return;
     };
-    if matches!(source, AuctionSlotRef::Auction)
-        && matches!(target, AuctionSlotRef::Auction)
-    {
+    if matches!(source, AuctionSlotRef::Auction) && matches!(target, AuctionSlotRef::Auction) {
         return;
     }
     let mut slot = state.auctions.slot(&uid);
@@ -27857,17 +27681,13 @@ fn handle_auction_slot_flip(
         (_, None) => true,
         (AuctionSlotRef::Auction, Some(stack)) => auction_slot_accepts(state, stack),
         (AuctionSlotRef::Player(kind, index), Some(stack)) => player
-            .with_inventory(|inventory| {
-                slot_accepts_stack(state, inventory, kind, index, stack)
-            }),
+            .with_inventory(|inventory| slot_accepts_stack(state, inventory, kind, index, stack)),
     };
     let source_ok = match (source, &target_stack) {
         (_, None) => true,
         (AuctionSlotRef::Auction, Some(stack)) => auction_slot_accepts(state, stack),
         (AuctionSlotRef::Player(kind, index), Some(stack)) => player
-            .with_inventory(|inventory| {
-                slot_accepts_stack(state, inventory, kind, index, stack)
-            }),
+            .with_inventory(|inventory| slot_accepts_stack(state, inventory, kind, index, stack)),
     };
     if !target_ok || !source_ok {
         return;
@@ -28615,28 +28435,22 @@ fn take_stack_for_drop(
 
 fn spawn_player_drop(state: &ServerState, player: &PlayerHandle, stack: proto::ItemStack) {
     let position = player.position();
-    let yaw = position.yaw as f64;
-    let pitch = position.pitch as f64;
-    let cos_pitch = pitch.cos();
-    let forward = (-cos_pitch * yaw.sin(), pitch.sin(), -cos_pitch * yaw.cos());
-    let spawn = Position {
-        x: position.x,
-        y: position.y + 1.2,
-        z: position.z,
-        yaw: position.yaw,
-        pitch: position.pitch,
-    };
-    // Toss the stack like the `/drop` command instead of dropping it at the
-    // player's feet. A near-zero vanilla velocity leaves the item inside the
-    // 1.5-block auto-collect radius, so it disappears back into the inventory
-    // after the one-second player-drop delay.
-    let toss = (forward.0 * 3.0, (pitch.sin() + 0.4) * 3.0, forward.2 * 3.0);
+    let (_, _, _, _, _, player_motion) = player.rotation_and_motion();
+    let (spawn, velocity) = crate::item_entities::player_drop_launch(position, player_motion);
+    // `InventoryPlayerGround.OnItemSlotModified`: stacks of at most four,
+    // each with its own small random spread.
     let mut remaining = stack.stack_size.unwrap_or(1).max(1);
     while remaining > 0 {
         let count = remaining.min(4);
         let mut piece = stack.clone();
         piece.stack_size = Some(count);
         remaining -= count;
+        let rand = crate::fruittree::rand_f64;
+        let toss = (
+            velocity.0 + (rand() - 0.5) / 60.0,
+            velocity.1 + (rand() - 0.5) / 60.0,
+            velocity.2 + (rand() - 0.5) / 60.0,
+        );
         let outcome = state.entities.spawn_item(piece, spawn.clone(), toss);
         if let Some(frame) = outcome.spawn_frame {
             state
@@ -28829,7 +28643,10 @@ fn swap_slots(
     first: i32,
     second: i32,
 ) -> bool {
-    if first == second || !slot_exists(state, inventory, kind, first) || !slot_exists(state, inventory, kind, second) {
+    if first == second
+        || !slot_exists(state, inventory, kind, first)
+        || !slot_exists(state, inventory, kind, second)
+    {
         return false;
     }
     if !slots_can_flip(state, inventory, kind, first, kind, second) {
@@ -29498,7 +29315,8 @@ async fn send_block_overrides_in_chunks(
     if !signs.is_empty() {
         send(tx, state, &packets::block_entities(signs)).await?;
     }
-    let pasted = runtime_block_entities(state, state.world.runtime_block_entities_in_chunks(chunks));
+    let pasted =
+        runtime_block_entities(state, state.world.runtime_block_entities_in_chunks(chunks));
     if !pasted.is_empty() {
         send(tx, state, &packets::block_entities(pasted)).await?;
     }
@@ -29999,11 +29817,7 @@ fn prefetch_direction(player: &PlayerHandle) -> (i32, i32) {
 /// creates a region's weather simulation from this moddata; without it a newly
 /// generated region starts from a random pattern and visibly differs from the
 /// neighbouring old regions.
-fn attach_region_weather(
-    state: &ServerState,
-    key: (i32, i32),
-    region: &mut proto::MapRegion,
-) {
+fn attach_region_weather(state: &ServerState, key: (i32, i32), region: &mut proto::MapRegion) {
     let Some(weather) = state.weather.weather_state_for(state, key.0, key.1) else {
         return;
     };
@@ -30378,7 +30192,8 @@ async fn send_flat_world_at(
                 for (tile_x, tile_z) in tiles {
                     let origin_x = tile_x * prefetch_tile;
                     let origin_z = tile_z * prefetch_tile;
-                    let mut keys = Vec::with_capacity((prefetch_tile * prefetch_tile * y_count) as usize);
+                    let mut keys =
+                        Vec::with_capacity((prefetch_tile * prefetch_tile * y_count) as usize);
                     for z in origin_z..origin_z + prefetch_tile {
                         for x in origin_x..origin_x + prefetch_tile {
                             for y in 0..y_count {
@@ -30389,9 +30204,7 @@ async fn send_flat_world_at(
                             }
                         }
                     }
-                    state
-                        .chunks
-                        .worldgen_prefetch((tile_x, tile_z), keys);
+                    state.chunks.worldgen_prefetch((tile_x, tile_z), keys);
                 }
             }
         }
@@ -30514,7 +30327,11 @@ fn class_change_policy(state: &ServerState) -> (bool, f64) {
     let Ok((tree, _)) = treeattr::decode(official.world_config()) else {
         return (false, -1.0);
     };
-    let lookup = |key: &str| tree.iter().find(|(name, _)| name == key).map(|(_, value)| value);
+    let lookup = |key: &str| {
+        tree.iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    };
     let one_free = match lookup("allowOneFreeClassChange") {
         Some(treeattr::Attr::Bool(value)) => *value,
         Some(treeattr::Attr::Int(value)) => *value != 0,
@@ -30841,12 +30658,8 @@ mod tests {
         let (state, dir) = real_asset_state("per-player-shift-full");
         let assets = state.assets.as_ref().unwrap();
         let pos = (0, 100, 0);
-        let spec = crate::stations::container_spec(
-            assets,
-            "GenericTypedContainer",
-            "chest-north",
-        )
-        .expect("chest spec");
+        let spec = crate::stations::container_spec(assets, "GenericTypedContainer", "chest-north")
+            .expect("chest spec");
         state.stations.ensure_container(pos, &spec);
         let bread = assets
             .item_by_code("bread-spelt-perfect")
@@ -30888,9 +30701,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            player
-                .inventory()
-                .mouse[0]
+            player.inventory().mouse[0]
                 .as_ref()
                 .map(|stack| (stack.item_id, stack.stack_size)),
             Some((Some(stone), Some(7))),
@@ -30907,18 +30718,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            player
-                .inventory()
-                .hotbar[0]
+            player.inventory().hotbar[0]
                 .as_ref()
                 .map(|stack| (stack.item_id, stack.stack_size)),
             Some((Some(bread), Some(5)))
         );
         assert_eq!(per_player_remaining(&state, &player, pos, 0), 0);
         assert_eq!(
-            player
-                .inventory()
-                .mouse[0]
+            player.inventory().mouse[0]
                 .as_ref()
                 .and_then(|stack| stack.stack_size),
             Some(7)
@@ -33603,7 +33410,9 @@ mod tests {
         assert!(!state
             .generic
             .mount_boat_seat(spawned.entity_id, &third, &state, 0));
-        assert!(state.generic.dismount_boat(second.client_id, &second, &state));
+        assert!(state
+            .generic
+            .dismount_boat(second.client_id, &second, &state));
         assert!(state.generic.boat_has_occupants(spawned.entity_id));
         assert!(state.generic.dismount_boat(first.client_id, &first, &state));
         assert!(!state.generic.boat_has_occupants(spawned.entity_id));
@@ -33671,8 +33480,15 @@ mod tests {
         .encode_to_vec()
     }
 
-    fn bag_contents_of(state: &ServerState, entity_id: i64, slot: usize) -> Vec<Option<proto::ItemStack>> {
-        let bag = state.generic.wearable_at(entity_id, slot).expect("attached bag");
+    fn bag_contents_of(
+        state: &ServerState,
+        entity_id: i64,
+        slot: usize,
+    ) -> Vec<Option<proto::ItemStack>> {
+        let bag = state
+            .generic
+            .wearable_at(entity_id, slot)
+            .expect("attached bag");
         attached_bags::bag_contents(state, &bag)
     }
 
@@ -33740,7 +33556,9 @@ mod tests {
             Some(&right),
         );
         assert_eq!(
-            player.inventory().mouse[0].as_ref().and_then(|s| s.stack_size),
+            player.inventory().mouse[0]
+                .as_ref()
+                .and_then(|s| s.stack_size),
             Some(3)
         );
         assert_eq!(
@@ -33760,7 +33578,9 @@ mod tests {
             );
         }
         assert_eq!(
-            player.inventory().mouse[0].as_ref().and_then(|s| s.stack_size),
+            player.inventory().mouse[0]
+                .as_ref()
+                .and_then(|s| s.stack_size),
             Some(5)
         );
         assert!(attached_bags::can_detach(&state, entity_id, slot));
@@ -33800,7 +33620,9 @@ mod tests {
         let contents = bag_contents_of(&state, entity_id, slot);
         assert_eq!(contents[0].as_ref().and_then(|s| s.stack_size), Some(1));
         assert_eq!(
-            player.inventory().hotbar[0].as_ref().and_then(|s| s.stack_size),
+            player.inventory().hotbar[0]
+                .as_ref()
+                .and_then(|s| s.stack_size),
             Some(9)
         );
         // Shift+Ctrl: put the whole matching stack.
@@ -33966,7 +33788,9 @@ mod tests {
                 .is_none(),
             "an occupied attached seat cannot be removed"
         );
-        assert!(state.generic.dismount_boat(second.client_id, &second, &state));
+        assert!(state
+            .generic
+            .dismount_boat(second.client_id, &second, &state));
         assert!(state
             .generic
             .detach_wearable(spawned.entity_id, 6, &state)
@@ -34779,10 +34603,17 @@ mod tests {
             ("spawnedEntities".into(), Attr::LongArray(vec![])),
         ];
         crate::spawner::adopt_generated(&state, pos, &crate::treeattr::encode(&tree));
-        assert!(crate::spawner::get(&state, pos).is_some(), "spawner adopted");
+        assert!(
+            crate::spawner::get(&state, pos).is_some(),
+            "spawner adopted"
+        );
         crate::spawner::tick(&state);
         assert_eq!(state.mobs.count(), 1, "trader spawned");
-        assert_eq!(crate::blocks::effective_block_id(&state, pos), 0, "spawner removed");
+        assert_eq!(
+            crate::blocks::effective_block_id(&state, pos),
+            0,
+            "spawner removed"
+        );
         assert!(crate::spawner::get(&state, pos).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -37010,6 +36841,15 @@ mod tests {
             pitch: 0.0,
         });
         for line in ["land new", "land start", "land end", "land save test claim"] {
+            if line == "land end" {
+                owner.set_position(Position {
+                    x: 4.5,
+                    y: 104.0,
+                    z: 4.5,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                });
+            }
             let replies = crate::commands::execute_chat(&state, 1, line).await;
             assert!(
                 replies.iter().any(|reply| !reply.starts_with("Error:")),
@@ -37022,7 +36862,6 @@ mod tests {
         assert!(claims[0].contains((0, 100, 0)));
         let stranger = test_player_handle(&state, 2, 12, "Stranger", "stranger-uid");
         assert!(!crate::claims::can_access(
-            true,
             &claims,
             &stranger,
             &[],
@@ -37030,7 +36869,6 @@ mod tests {
             crate::claims::BUILD_OR_BREAK
         ));
         assert!(crate::claims::can_access(
-            true,
             &claims,
             &owner,
             &[],
@@ -37042,7 +36880,6 @@ mod tests {
             .permitted_groups
             .insert(42, crate::claims::BUILD_OR_BREAK);
         assert!(crate::claims::can_access(
-            true,
             &[group_claim],
             &stranger,
             &[42],
@@ -37267,10 +37104,7 @@ mod tests {
             })
             .unwrap();
         player.with_inventory(|inventory| {
-            inventory.set_hotbar(
-                0,
-                Some(crate::trading::saved_stack_to_proto(&buying_stack)),
-            );
+            inventory.set_hotbar(0, Some(crate::trading::saved_stack_to_proto(&buying_stack)));
         });
         handle_trader_open(&state, &player, trader.entity_id);
         let uid = player.uid.clone();
@@ -37290,8 +37124,7 @@ mod tests {
         );
         let inventory = state.mobs.trader_inventory(trader.entity_id).unwrap();
         assert!(inventory.slots[crate::trading::SELLING_CART_SLOTS.start].is_some());
-        assert!(player
-            .with_inventory(|inventory| inventory.hotbar[0].is_none()));
+        assert!(player.with_inventory(|inventory| inventory.hotbar[0].is_none()));
         handle_trader_flip(
             &state,
             &player,
@@ -37306,8 +37139,7 @@ mod tests {
         );
         let inventory = state.mobs.trader_inventory(trader.entity_id).unwrap();
         assert!(inventory.slots[crate::trading::SELLING_CART_SLOTS.start].is_none());
-        assert!(player
-            .with_inventory(|inventory| inventory.hotbar[1].is_some()));
+        assert!(player.with_inventory(|inventory| inventory.hotbar[1].is_some()));
         // Shift-click from a player inventory lands in the selling cart.
         let leftover = insert_stack_into_trader_cart(
             &state,
@@ -37316,11 +37148,8 @@ mod tests {
             crate::trading::saved_stack_to_proto(&buying_stack),
         );
         assert!(leftover.is_none());
-        assert!(state
-            .mobs
-            .trader_inventory(trader.entity_id)
-            .unwrap()
-            .slots[crate::trading::SELLING_CART_SLOTS.start]
+        assert!(state.mobs.trader_inventory(trader.entity_id).unwrap().slots
+            [crate::trading::SELLING_CART_SLOTS.start]
             .is_some());
         // Left-click a cart slot picks it up; right-click puts one back.
         let cart_slot = crate::trading::SELLING_CART_SLOTS.start as i32;
@@ -37333,22 +37162,16 @@ mod tests {
         };
         handle_trader_activate(&state, &player, trader.entity_id, &click);
         assert!(player.with_inventory(|inventory| inventory.mouse[0].is_some()));
-        assert!(state
-            .mobs
-            .trader_inventory(trader.entity_id)
-            .unwrap()
-            .slots[crate::trading::SELLING_CART_SLOTS.start]
+        assert!(state.mobs.trader_inventory(trader.entity_id).unwrap().slots
+            [crate::trading::SELLING_CART_SLOTS.start]
             .is_none());
         let right = proto::ActivateInventorySlot {
             mouse_button: Some(2),
             ..click.clone()
         };
         handle_trader_activate(&state, &player, trader.entity_id, &right);
-        assert!(state
-            .mobs
-            .trader_inventory(trader.entity_id)
-            .unwrap()
-            .slots[crate::trading::SELLING_CART_SLOTS.start]
+        assert!(state.mobs.trader_inventory(trader.entity_id).unwrap().slots
+            [crate::trading::SELLING_CART_SLOTS.start]
             .is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -37410,11 +37233,7 @@ mod tests {
     async fn auction_places_purchases_and_pays_out() {
         let (state, dir) = real_asset_state("auction-flow");
         let assets = state.assets.as_ref().unwrap();
-        let gear = assets
-            .item_by_code("gear-rusty")
-            .unwrap()
-            .item_id
-            .unwrap();
+        let gear = assets.item_by_code("gear-rusty").unwrap().item_id.unwrap();
         let ingot = assets
             .item_by_code("ingot-copper")
             .unwrap()
@@ -37512,22 +37331,18 @@ mod tests {
         handle_auction_packet(&buyer.outbound, &state, &buyer, Some(&enter))
             .await
             .unwrap();
-        let purchase_action =
-            crate::auction::encode_action(&crate::auction::AuctionActionPacket {
-                action: crate::auction::AuctionAction::PurchaseAuction,
-                auction_id: auctions[0].auction_id,
-                at_auctioneer_entity_id: trader.entity_id,
-                duration_weeks: 0,
-                price: 0,
-                with_delivery: false,
-            });
+        let purchase_action = crate::auction::encode_action(&crate::auction::AuctionActionPacket {
+            action: crate::auction::AuctionAction::PurchaseAuction,
+            auction_id: auctions[0].auction_id,
+            at_auctioneer_entity_id: trader.entity_id,
+            duration_weeks: 0,
+            price: 0,
+            with_delivery: false,
+        });
         handle_auction_packet(&buyer.outbound, &state, &buyer, Some(&purchase_action))
             .await
             .unwrap();
-        assert_eq!(
-            state.auctions.all()[0].state,
-            crate::auction::STATE_SOLD
-        );
+        assert_eq!(state.auctions.all()[0].state, crate::auction::STATE_SOLD);
         assert_eq!(player_currency_assets(&state, &buyer), 100);
 
         state.world.advance(100 * 3600);
@@ -37569,9 +37384,7 @@ mod tests {
         assert_eq!(controller.position(2), Some(1));
         assert!(controller.enqueue(3).is_none());
         controller.release();
-        assert!(ticket
-            .admitted
-            .load(std::sync::atomic::Ordering::Acquire));
+        assert!(ticket.admitted.load(std::sync::atomic::Ordering::Acquire));
         assert_eq!(controller.queued(), 0);
         controller.release();
         assert!(controller.try_admit());
@@ -37620,11 +37433,7 @@ mod tests {
     fn trader_buys_and_sells_with_vanilla_currency() {
         let (state, dir) = real_asset_state("trader-trade");
         let assets = state.assets.as_ref().unwrap();
-        let gear = assets
-            .item_by_code("gear-rusty")
-            .unwrap()
-            .item_id
-            .unwrap();
+        let gear = assets.item_by_code("gear-rusty").unwrap().item_id.unwrap();
         let trader = state
             .mobs
             .spawn(
@@ -37665,8 +37474,7 @@ mod tests {
                 let slot = crate::trading::SELLING_SLOTS
                     .clone()
                     .find(|index| {
-                        inventory.slots[*index].is_some()
-                            && inventory.trade_items[*index].is_some()
+                        inventory.slots[*index].is_some() && inventory.trade_items[*index].is_some()
                     })
                     .expect("stocked selling slot");
                 let trade = inventory.trade_items[slot].as_mut().unwrap();
@@ -37691,7 +37499,10 @@ mod tests {
         handle_trader_activate(&state, &player, trader.entity_id, &activate);
         let before = player_currency_assets(&state, &player);
         handle_trader_transaction(&state, &player, trader.entity_id);
-        assert_eq!(player_currency_assets(&state, &player), before - selling_price);
+        assert_eq!(
+            player_currency_assets(&state, &player),
+            before - selling_price
+        );
         let inventory = state.mobs.trader_inventory(trader.entity_id).unwrap();
         assert!(inventory.slots[crate::trading::BUYING_CART_SLOTS.start].is_none());
         assert_eq!(
@@ -37713,22 +37524,21 @@ mod tests {
         assert!(bought, "bought stack should be in the player inventory");
 
         // Sell one matching batch back to the trader for 3 gears.
-        let ((buying_slot, buying_stack, buying_price), _) =
-            state
-                .mobs
-                .update_trader_inventory(trader.entity_id, |inventory| {
-                    let slot = crate::trading::BUYING_SLOTS
-                        .clone()
-                        .find(|index| inventory.slots[*index].is_some())
-                        .expect("stocked buying slot");
-                    let trade = inventory.trade_items[slot].as_mut().unwrap();
-                    trade.price = 3;
-                    trade.stock = 4;
-                    trade.stack.stack_size = 1;
-                    inventory.slots[slot].as_mut().unwrap().stack_size = 1;
-                    (slot, inventory.slots[slot].clone().unwrap(), 3)
-                })
-                .unwrap();
+        let ((buying_slot, buying_stack, buying_price), _) = state
+            .mobs
+            .update_trader_inventory(trader.entity_id, |inventory| {
+                let slot = crate::trading::BUYING_SLOTS
+                    .clone()
+                    .find(|index| inventory.slots[*index].is_some())
+                    .expect("stocked buying slot");
+                let trade = inventory.trade_items[slot].as_mut().unwrap();
+                trade.price = 3;
+                trade.stock = 4;
+                trade.stack.stack_size = 1;
+                inventory.slots[slot].as_mut().unwrap().stack_size = 1;
+                (slot, inventory.slots[slot].clone().unwrap(), 3)
+            })
+            .unwrap();
         let before = player_currency_assets(&state, &player);
         state
             .mobs
@@ -38690,9 +38500,17 @@ mod tests {
             .expect("empty closed carcass decays");
         assert_eq!(state.mobs.count(), 0, "empty closed carcass should decay");
         // `EntityBehaviorDeadDecay.DecayNow` leaves the `decayedBlock` bones.
-        let bones = decayed.decayed_block.expect("pig carcass has a decayedBlock");
-        assert!(bones.starts_with("carcass-"), "unexpected decayed block {bones}");
-        let bones_id = assets.block_by_code(&bones).and_then(|b| b.block_id).unwrap();
+        let bones = decayed
+            .decayed_block
+            .expect("pig carcass has a decayedBlock");
+        assert!(
+            bones.starts_with("carcass-"),
+            "unexpected decayed block {bones}"
+        );
+        let bones_id = assets
+            .block_by_code(&bones)
+            .and_then(|b| b.block_id)
+            .unwrap();
         let rock = assets
             .block_by_code("rock-granite")
             .and_then(|b| b.block_id)
@@ -38704,14 +38522,20 @@ mod tests {
             place_decayed_block(&state, (1, 100, 0), &bones),
             Some((1, 100, -1))
         );
-        assert_eq!(crate::blocks::effective_block_id(&state, (1, 100, -1)), bones_id);
+        assert_eq!(
+            crate::blocks::effective_block_id(&state, (1, 100, -1)),
+            bones_id
+        );
         assert_eq!(crate::blocks::effective_block_id(&state, (1, 100, 0)), rock);
         // Free corpse block: placed in place.
         assert_eq!(
             place_decayed_block(&state, (3, 100, 3), &bones),
             Some((3, 100, 3))
         );
-        assert_eq!(crate::blocks::effective_block_id(&state, (3, 100, 3)), bones_id);
+        assert_eq!(
+            crate::blocks::effective_block_id(&state, (3, 100, 3)),
+            bones_id
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -39576,7 +39400,9 @@ mod tests {
             })
             .expect("arrow must hit the chicken");
         assert_eq!(state.mobs.snapshot()[0].health, 2.5);
-        assert!(state.mobs.damage_from_projectile(hit.1, hit.2, hit.3, hit.4));
+        assert!(state
+            .mobs
+            .damage_from_projectile(hit.1, hit.2, hit.3, hit.4));
         assert!(
             state.mobs.snapshot()[0].health < 2.5,
             "a projectile hit must reduce mob health"
@@ -39982,11 +39808,7 @@ mod tests {
                 state.world.set_block((x, 100, z), soil);
             }
         }
-        for (pos, stack) in [
-            (a, (1, firewood)),
-            (b, (1, firewood)),
-            (pot, (0, claypot)),
-        ] {
+        for (pos, stack) in [(a, (1, firewood)), (b, (1, firewood)), (pot, (0, claypot))] {
             state.world.set_block(pos, groundstorage);
             assert!(ensure_station_for_block(&state, pos).is_some());
             state.stations.with_station_data(pos, |data| {
@@ -40030,7 +39852,12 @@ mod tests {
         assert!(!burning(pot), "pottery piles never ignite");
 
         // One item per 0.5 in-game hours: 1.6 h burns three of four logs.
-        let a_start = state.stations.station(a).unwrap().data().gs_burn_start_hours;
+        let a_start = state
+            .stations
+            .station(a)
+            .unwrap()
+            .data()
+            .gs_burn_start_hours;
         state
             .world
             .set_total_seconds(((a_start + 1.6) * 3600.0).ceil() as i64);
@@ -40039,7 +39866,17 @@ mod tests {
             .as_ref()
             .and_then(|stack| stack.stack_size);
         assert_eq!(left, Some(1));
-        assert!((state.stations.station(a).unwrap().data().gs_burn_start_hours - (a_start + 1.5)).abs() < 1e-9);
+        assert!(
+            (state
+                .stations
+                .station(a)
+                .unwrap()
+                .data()
+                .gs_burn_start_hours
+                - (a_start + 1.5))
+                .abs()
+                < 1e-9
+        );
 
         // The burning state round-trips through the block-entity tree.
         let entity = state
@@ -40053,7 +39890,9 @@ mod tests {
                 .map(|(_, value)| value.clone())
         };
         assert_eq!(attr("burning"), Some(treeattr::Attr::Bool(true)));
-        assert!(matches!(attr("lastTickTotalHours"), Some(treeattr::Attr::Double(h)) if h > 1000.0));
+        assert!(
+            matches!(attr("lastTickTotalHours"), Some(treeattr::Attr::Double(h)) if h > 1000.0)
+        );
         assert_eq!(attr("isBurning"), Some(treeattr::Attr::Bool(false)));
         assert_eq!(attr("fuelposX"), Some(treeattr::Attr::Int(b.0)));
         // The last log burns away and `SetBlock(0, Pos)` removes the pile.
@@ -40135,14 +39974,23 @@ mod tests {
         assert!(state.generic.falling_at((0, 101, -1)));
         settle();
         assert_eq!(crate::blocks::effective_block_id(&state, north), coalpile);
-        assert_eq!(pile_size(north), Some(2), "the falling pile keeps its stack");
+        assert_eq!(
+            pile_size(north),
+            Some(2),
+            "the falling pile keeps its stack"
+        );
         assert_eq!(state.world.coal_pile_layers(north), 1);
 
         // A second falling pile lands on the first and merges into it.
         state
             .generic
             .spawn_falling_pile(
-                Position { x: 0.5, y: 101.5, z: -0.5, ..Default::default() },
+                Position {
+                    x: 0.5,
+                    y: 101.5,
+                    z: -0.5,
+                    ..Default::default()
+                },
                 "coalpile",
                 (0, 102, -1),
                 crate::generic_entities::FallingPile {
@@ -40162,7 +40010,12 @@ mod tests {
         state
             .generic
             .spawn_falling_pile(
-                Position { x: 0.5, y: 102.5, z: -0.5, ..Default::default() },
+                Position {
+                    x: 0.5,
+                    y: 102.5,
+                    z: -0.5,
+                    ..Default::default()
+                },
                 "coalpile",
                 (0, 103, -1),
                 crate::generic_entities::FallingPile {
@@ -40233,14 +40086,18 @@ mod tests {
             })
         };
         // Without Shift, ItemPileable does nothing.
-        assert!(!try_item_pile_interaction(&state, &player, (0, 99, 0), Some(4))
-            .await
-            .unwrap());
+        assert!(
+            !try_item_pile_interaction(&state, &player, (0, 99, 0), Some(4))
+                .await
+                .unwrap()
+        );
         player.set_shift_key(true);
         // Shift right-click on the soil's top face places a two-item pile.
-        assert!(try_item_pile_interaction(&state, &player, (0, 99, 0), Some(4))
-            .await
-            .unwrap());
+        assert!(
+            try_item_pile_interaction(&state, &player, (0, 99, 0), Some(4))
+                .await
+                .unwrap()
+        );
         let pos = (0, 100, 0);
         assert_eq!(crate::blocks::effective_block_id(&state, pos), coalpile);
         assert_eq!(pile_size(pos), Some(2));
@@ -40268,19 +40125,28 @@ mod tests {
         assert_eq!(held(), Some(22));
         // Without Shift, interacting with the lower pile takes from the top one.
         player.set_shift_key(false);
-        assert!(coal_pile_player_interact(&state, &player, pos).await.unwrap());
+        assert!(coal_pile_player_interact(&state, &player, pos)
+            .await
+            .unwrap());
         assert_eq!(held(), Some(24));
-        assert!(state.stations.station(above).is_none(), "emptied pile is removed");
+        assert!(
+            state.stations.station(above).is_none(),
+            "emptied pile is removed"
+        );
         assert_eq!(crate::blocks::effective_block_id(&state, above), 0);
         assert_eq!(state.world.coal_pile_layers(above), 0);
-        assert!(coal_pile_player_interact(&state, &player, pos).await.unwrap());
+        assert!(coal_pile_player_interact(&state, &player, pos)
+            .await
+            .unwrap());
         assert_eq!(pile_size(pos), Some(14));
 
         // A burning pile ignores plain right-clicks.
         assert!(is_ignitable_coal_pile(&state, pos));
         assert!(is_held_ignitable_block(&state, pos));
         assert!(ignite_coal_pile(&state, pos));
-        assert!(!coal_pile_player_interact(&state, &player, pos).await.unwrap());
+        assert!(!coal_pile_player_interact(&state, &player, pos)
+            .await
+            .unwrap());
         assert_eq!(
             crate::survival::block_heat_strength(&state, coalpile, pos),
             Some(10.0)
@@ -40303,7 +40169,11 @@ mod tests {
         let granite = block("rock-granite");
         assert_eq!(crate::snow::snow_level(assets, chisel), 0.0);
         assert_eq!(crate::snow::snow_level(assets, chisel_snow), 0.5);
-        let layers = [block("snowlayer-1"), block("snowlayer-2"), block("snowlayer-3")];
+        let layers = [
+            block("snowlayer-1"),
+            block("snowlayer-2"),
+            block("snowlayer-3"),
+        ];
         // No `-snow2`/`-snow3` chiseled variants exist, so every level maps
         // to `chiseledblock-snow`; zero maps back to the plain block.
         assert_eq!(
@@ -40344,7 +40214,9 @@ mod tests {
         assert_eq!(cleared.cuboids.len(), 1);
 
         // Ground snow is dropped once the block below stops being solid on top.
-        state.world.with_microblock_mut(pos, |micro| micro.build_snow_cuboids(None));
+        state
+            .world
+            .with_microblock_mut(pos, |micro| micro.build_snow_cuboids(None));
         state.world.set_block((0, 100, 0), 0);
         state.worldsim.on_block_change(&state, (0, 100, 0));
         let micro = state.world.microblock_at(pos).unwrap();
@@ -40395,7 +40267,12 @@ mod tests {
         place(a, 3);
         place(b, 4);
         assert!(state.stations.try_ignite_coal_pile(a, 1000.0));
-        let burning = |pos| state.stations.station(pos).is_some_and(|s| s.data().gs_burning);
+        let burning = |pos| {
+            state
+                .stations
+                .station(pos)
+                .is_some_and(|s| s.data().gs_burning)
+        };
         let mut seconds = start;
         for _ in 0..60 {
             if burning(b) {
@@ -40414,7 +40291,10 @@ mod tests {
         assert_eq!(size, Some(1));
         state.world.set_total_seconds(start + (6.5 * 3600.0) as i64);
         state.stations.step_burning_coal_piles(&state, 10.0);
-        assert!(state.stations.station(a).is_none(), "burnt-out pile is removed");
+        assert!(
+            state.stations.station(a).is_none(),
+            "burnt-out pile is removed"
+        );
         assert_eq!(crate::blocks::effective_block_id(&state, a), 0);
 
         // A sealed oven of fire bricks with a closed door turns it into coke.
@@ -40423,7 +40303,9 @@ mod tests {
             for dy in -1..=1 {
                 for dz in -1..=1 {
                     if (dx, dy, dz) != (0, 0, 0) {
-                        state.world.set_block((c.0 + dx, c.1 + dy, c.2 + dz), bricks);
+                        state
+                            .world
+                            .set_block((c.0 + dx, c.1 + dy, c.2 + dz), bricks);
                     }
                 }
             }
@@ -41853,14 +41735,8 @@ mod tests {
         let pos = (10, 100, 10);
         let encoded = |growth_dir: i32| {
             vs_treeattr::encode(&vec![
-                (
-                    "partType".to_string(),
-                    vs_treeattr::Attr::Int(1),
-                ),
-                (
-                    "growthDir".to_string(),
-                    vs_treeattr::Attr::Int(growth_dir),
-                ),
+                ("partType".to_string(), vs_treeattr::Attr::Int(1)),
+                ("growthDir".to_string(), vs_treeattr::Attr::Int(growth_dir)),
             ])
         };
         let column = |growth_dir: i32| crate::world::GeneratedChunkData {
@@ -41892,7 +41768,8 @@ mod tests {
         let mut section = vec![0i32; 32 * 32 * 32];
         section[((pos.1 as usize % 32) * 32 + pos.2 as usize) * 32 + pos.0 as usize] = branch;
         solid[(pos.1 / 32) as usize] = Arc::from(section);
-        let data = vs_worldgen::patches::fruit_tree_block_entity(pos.0, pos.1, pos.2, "pinkapple", 1.0);
+        let data =
+            vs_worldgen::patches::fruit_tree_block_entity(pos.0, pos.1, pos.2, "pinkapple", 1.0);
         state.world.set_generated_column(
             0,
             0,
@@ -41919,12 +41796,16 @@ mod tests {
             .all_positions()
             .into_iter()
             .filter(|p| {
-                state.stations.station(*p).is_some_and(|station| {
-                    station.data().entity_class.starts_with("DynamicTree")
-                })
+                state
+                    .stations
+                    .station(*p)
+                    .is_some_and(|station| station.data().entity_class.starts_with("DynamicTree"))
             })
             .count();
-        assert!(parts > 3, "worldgen fruit tree should grow, got {parts} parts");
+        assert!(
+            parts > 3,
+            "worldgen fruit tree should grow, got {parts} parts"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -42032,7 +41913,9 @@ mod tests {
         }
         let hit = hit.expect("thrown stone must hit the chicken");
         assert_eq!(hit.4.damage, 1.0, "stone.json Throwable damage");
-        assert!(state.mobs.damage_from_projectile(hit.1, hit.2, hit.3, hit.4));
+        assert!(state
+            .mobs
+            .damage_from_projectile(hit.1, hit.2, hit.3, hit.4));
         let after = state.mobs.snapshot()[0].health;
         assert!(after < before, "health {before} -> {after}");
         std::fs::remove_dir_all(dir).unwrap();
@@ -42092,7 +41975,10 @@ mod tests {
         let t = (start.y - 100.3) / -(motion.1 * 60.0);
         let at = (start.x + motion.0 * 60.0 * t, start.z + motion.2 * 60.0 * t);
         let distance = ((at.0 - 110.5).powi(2) + (at.1 - 110.5).powi(2)).sqrt();
-        assert!(distance < 4.0, "test setup: crossing {distance:.2} blocks out");
+        assert!(
+            distance < 4.0,
+            "test setup: crossing {distance:.2} blocks out"
+        );
         let mob = state
             .mobs
             .spawn(
@@ -42114,7 +42000,9 @@ mod tests {
                 step.mob_hits.iter().find(|h| h.1 == mob.entity_id).copied()
             })
             .expect("thrown stone must hit the close chicken");
-        assert!(state.mobs.damage_from_projectile(hit.1, hit.2, hit.3, hit.4));
+        assert!(state
+            .mobs
+            .damage_from_projectile(hit.1, hit.2, hit.3, hit.4));
         assert!(state.mobs.snapshot()[0].health < before);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -42234,11 +42122,18 @@ mod tests {
         tree.push((
             "health".to_string(),
             crate::treeattr::Attr::Tree(vec![
-                ("currenthealth".to_string(), crate::treeattr::Attr::Float(15.0)),
+                (
+                    "currenthealth".to_string(),
+                    crate::treeattr::Attr::Float(15.0),
+                ),
                 ("maxhealth".to_string(), crate::treeattr::Attr::Float(15.0)),
             ]),
         ));
-        player.set_entity_data(Some(crate::treeattr::join_entity_data(22, &tree, &[0u8; 128])));
+        player.set_entity_data(Some(crate::treeattr::join_entity_data(
+            22,
+            &tree,
+            &[0u8; 128],
+        )));
         let hit = crate::mobs::EntityHit {
             damage: 2.0,
             damage_type: "PiercingAttack",
@@ -42265,7 +42160,10 @@ mod tests {
         assert_eq!(player.attribute_float("onHurtCounter"), Some(1.0));
         let kb_x = player.attribute_double("kbdirX").unwrap();
         // Level hit: dir (1, 0.05) normalized, factor 1.95 / 10.
-        assert!((kb_x - 0.195 / (1.0f64 + 0.0025).sqrt()).abs() < 1e-3, "{kb_x}");
+        assert!(
+            (kb_x - 0.195 / (1.0f64 + 0.0025).sqrt()).abs() < 1e-3,
+            "{kb_x}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -42280,11 +42178,18 @@ mod tests {
         tree.push((
             "health".to_string(),
             crate::treeattr::Attr::Tree(vec![
-                ("currenthealth".to_string(), crate::treeattr::Attr::Float(15.0)),
+                (
+                    "currenthealth".to_string(),
+                    crate::treeattr::Attr::Float(15.0),
+                ),
                 ("maxhealth".to_string(), crate::treeattr::Attr::Float(15.0)),
             ]),
         ));
-        player.set_entity_data(Some(crate::treeattr::join_entity_data(22, &tree, &[0u8; 128])));
+        player.set_entity_data(Some(crate::treeattr::join_entity_data(
+            22,
+            &tree,
+            &[0u8; 128],
+        )));
         let hit = |ignore| crate::mobs::EntityHit {
             damage: 2.0,
             damage_type: "PiercingAttack",
@@ -42871,7 +42776,9 @@ mod tests {
         ));
         assert!(inventory.hotbar[0].is_none());
         assert_eq!(
-            inventory.character[13].as_ref().and_then(|stack| stack.item_id),
+            inventory.character[13]
+                .as_ref()
+                .and_then(|stack| stack.item_id),
             Some(armor)
         );
         std::fs::remove_dir_all(dir).unwrap();
@@ -42915,7 +42822,9 @@ mod tests {
             Some(sturdy)
         );
         assert_eq!(
-            inventory.backpack[0].as_ref().and_then(|stack| stack.item_id),
+            inventory.backpack[0]
+                .as_ref()
+                .and_then(|stack| stack.item_id),
             Some(normal)
         );
 
@@ -42948,7 +42857,9 @@ mod tests {
             13
         ));
         assert_eq!(
-            inventory.character[13].as_ref().and_then(|stack| stack.item_id),
+            inventory.character[13]
+                .as_ref()
+                .and_then(|stack| stack.item_id),
             Some(black)
         );
         assert_eq!(
@@ -43040,8 +42951,20 @@ mod tests {
         )]);
         bag.attributes = Some(contents);
         assert_eq!(item_storage_flags(&state, &bag), STORAGE_BACKPACK);
-        assert!(slot_accepts_stack(&state, &PlayerInventory::new(), "backpack", 0, &bag));
-        assert!(!slot_accepts_stack(&state, &PlayerInventory::new(), "hotbar", 0, &bag));
+        assert!(slot_accepts_stack(
+            &state,
+            &PlayerInventory::new(),
+            "backpack",
+            0,
+            &bag
+        ));
+        assert!(!slot_accepts_stack(
+            &state,
+            &PlayerInventory::new(),
+            "hotbar",
+            0,
+            &bag
+        ));
 
         let mut inventory = PlayerInventory::new();
         inventory.hotbar[0] = Some(bag.clone());
@@ -43054,7 +42977,9 @@ mod tests {
             0
         ));
         assert_eq!(
-            inventory.backpack[0].as_ref().and_then(|stack| stack.item_id),
+            inventory.backpack[0]
+                .as_ref()
+                .and_then(|stack| stack.item_id),
             Some(100)
         );
 
@@ -43065,7 +42990,13 @@ mod tests {
             item_storage_flags(&state, &empty),
             STORAGE_GENERAL | STORAGE_BACKPACK
         );
-        assert!(slot_accepts_stack(&state, &PlayerInventory::new(), "hotbar", 0, &empty));
+        assert!(slot_accepts_stack(
+            &state,
+            &PlayerInventory::new(),
+            "hotbar",
+            0,
+            &empty
+        ));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -43142,22 +43073,44 @@ mod tests {
         let (state, dir) = bag_test_state("activate-right");
         let mut inventory = PlayerInventory::new();
         inventory.hotbar[0] = Some(test_item(101, 5));
-        assert!(activate_player_slot(&state, &mut inventory, "hotbar", 0, 2, 0));
+        assert!(activate_player_slot(
+            &state,
+            &mut inventory,
+            "hotbar",
+            0,
+            2,
+            0
+        ));
         assert_eq!(
-            inventory.hotbar[0].as_ref().and_then(|stack| stack.stack_size),
+            inventory.hotbar[0]
+                .as_ref()
+                .and_then(|stack| stack.stack_size),
             Some(2)
         );
         assert_eq!(
-            inventory.mouse[0].as_ref().and_then(|stack| stack.stack_size),
+            inventory.mouse[0]
+                .as_ref()
+                .and_then(|stack| stack.stack_size),
             Some(3)
         );
-        assert!(activate_player_slot(&state, &mut inventory, "hotbar", 1, 2, 0));
+        assert!(activate_player_slot(
+            &state,
+            &mut inventory,
+            "hotbar",
+            1,
+            2,
+            0
+        ));
         assert_eq!(
-            inventory.hotbar[1].as_ref().and_then(|stack| stack.stack_size),
+            inventory.hotbar[1]
+                .as_ref()
+                .and_then(|stack| stack.stack_size),
             Some(1)
         );
         assert_eq!(
-            inventory.mouse[0].as_ref().and_then(|stack| stack.stack_size),
+            inventory.mouse[0]
+                .as_ref()
+                .and_then(|stack| stack.stack_size),
             Some(2)
         );
         std::fs::remove_dir_all(dir).unwrap();
@@ -43170,18 +43123,38 @@ mod tests {
         inventory.hotbar[0] = Some(test_item(101, 5));
         // Scroll down takes one item from the slot onto the cursor; scroll
         // up puts one back (`ItemSlot.ActivateSlot` Wheel branch).
-        assert!(activate_player_slot(&state, &mut inventory, "hotbar", 0, 13, -1));
+        assert!(activate_player_slot(
+            &state,
+            &mut inventory,
+            "hotbar",
+            0,
+            13,
+            -1
+        ));
         assert_eq!(
-            inventory.hotbar[0].as_ref().and_then(|stack| stack.stack_size),
+            inventory.hotbar[0]
+                .as_ref()
+                .and_then(|stack| stack.stack_size),
             Some(4)
         );
         assert_eq!(
-            inventory.mouse[0].as_ref().and_then(|stack| stack.stack_size),
+            inventory.mouse[0]
+                .as_ref()
+                .and_then(|stack| stack.stack_size),
             Some(1)
         );
-        assert!(activate_player_slot(&state, &mut inventory, "hotbar", 0, 13, 1));
+        assert!(activate_player_slot(
+            &state,
+            &mut inventory,
+            "hotbar",
+            0,
+            13,
+            1
+        ));
         assert_eq!(
-            inventory.hotbar[0].as_ref().and_then(|stack| stack.stack_size),
+            inventory.hotbar[0]
+                .as_ref()
+                .and_then(|stack| stack.stack_size),
             Some(5)
         );
         assert!(inventory.mouse[0].is_none());
@@ -43205,7 +43178,14 @@ mod tests {
         let mut inventory = PlayerInventory::new();
         inventory.hotbar[0] = Some(test_item(102, 3));
         inventory.mouse[0] = Some(test_item(101, 2));
-        assert!(activate_player_slot(&state, &mut inventory, "hotbar", 0, 0, 0));
+        assert!(activate_player_slot(
+            &state,
+            &mut inventory,
+            "hotbar",
+            0,
+            0,
+            0
+        ));
         assert_eq!(
             inventory.hotbar[0]
                 .as_ref()
@@ -43254,10 +43234,7 @@ mod tests {
         assert!(state.open_station_positions(7).is_empty());
         state.set_station_open(7, (1, 2, 3), true);
         state.set_station_open(7, (4, 5, 6), true);
-        assert_eq!(
-            state.open_station_positions(7),
-            vec![(1, 2, 3), (4, 5, 6)]
-        );
+        assert_eq!(state.open_station_positions(7), vec![(1, 2, 3), (4, 5, 6)]);
         state.set_station_open(7, (1, 2, 3), false);
         assert_eq!(state.open_station_positions(7), vec![(4, 5, 6)]);
         state.forget_open_stations(7);
@@ -43270,12 +43247,8 @@ mod tests {
         let (state, dir) = real_asset_state("station-shift-insert");
         let assets = state.assets.as_ref().unwrap();
         let pos = (0, 100, 0);
-        let spec = crate::stations::container_spec(
-            assets,
-            "GenericTypedContainer",
-            "chest-north",
-        )
-        .expect("chest spec");
+        let spec = crate::stations::container_spec(assets, "GenericTypedContainer", "chest-north")
+            .expect("chest spec");
         state.stations.ensure_container(pos, &spec);
         let flint = assets
             .item_by_code("flint")
@@ -43402,12 +43375,8 @@ mod tests {
         let (state, dir) = real_asset_state("chest-backpack-flags");
         let assets = state.assets.as_ref().unwrap();
         let pos = (0, 100, 0);
-        let spec = crate::stations::container_spec(
-            assets,
-            "GenericTypedContainer",
-            "chest-north",
-        )
-        .expect("chest spec");
+        let spec = crate::stations::container_spec(assets, "GenericTypedContainer", "chest-north")
+            .expect("chest spec");
         state.stations.ensure_container(pos, &spec);
         let backpack = assets
             .item_by_code("backpack-normal")
@@ -43780,8 +43749,7 @@ mod tests {
         let entries = state.world.decor_entries(chunk);
         assert!(entries.iter().any(|(key, id)| {
             *id == linen
-                && crate::blocks::decor_index3d_from_key(*key)
-                    == crate::blocks::decor_index3d(pos)
+                && crate::blocks::decor_index3d_from_key(*key) == crate::blocks::decor_index3d(pos)
                 && crate::blocks::decor_face_from_key(*key) == 4
         }));
         let removed = crate::blocks::break_decor_face(&state, pos, 4);
@@ -43825,8 +43793,7 @@ mod tests {
         let matching: Vec<i32> = entries
             .into_iter()
             .filter(|(key, _)| {
-                crate::blocks::decor_index3d_from_key(*key)
-                    == crate::blocks::decor_index3d(pos)
+                crate::blocks::decor_index3d_from_key(*key) == crate::blocks::decor_index3d(pos)
                     && crate::blocks::decor_face_from_key(*key) == 4
             })
             .map(|(_, id)| id)
@@ -43859,12 +43826,7 @@ mod tests {
             });
             inventory.active_slot = 0;
         });
-        assert!(crate::extra::try_place_pile(
-            &state,
-            &player,
-            base,
-            Some(4)
-        ));
+        assert!(crate::extra::try_place_pile(&state, &player, base, Some(4)));
         let pile_pos = (0, 101, 0);
         let id = crate::blocks::effective_block_id(&state, pile_pos);
         assert_ne!(id, 0, "the pile block should be placed");
@@ -43878,11 +43840,7 @@ mod tests {
         );
         player.with_inventory(|inventory| inventory.hotbar[0] = None);
         assert!(crate::extra::interact(
-            &state,
-            &player,
-            pile_pos,
-            None,
-            None
+            &state, &player, pile_pos, None, None
         ));
         assert_eq!(
             crate::blocks::effective_block_id(&state, pile_pos),
@@ -43890,10 +43848,7 @@ mod tests {
             "taking the last ingot removes the pile"
         );
         assert!(
-            state
-                .entities
-                .item_count()
-                > 0
+            state.entities.item_count() > 0
                 || player
                     .inventory()
                     .hotbar
@@ -43950,9 +43905,17 @@ mod tests {
         state.world.set_block(pos, bush);
         assert!(crate::session::ensure_station_for_block(&state, pos).is_some());
         crate::extra::update_tree(&state, pos, |tree| {
-            crate::extra::tree_set(tree, "treeType", crate::treeattr::Attr::Str("beautyberry".to_string()));
+            crate::extra::tree_set(
+                tree,
+                "treeType",
+                crate::treeattr::Attr::Str("beautyberry".to_string()),
+            );
             crate::extra::tree_set(tree, "growthState", crate::treeattr::Attr::Int(4));
-            crate::extra::tree_set(tree, "transitionHoursLeft", crate::treeattr::Attr::Double(0.0));
+            crate::extra::tree_set(
+                tree,
+                "transitionHoursLeft",
+                crate::treeattr::Attr::Double(0.0),
+            );
         });
         assert!(crate::extra::step(&state, 0.1).contains(&pos));
         let tree = state

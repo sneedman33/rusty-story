@@ -184,7 +184,7 @@ pub struct SpawnClimate {
 #[derive(Debug, Clone)]
 pub struct SpawnType {
     pub code: String,
-    pub sc: RuntimeSpawnConditions,
+    pub sc: std::sync::Arc<RuntimeSpawnConditions>,
     pub collision_box: Cuboidf,
     pub habitat_water: bool,
     pub spawn_closer_low_stability: bool,
@@ -222,8 +222,8 @@ pub trait SpawnWorld {
     fn players(&self) -> Vec<Vec3d>;
     /// `WorldMap.GetChunk(x, y, z) != null`.
     fn chunk_loaded(&self, cx: i32, cy: i32, cz: i32) -> bool;
-    /// Entity codes in one chunk (`chunk.Entities`).
-    fn entities_in_chunk(&self, cx: i32, cy: i32, cz: i32) -> Vec<String>;
+    /// Entity codes grouped by chunk (`chunk.Entities` for every chunk).
+    fn entities_by_chunk(&self) -> HashMap<(i32, i32, i32), Vec<String>>;
     /// All loaded entity codes (`LoadedEntities`), with `originaltype` applied.
     fn loaded_entity_codes(&self) -> Vec<String>;
     /// `MapChunk.WorldGenTerrainHeightMap`.
@@ -331,7 +331,15 @@ impl EntitySpawner {
 
     fn load_viable_spawn_areas(&mut self, world: &dyn SpawnWorld) {
         let mut areas = Vec::new();
-        for p in world.players() {
+        let players = world.players();
+        // Group entities by chunk once instead of scanning every entity for
+        // each of the 7x7x7 chunks around every player.
+        let by_chunk = if players.is_empty() {
+            HashMap::new()
+        } else {
+            world.entities_by_chunk()
+        };
+        for p in players {
             let cx = p.x as i32 / 32;
             let cy = p.y as i32 / 32;
             let cz = p.z as i32 / 32;
@@ -346,8 +354,12 @@ impl EntitySpawner {
                             continue;
                         }
                         loaded = true;
-                        for code in world.entities_in_chunk(x, cy + dy, z) {
-                            *counts.entry(code).or_insert(0) += 1;
+                        for code in by_chunk.get(&(x, cy + dy, z)).into_iter().flatten() {
+                            if let Some(count) = counts.get_mut(code) {
+                                *count += 1;
+                            } else {
+                                counts.insert(code.clone(), 1);
+                            }
                         }
                     }
                     if loaded && !cols.contains(&(x, z)) {
@@ -446,6 +458,11 @@ impl EntitySpawner {
         let mut shuffled = self.shuffled_y;
         Self::shuffle(&mut self.rng, &mut shuffled);
         self.shuffled_y = shuffled;
+        // Every spawn type samples positions inside this one chunk column,
+        // so look each column's terrain height up at most once per call.
+        const HEIGHT_UNSET: i32 = i32::MIN;
+        const HEIGHT_NONE: i32 = i32::MIN + 1;
+        let mut heights = [HEIGHT_UNSET; 1024];
         let y_rel = |y: f64| {
             if y > sea_level as f64 {
                 1.0 + (y - sea_level as f64) / sky_height as f64
@@ -462,7 +479,6 @@ impl EntitySpawner {
             let start_z = base_z * 32 + self.rng.next_int(32);
             for si in 0..self.spawn_states.len() {
                 let ti = self.spawn_states[si].for_type;
-                let sc = self.types[ti].sc.clone();
                 if self.spawn_states[si].spawnable_amount_global <= 0 {
                     continue;
                 }
@@ -470,6 +486,7 @@ impl EntitySpawner {
                 if area_spawned > self.spawn_states[si].spawn_cap_scaled_per_player {
                     continue;
                 }
+                let sc = self.types[ti].sc.clone();
                 if !sc.try_only_surface {
                     let y = (start_y + 3) as f64;
                     if sc.min_y as f64 > y_rel(y) {
@@ -511,10 +528,20 @@ impl EntitySpawner {
                             continue;
                         }
                         map[idx] = try_id;
-                        let Some(h) = world.terrain_height(px, pz) else {
+                        // Negative coordinates can leave the chunk; skip the
+                        // cache there so two columns never share an entry.
+                        let in_chunk = px.div_euclid(32) == base_x && pz.div_euclid(32) == base_z;
+                        let mut h = if in_chunk { heights[idx] } else { HEIGHT_UNSET };
+                        if h == HEIGHT_UNSET {
+                            h = world.terrain_height(px, pz).unwrap_or(HEIGHT_NONE);
+                            if in_chunk {
+                                heights[idx] = h;
+                            }
+                        }
+                        if h == HEIGHT_NONE {
                             i += 1;
                             continue;
-                        };
+                        }
                         py = h + 1;
                     } else {
                         py = (start_y + self.rng.next_int(7) - 3).max(1);

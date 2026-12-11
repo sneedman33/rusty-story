@@ -24,22 +24,22 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 use vs_proto as proto;
 
+use vs_worldgen::blocklayers::BlockLayerConfigJson;
 use vs_worldgen::blocklayers::{BlockRegistry, ChunkColumn, LakeBedLayer, Map2D};
 use vs_worldgen::climate::ClimateConfig;
 use vs_worldgen::deposits::DepositGenerator;
+use vs_worldgen::deposits::DepositsFile;
 use vs_worldgen::dungeons::{
     load_tiled_dungeon_config, DungeonLocation, DungeonPlaceTask, DungeonRegionState,
     TiledDungeonConfig,
 };
-use vs_worldgen::blocklayers::BlockLayerConfigJson;
-use vs_worldgen::deposits::DepositsFile;
 use vs_worldgen::generator::{
     ColumnGenerator, ColumnWorld, GeneratorBlockIds, GeneratorConfig, PatchMap, RegionMaps,
 };
 use vs_worldgen::jsonpatch::JsonPatch;
-use vs_worldgen::patches::BlockPatchConfig;
 use vs_worldgen::landforms::Landforms;
 use vs_worldgen::noise::{DotNetRandom, LcgRandom};
+use vs_worldgen::patches::BlockPatchConfig;
 use vs_worldgen::ponds::PondSystem;
 use vs_worldgen::postprocess::FloatingBlockCleaner;
 use vs_worldgen::rivulets::RivuletSystem;
@@ -66,6 +66,13 @@ const BLOCKS_PER_CHUNK: usize = 32 * 32 * 32;
 /// Requested chunks are generated in tiles so a large join radius does not
 /// allocate a full screen's worth of columns at once.
 pub(crate) const TILE_CHUNKS: i32 = 9;
+/// Encoded wire chunks kept for later requests (`cache_encoded`).
+const MAX_ENCODED_CHUNKS: usize = 6144;
+const ENCODED_EVICT_BATCH: usize = 512;
+/// Chunks within this many chunks of a player (the streaming radius is at
+/// most 10) survive eviction up to `MAX_ENCODED_CHUNKS_HARD`.
+const ENCODED_KEEP_RADIUS: i32 = 12;
+const MAX_ENCODED_CHUNKS_HARD: usize = 32768;
 /// Base-terrain columns are ~2 MiB each. A join requests a map chunk for every
 /// visible column, so caching all of them would pin hundreds of MiB for the
 /// whole session. Keep only a small window around the latest request.
@@ -299,13 +306,57 @@ struct RegistryBlock {
     side_solid: [bool; 6],
     replaceable: i32,
     light_absorption: u8,
+    /// Water, salt water, boiling water or lava (`is_liquid`).
+    liquid: bool,
+}
+
+/// Registry blocks indexed directly by block id. Worldgen asks for block
+/// properties once per carved or placed block, where a hashed lookup showed
+/// up in profiles.
+#[derive(Default)]
+struct DenseBlocks {
+    slots: Vec<Option<RegistryBlock>>,
+    /// Negative ids, which never occur in vanilla assets.
+    other: HashMap<i32, RegistryBlock>,
+}
+
+impl DenseBlocks {
+    #[inline]
+    fn get(&self, id: &i32) -> Option<&RegistryBlock> {
+        match usize::try_from(*id) {
+            Ok(index) => self.slots.get(index).and_then(Option::as_ref),
+            Err(_) => self.other.get(id),
+        }
+    }
+
+    fn insert(&mut self, id: i32, block: RegistryBlock) {
+        match usize::try_from(id) {
+            Ok(index) => {
+                if self.slots.len() <= index {
+                    self.slots.resize_with(index + 1, || None);
+                }
+                self.slots[index] = Some(block);
+            }
+            Err(_) => {
+                self.other.insert(id, block);
+            }
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (i32, &RegistryBlock)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, block)| Some((index as i32, block.as_ref()?)))
+            .chain(self.other.iter().map(|(id, block)| (*id, block)))
+    }
 }
 
 /// `BlockRegistry` adapter over the `ServerAssets` block table the client and
 /// server already use. Worldgen stores the same numeric ids as the wire
 /// protocol, so generated chunks need no remapping.
 pub struct ServerBlockRegistry {
-    blocks: HashMap<i32, RegistryBlock>,
+    blocks: DenseBlocks,
     codes: HashMap<String, i32>,
     matching: Mutex<HashMap<String, Vec<i32>>>,
     light_absorption: Vec<u8>,
@@ -313,7 +364,7 @@ pub struct ServerBlockRegistry {
 
 impl ServerBlockRegistry {
     pub fn new(assets: Arc<vs_assets::AssetRegistry>) -> Self {
-        let mut blocks = HashMap::with_capacity(assets.block_count());
+        let mut blocks = DenseBlocks::default();
         let mut codes = HashMap::with_capacity(assets.block_count());
         let max_id = assets
             .blocks()
@@ -331,6 +382,7 @@ impl ServerBlockRegistry {
             let flags = &block.side_solid_flags;
             let side_solid = std::array::from_fn(|face| flags.get(face).copied().unwrap_or(0) != 0);
             let absorption = block.light_absorption.unwrap_or(0).clamp(0, 255) as u8;
+            let liquid = is_liquid_code(&code);
             if let Some(slot) = light_absorption.get_mut(id.max(0) as usize) {
                 *slot = absorption;
             }
@@ -344,6 +396,7 @@ impl ServerBlockRegistry {
                     side_solid,
                     replaceable: block.replacable.unwrap_or(0),
                     light_absorption: absorption,
+                    liquid,
                 },
             );
         }
@@ -354,6 +407,13 @@ impl ServerBlockRegistry {
             light_absorption,
         }
     }
+}
+
+fn is_liquid_code(code: &str) -> bool {
+    code.starts_with("water-")
+        || code.starts_with("saltwater-")
+        || code.starts_with("boilingwater")
+        || code.starts_with("lava-")
 }
 
 fn wildcard_match(pattern: &str, text: &str) -> bool {
@@ -426,16 +486,7 @@ impl BlockRegistry for ServerBlockRegistry {
     }
 
     fn is_liquid(&self, id: i32) -> bool {
-        let Some(block) = self.blocks.get(&id) else {
-            return false;
-        };
-        matches!(
-            block.code.as_str(),
-            code if code.starts_with("water-")
-                || code.starts_with("saltwater-")
-                || code.starts_with("boilingwater")
-                || code.starts_with("lava-")
-        )
+        self.blocks.get(&id).is_some_and(|block| block.liquid)
     }
 
     fn fluid_code(&self, id: i32) -> Option<&str> {
@@ -498,7 +549,7 @@ impl BlockRegistry for ServerBlockRegistry {
             .blocks
             .iter()
             .filter(|(_, block)| wildcard_match(pattern, &block.code))
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id)
             .collect();
         result.sort_unstable();
         self.matching
@@ -706,7 +757,11 @@ fn decode_png_blue(bytes: &[u8]) -> Option<(i32, i32, Vec<u8>)> {
                 3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
                 4 => {
                     let p = i16::from(a) + i16::from(b) - i16::from(c);
-                    let (pa, pb, pc) = ((p - i16::from(a)).abs(), (p - i16::from(b)).abs(), (p - i16::from(c)).abs());
+                    let (pa, pb, pc) = (
+                        (p - i16::from(a)).abs(),
+                        (p - i16::from(b)).abs(),
+                        (p - i16::from(c)).abs(),
+                    );
                     if pa <= pb && pa <= pc {
                         a
                     } else if pb <= pc {
@@ -882,9 +937,7 @@ impl WorldGenHandle {
                     .and_then(|value| value.parse::<u64>().ok())
                     .filter(|seconds| *seconds > 0)
                     .map(Duration::from_secs)
-                    .unwrap_or(Duration::from_secs(
-                        DEFAULT_WORLDGEN_IDLE_UNLOAD_SECS,
-                    ));
+                    .unwrap_or(Duration::from_secs(DEFAULT_WORLDGEN_IDLE_UNLOAD_SECS));
 
                 // One registry per process; reusing it keeps idle unload and
                 // lazy re-initialization from leaking a new block table each
@@ -900,11 +953,7 @@ impl WorldGenHandle {
                                 // warm while anyone is playing. A mid-session
                                 // cold reinit otherwise costs 8-14 seconds on
                                 // the first chunk after a pause.
-                                if idle_world
-                                    .players()
-                                    .iter()
-                                    .any(|player| player.is_ready())
-                                {
+                                if idle_world.players().iter().any(|player| player.is_ready()) {
                                     continue;
                                 }
                                 tracing::info!(
@@ -927,10 +976,9 @@ impl WorldGenHandle {
                         let registry = match registry {
                             Some(registry) => registry,
                             None => {
-                                let created: &'static (dyn BlockRegistry + Sync) =
-                                    Box::leak(Box::new(ServerBlockRegistry::new(
-                                        Arc::clone(&assets),
-                                    )));
+                                let created: &'static (dyn BlockRegistry + Sync) = Box::leak(
+                                    Box::new(ServerBlockRegistry::new(Arc::clone(&assets))),
+                                );
                                 registry = Some(created);
                                 created
                             }
@@ -953,9 +1001,7 @@ impl WorldGenHandle {
                                 trim_allocator();
                             }
                             Err(err) => {
-                                tracing::error!(
-                                    "native worldgen initialization failed: {err:#}"
-                                );
+                                tracing::error!("native worldgen initialization failed: {err:#}");
                                 fail_request(request);
                                 continue;
                             }
@@ -1263,7 +1309,8 @@ pub(crate) struct GenWorker {
     saved_regions: HashMap<(i32, i32), Arc<crate::official::SavedRegionGeneration>>,
     /// Structures generated since the last save, by the map region of the
     /// chunk that generated them (`IMapRegion.AddGeneratedStructure`).
-    pending_region_structures: HashMap<(i32, i32), Vec<vs_worldgen::structuregen::GeneratedStructure>>,
+    pending_region_structures:
+        HashMap<(i32, i32), Vec<vs_worldgen::structuregen::GeneratedStructure>>,
     authoritative_regions: std::collections::HashSet<(i32, i32)>,
     story: Option<StoryGen>,
     village_rng: LcgRandom,
@@ -1363,15 +1410,33 @@ fn prepare_schematic_entity(
     let data_offset = offset;
     let (tree_offset, tree_len) = crate::generic_entities::raw_tree_offsets(&decoded)?;
     let position_offset = tree_offset.checked_add(tree_len)?;
-    let x = f64::from_le_bytes(decoded.get(position_offset..position_offset + 8)?.try_into().ok()?);
-    let y = f64::from_le_bytes(decoded.get(position_offset + 8..position_offset + 16)?.try_into().ok()?);
-    let z = f64::from_le_bytes(decoded.get(position_offset + 16..position_offset + 24)?.try_into().ok()?);
+    let x = f64::from_le_bytes(
+        decoded
+            .get(position_offset..position_offset + 8)?
+            .try_into()
+            .ok()?,
+    );
+    let y = f64::from_le_bytes(
+        decoded
+            .get(position_offset + 8..position_offset + 16)?
+            .try_into()
+            .ok()?,
+    );
+    let z = f64::from_le_bytes(
+        decoded
+            .get(position_offset + 16..position_offset + 24)?
+            .try_into()
+            .ok()?,
+    );
     let world_position = (
         f64::from(start.0) + x,
         f64::from(start.1) + y,
         f64::from(start.2) + z,
     );
-    if !world_position.0.is_finite() || !world_position.1.is_finite() || !world_position.2.is_finite() {
+    if !world_position.0.is_finite()
+        || !world_position.1.is_finite()
+        || !world_position.2.is_finite()
+    {
         return None;
     }
     let entity_id = worldgen_entity_id(seed, start, index);
@@ -1384,7 +1449,8 @@ fn prepare_schematic_entity(
     // Patch EntityPos.X/Y/Z (InternalY stays in dimension 0).
     raw[position_offset..position_offset + 8].copy_from_slice(&world_position.0.to_le_bytes());
     raw[position_offset + 8..position_offset + 16].copy_from_slice(&world_position.1.to_le_bytes());
-    raw[position_offset + 16..position_offset + 24].copy_from_slice(&world_position.2.to_le_bytes());
+    raw[position_offset + 16..position_offset + 24]
+        .copy_from_slice(&world_position.2.to_le_bytes());
     // Patch PositionBeforeFalling.
     let falling = position_offset.checked_add(64)?;
     if falling + 24 > raw.len() {
@@ -1399,13 +1465,8 @@ fn prepare_schematic_entity(
     if code.is_empty() {
         return None;
     }
-    let client = crate::generic_entities::raw_client_data(
-        &raw,
-        data_offset,
-        tree_offset,
-        tree_len,
-        None,
-    )?;
+    let client =
+        crate::generic_entities::raw_client_data(&raw, data_offset, tree_offset, tree_len, None)?;
     Some(SchematicEntity {
         entity_id,
         code,
@@ -1495,8 +1556,7 @@ impl GenWorker {
         climate.global_temperature = configured_f32("globalTemperature", config.global_temperature);
         climate.global_precipitation =
             configured_f32("globalPrecipitation", config.global_precipitation);
-        climate.geologic_activity =
-            configured_f32("geologicActivity", config.geologic_activity);
+        climate.geologic_activity = configured_f32("geologicActivity", config.geologic_activity);
 
         let id = |code: &str| {
             registry
@@ -1513,10 +1573,7 @@ impl GenWorker {
             landform_scale: configured_f32("landformScale", config.landform_scale),
             landcover: configured_f32("landcover", config.landcover),
             oceanscale: configured_f32("oceanscale", config.oceanscale),
-            upheavel_commonness: configured_f32(
-                "upheavelCommonness",
-                config.upheavel_commonness,
-            ),
+            upheavel_commonness: configured_f32("upheavelCommonness", config.upheavel_commonness),
             region_x: (config.spawn_x as i32).div_euclid(REGION_BLOCKS),
             region_z: (config.spawn_z as i32).div_euclid(REGION_BLOCKS),
             block_ids: GeneratorBlockIds {
@@ -2030,17 +2087,17 @@ impl GenWorker {
                 mode,
                 reply,
             } => {
-                let result = catch_unwind(AssertUnwindSafe(|| {
-                    match mode {
-                        AltDimensionMode::Generate => {
-                            self.generate_alt_dimension(base, size, &story_code, start)
-                        }
-                        AltDimensionMode::Copy => self.copy_to_alt_dimension(base, size, false),
-                        AltDimensionMode::Relight => self.copy_to_alt_dimension(base, size, true),
+                let result = catch_unwind(AssertUnwindSafe(|| match mode {
+                    AltDimensionMode::Generate => {
+                        self.generate_alt_dimension(base, size, &story_code, start)
                     }
+                    AltDimensionMode::Copy => self.copy_to_alt_dimension(base, size, false),
+                    AltDimensionMode::Relight => self.copy_to_alt_dimension(base, size, true),
                 }))
                 .unwrap_or_else(|_| {
-                    tracing::error!("worldgen worker panicked while generating the timeswitch past");
+                    tracing::error!(
+                        "worldgen worker panicked while generating the timeswitch past"
+                    );
                     Vec::new()
                 });
                 let _ = reply.send(result);
@@ -2085,8 +2142,10 @@ impl GenWorker {
                 lineup,
                 reply,
             } => {
-                let result = catch_unwind(AssertUnwindSafe(|| self.test_tree(&code, size, pos, lineup)))
-                    .unwrap_or_else(|_| Err("Tree generation failed.".to_string()));
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    self.test_tree(&code, size, pos, lineup)
+                }))
+                .unwrap_or_else(|_| Err("Tree generation failed.".to_string()));
                 let _ = reply.send(result);
             }
             Request::StoryLocations { reply } => {
@@ -2119,8 +2178,7 @@ impl GenWorker {
                 let _ = reply.send(codes);
             }
             Request::Forget { columns, regions } => {
-                let columns: std::collections::HashSet<(i32, i32)> =
-                    columns.into_iter().collect();
+                let columns: std::collections::HashSet<(i32, i32)> = columns.into_iter().collect();
                 self.encoded
                     .retain(|key, _| !columns.contains(&(key.0, key.2)));
                 self.encoded_order
@@ -2187,10 +2245,17 @@ impl GenWorker {
     /// block lookups read air there and its schematic block entities
     /// (trader spawners, ...) are never adopted when the chunk streams.
     /// Rebuild the column from the cached wire chunks instead.
-    fn reinstall_cached_columns(&mut self, keys: &[ChunkKey], results: &HashMap<ChunkKey, Arc<[u8]>>) {
+    fn reinstall_cached_columns(
+        &mut self,
+        keys: &[ChunkKey],
+        results: &HashMap<ChunkKey, Arc<[u8]>>,
+    ) {
         let mut seen = HashSet::new();
         for key in keys {
-            if key.1 < 0 || key.1 >= crate::dimensions::DIMENSION_CHUNKS || !results.contains_key(key) {
+            if key.1 < 0
+                || key.1 >= crate::dimensions::DIMENSION_CHUNKS
+                || !results.contains_key(key)
+            {
                 continue;
             }
             let (x, z) = (key.0, key.2);
@@ -2209,17 +2274,23 @@ impl GenWorker {
         }
     }
 
-    fn generated_column_from_cache(&mut self, x: i32, z: i32) -> Option<crate::world::GeneratedChunkData> {
+    fn generated_column_from_cache(
+        &mut self,
+        x: i32,
+        z: i32,
+    ) -> Option<crate::world::GeneratedChunkData> {
         use prost::Message;
         let sections = (self.config.map_size_y / CHUNK_SIZE).max(0);
         let mut data = crate::world::GeneratedChunkData::default();
         for cy in 0..sections {
             let field = self.encoded.get(&(x, cy, z))?;
             let chunk = decode_chunk_field(field)?;
-            data.solid
-                .push(crate::world::shared_layer(&crate::official::decode_layer(chunk.blocks.as_deref()).ok()?));
-            data.fluid
-                .push(crate::world::shared_layer(&crate::official::decode_layer(chunk.liquids.as_deref()).ok()?));
+            data.solid.push(crate::world::shared_layer(
+                &crate::official::decode_layer(chunk.blocks.as_deref()).ok()?,
+            ));
+            data.fluid.push(crate::world::shared_layer(
+                &crate::official::decode_layer(chunk.liquids.as_deref()).ok()?,
+            ));
             for entity in chunk.block_entities {
                 if let (Some(px), Some(py), Some(pz), Some(bytes)) =
                     (entity.pos_x, entity.pos_y, entity.pos_z, entity.data)
@@ -2274,7 +2345,10 @@ impl GenWorker {
                     .as_ref()
                     .and_then(|official| official.map_chunk(cx, cz))
                     .and_then(|map| map.terrain_height_map)
-                    .or_else(|| self.map_chunk(cx, cz).and_then(|map| map.terrain_height_map));
+                    .or_else(|| {
+                        self.map_chunk(cx, cz)
+                            .and_then(|map| map.terrain_height_map)
+                    });
                 let Some(bytes) = heightmap_bytes else {
                     continue;
                 };
@@ -2304,7 +2378,11 @@ impl GenWorker {
         match vs_worldgen::structures::load_structure_schematics_with(
             &self.assets_root,
             &pattern,
-            |code| registry.id(code).is_some_and(|id| registry.for_fluid_layer(id)),
+            |code| {
+                registry
+                    .id(code)
+                    .is_some_and(|id| registry.for_fluid_layer(id))
+            },
         ) {
             Ok(loaded) if !loaded.is_empty() => {
                 let (_, mut schematic) = loaded.into_iter().next().expect("non-empty");
@@ -2380,23 +2458,21 @@ impl GenWorker {
                         for lz in 0..32 {
                             for lx in 0..32 {
                                 let local = ((ly * 32 + lz) * 32 + lx) as usize;
-                                let world_pos = (
-                                    cx * 32 + lx,
-                                    source_cy * CHUNK_SIZE + ly,
-                                    cz * 32 + lz,
-                                );
+                                let world_pos =
+                                    (cx * 32 + lx, source_cy * CHUNK_SIZE + ly, cz * 32 + lz);
                                 let id = edits.get(&world_pos).copied().unwrap_or_else(|| {
                                     solid
                                         .as_ref()
                                         .and_then(|blocks| blocks.get(local).copied())
                                         .unwrap_or(0)
                                 });
-                                let fluid = fluid_edits.get(&world_pos).copied().unwrap_or_else(|| {
-                                    layers
-                                        .as_ref()
-                                        .and_then(|(_, fluid)| fluid.get(local).copied())
-                                        .unwrap_or(0)
-                                });
+                                let fluid =
+                                    fluid_edits.get(&world_pos).copied().unwrap_or_else(|| {
+                                        layers
+                                            .as_ref()
+                                            .and_then(|(_, fluid)| fluid.get(local).copied())
+                                            .unwrap_or(0)
+                                    });
                                 let index = ChunkColumn::index(y, lx, lz);
                                 column.solid[index] = id;
                                 column.fluid[index] = fluid;
@@ -2533,7 +2609,9 @@ impl GenWorker {
         replace(&mut maps.ocean, &saved.ocean);
     }
 
-    pub(crate) fn saved_strata_maps(saved: &crate::official::SavedRegionGeneration) -> Option<RockStrataMaps> {
+    pub(crate) fn saved_strata_maps(
+        saved: &crate::official::SavedRegionGeneration,
+    ) -> Option<RockStrataMaps> {
         let first = saved.rock_strata.first()?;
         let size = usize::try_from(first.size).ok()?;
         let pad = usize::try_from(first.top_left_padding).ok()?;
@@ -2687,8 +2765,7 @@ impl GenWorker {
                     handles.push(scope.spawn(move || {
                         let mut out = Vec::new();
                         loop {
-                            let index =
-                                next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let Some(&(x, z)) = work.get(index) else {
                                 break;
                             };
@@ -3112,7 +3189,9 @@ impl GenWorker {
                     *region,
                     structures
                         .iter()
-                        .map(|structure| crate::official::encode_generated_structure(&saved_structure(structure)))
+                        .map(|structure| {
+                            crate::official::encode_generated_structure(&saved_structure(structure))
+                        })
                         .collect(),
                 )
             })
@@ -3591,8 +3670,14 @@ impl GenWorker {
         }
         tracing::debug!("worldgen pass story: {:?}", phase.elapsed());
         phase = std::time::Instant::now();
-        if !self.flags.decoration.load(std::sync::atomic::Ordering::Relaxed)
-            || !self.flags.vegetation.load(std::sync::atomic::Ordering::Relaxed)
+        if !self
+            .flags
+            .decoration
+            .load(std::sync::atomic::Ordering::Relaxed)
+            || !self
+                .flags
+                .vegetation
+                .load(std::sync::atomic::Ordering::Relaxed)
         {
             decorated_columns.clear();
         }
@@ -3619,28 +3704,28 @@ impl GenWorker {
         // Snow is a NeighbourSunLightFlood pass and only changes the chunk
         // being generated. `snowAccum=false` disables the worldgen layer.
         if self.snow_accum {
-        for key in requested.iter().copied() {
-            if let Some(column) = self.column_world.column_mut(key.0, key.2) {
-                if let Some(region) = self.region_maps.get(&(
-                    key.0.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
-                    key.2.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
-                )) {
-                    let climate = Map2D::new(&region.climate, 20, 2, 16);
-                    let mut rnd = DotNetRandom::new(self.config.seed as i32);
-                    apply_snow_layer(
-                        column,
-                        climate,
-                        key.0,
-                        key.2,
-                        &mut rnd,
-                        self.registry,
-                        self.snow_block_id,
-                        self.snow_max_temp,
-                        self.snow_transition,
-                    );
+            for key in requested.iter().copied() {
+                if let Some(column) = self.column_world.column_mut(key.0, key.2) {
+                    if let Some(region) = self.region_maps.get(&(
+                        key.0.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
+                        key.2.div_euclid(REGION_BLOCKS / CHUNK_SIZE),
+                    )) {
+                        let climate = Map2D::new(&region.climate, 20, 2, 16);
+                        let mut rnd = DotNetRandom::new(self.config.seed as i32);
+                        apply_snow_layer(
+                            column,
+                            climate,
+                            key.0,
+                            key.2,
+                            &mut rnd,
+                            self.registry,
+                            self.snow_block_id,
+                            self.snow_max_temp,
+                            self.snow_transition,
+                        );
+                    }
                 }
             }
-        }
         }
 
         tracing::debug!(
@@ -3901,12 +3986,24 @@ impl GenWorker {
                     if lerp {
                         let lerped = debugmap::bilerp_color_map(data, size, top_left, inner, scale);
                         let out = inner * scale;
-                        debugmap::draw(mode, &lerped, out, out, &format!("{prefix}-{region_x}-{region_z}-l"))
-                            .map_err(io)?;
+                        debugmap::draw(
+                            mode,
+                            &lerped,
+                            out,
+                            out,
+                            &format!("{prefix}-{region_x}-{region_z}-l"),
+                        )
+                        .map_err(io)?;
                         messages.push(format!("Lerped {prefix} map generated."));
                     } else {
-                        debugmap::draw(mode, data, size, size, &format!("{prefix}-{region_x}-{region_z}"))
-                            .map_err(io)?;
+                        debugmap::draw(
+                            mode,
+                            data,
+                            size,
+                            size,
+                            &format!("{prefix}-{region_x}-{region_z}"),
+                        )
+                        .map_err(io)?;
                         messages.push(format!("Original {prefix} map generated."));
                     }
                     Ok(())
@@ -3915,16 +4012,33 @@ impl GenWorker {
                     "climate" => draw_region(DrawMode::Rgb, &maps.climate, 2, 2, "climate", 32)?,
                     "ore" => {
                         let code = ore.unwrap_or_else(|| "limonite".to_string());
-                        let Some(map) = self.generator.debug_ore_map(&code, (region_x, region_z)) else {
-                            return Err(format!("Mapregion does not contain an ore map for ore {code}"));
+                        let Some(map) = self.generator.debug_ore_map(&code, (region_x, region_z))
+                        else {
+                            return Err(format!(
+                                "Mapregion does not contain an ore map for ore {code}"
+                            ));
                         };
                         draw_region(DrawMode::Rgb, &map, 0, 1, &format!("ore-{code}"), 16)?;
                     }
-                    "forest" => draw_region(DrawMode::FirstByteGrayscale, &maps.forest, 0, 1, "forest", 32)?,
-                    "upheavel" => {
-                        draw_region(DrawMode::FirstByteGrayscale, &maps.upheaval, 3, 3, "upheavel", 64)?
+                    "forest" => draw_region(
+                        DrawMode::FirstByteGrayscale,
+                        &maps.forest,
+                        0,
+                        1,
+                        "forest",
+                        32,
+                    )?,
+                    "upheavel" => draw_region(
+                        DrawMode::FirstByteGrayscale,
+                        &maps.upheaval,
+                        3,
+                        3,
+                        "upheavel",
+                        64,
+                    )?,
+                    "ocean" => {
+                        draw_region(DrawMode::FirstByteGrayscale, &maps.ocean, 5, 5, "ocean", 32)?
                     }
-                    "ocean" => draw_region(DrawMode::FirstByteGrayscale, &maps.ocean, 5, 5, "ocean", 32)?,
                     // Vanilla 1.22.7 has no creature type with a spawn map
                     // code, so `AnimalSpawnMaps` is always empty.
                     "animal" => {}
@@ -3939,12 +4053,23 @@ impl GenWorker {
                         let mut patches: Vec<(String, PatchMap)> = self
                             .patch_maps
                             .get(&(region_x, region_z))
-                            .map(|maps| maps.iter().map(|(code, map)| (code.clone(), map.clone())).collect())
+                            .map(|maps| {
+                                maps.iter()
+                                    .map(|(code, map)| (code.clone(), map.clone()))
+                                    .collect()
+                            })
                             .unwrap_or_default();
                         patches.sort_by(|a, b| a.0.cmp(&b.0));
                         for (code, map) in patches {
                             let bottom_right = map.pad.max(1);
-                            draw_region(DrawMode::FirstByteGrayscale, &map.data, map.pad, bottom_right, &code, 32)?;
+                            draw_region(
+                                DrawMode::FirstByteGrayscale,
+                                &map.data,
+                                map.pad,
+                                bottom_right,
+                                &code,
+                                32,
+                            )?;
                         }
                         messages.push("Patch maps generated".to_string());
                     }
@@ -3967,7 +4092,13 @@ impl GenWorker {
                         let (data, pad, scale, blur, colors) = if province {
                             (&maps.geo, 3usize, 64usize, 2, debugmap::province_colors())
                         } else {
-                            (&maps.landform, 4usize, 16usize, 1, debugmap::landform_colors())
+                            (
+                                &maps.landform,
+                                4usize,
+                                16usize,
+                                1,
+                                debugmap::landform_colors(),
+                            )
                         };
                         let size = (data.len() as f64).sqrt() as usize;
                         let inner = size - 2 * pad;
@@ -3978,12 +4109,14 @@ impl GenWorker {
                         let mut out = vec![0i32; out_size * out_size];
                         for x in 0..out_size {
                             for z in 0..out_size {
-                                let entries = map.lerped_at(x as f32 / scale as f32, z as f32 / scale as f32);
+                                let entries =
+                                    map.lerped_at(x as f32 / scale as f32, z as f32 / scale as f32);
                                 let indexed: Vec<i32> = entries
                                     .iter()
                                     .map(|entry| colors.get(entry.index).copied().unwrap_or(0))
                                     .collect();
-                                let weights: Vec<f32> = entries.iter().map(|entry| entry.weight).collect();
+                                let weights: Vec<f32> =
+                                    entries.iter().map(|entry| entry.weight).collect();
                                 out[z * out_size + x] = debugmap::color_average(&indexed, &weights);
                             }
                         }
@@ -4009,7 +4142,9 @@ impl GenWorker {
                             messages.push("Landform map done".to_string());
                         }
                     }
-                    "landform" => draw_region(DrawMode::LandformRgb, &maps.landform, 4, 4, "landform", 16)?,
+                    "landform" => {
+                        draw_region(DrawMode::LandformRgb, &maps.landform, 4, 4, "landform", 16)?
+                    }
                     other => return Err(format!("Unknown region map '{other}'.")),
                 }
                 Ok(messages)
@@ -4033,7 +4168,9 @@ impl GenWorker {
                         .debug_ore_map(&code, (region_x, region_z))
                         .is_none()
                 {
-                    return Ok(vec![format!("Mapregion does not contain an ore map for ore {code}")]);
+                    return Ok(vec![format!(
+                        "Mapregion does not contain an ore map for ore {code}"
+                    )]);
                 }
                 let len = (2 * radius as usize + 1) * inner;
                 let mut out = vec![0i32; len * len];
@@ -4125,7 +4262,8 @@ impl GenWorker {
                         }
                     }
                 }
-                debugmap::draw(DrawMode::Rgb, &out, stitch, stitch, "climated-3x3-stitch").map_err(io)?;
+                debugmap::draw(DrawMode::Rgb, &out, stitch, stitch, "climated-3x3-stitch")
+                    .map_err(io)?;
                 Ok(Vec::new())
             }
         }
@@ -4147,9 +4285,24 @@ impl GenWorker {
             512,
         );
         draw(DrawMode::Rgb, &raw, 512, 512, "Climate 1 - Noise").map_err(io)?;
-        draw(DrawMode::Rgb, &wobbled, 512, 512, "Climate 2 - Perlin Wobble").map_err(io)?;
-        let provinces = vs_worldgen::geology::GeoProvinceMapGenerator::new(config.seed).gen_layer(0, 0, 512, 512);
-        draw(DrawMode::ProvinceRgb, &provinces, 512, 512, "Geologic Province 1 - WobbleProvinces").map_err(io)?;
+        draw(
+            DrawMode::Rgb,
+            &wobbled,
+            512,
+            512,
+            "Climate 2 - Perlin Wobble",
+        )
+        .map_err(io)?;
+        let provinces = vs_worldgen::geology::GeoProvinceMapGenerator::new(config.seed)
+            .gen_layer(0, 0, 512, 512);
+        draw(
+            DrawMode::ProvinceRgb,
+            &provinces,
+            512,
+            512,
+            "Geologic Province 1 - WobbleProvinces",
+        )
+        .map_err(io)?;
         let landforms = vs_worldgen::landforms::LandformMapGenerator::new(
             config.seed,
             config.map_size_y,
@@ -4157,7 +4310,14 @@ impl GenWorker {
             &config.climate,
         )
         .gen_layer(0, 0, 512, 512);
-        draw(DrawMode::LandformRgb, &landforms, 512, 512, "Landforms 1 - Wobble Landforms").map_err(io)?;
+        draw(
+            DrawMode::LandformRgb,
+            &landforms,
+            512,
+            512,
+            "Landforms 1 - Wobble Landforms",
+        )
+        .map_err(io)?;
         Ok(())
     }
 
@@ -4199,8 +4359,14 @@ impl GenWorker {
                 );
                 match fac {
                     Some(fac) => {
-                        draw(DrawMode::FirstByteGrayscale, &map, 512, 512, &format!("climatemap-{fac}"))
-                            .map_err(io)?;
+                        draw(
+                            DrawMode::FirstByteGrayscale,
+                            &map,
+                            512,
+                            512,
+                            &format!("climatemap-{fac}"),
+                        )
+                        .map_err(io)?;
                         "Geo activity map generated"
                     }
                     None => {
@@ -4216,7 +4382,7 @@ impl GenWorker {
                 self.noise_debug = true;
                 return Err(command_exception(
                     "Object reference not set to an instance of an object.",
-                ))
+                ));
             }
             "upheavel" => {
                 let (x, z) = start(512 / 64);
@@ -4226,20 +4392,34 @@ impl GenWorker {
                     64,
                 )
                 .gen_layer(x, z, size, size);
-                draw(DrawMode::FirstByteGrayscale, &map, size as usize, size as usize, "upheavelmap")
-                    .map_err(io)?;
+                draw(
+                    DrawMode::FirstByteGrayscale,
+                    &map,
+                    size as usize,
+                    size as usize,
+                    "upheavelmap",
+                )
+                .map_err(io)?;
                 "Upheavel map generated"
             }
             "mushroom" => {
                 let (x, z) = start(512 / 32);
-                let map = vs_worldgen::patches::MapLayerWobbled::new(config.seed + 112_897, 2, 0.9, 32.0, 4000.0, -3000)
-                    .gen_layer(x, z, 512, 512);
+                let map = vs_worldgen::patches::MapLayerWobbled::new(
+                    config.seed + 112_897,
+                    2,
+                    0.9,
+                    32.0,
+                    4000.0,
+                    -3000,
+                )
+                .gen_layer(x, z, 512, 512);
                 draw(DrawMode::FirstByteGrayscale, &map, 512, 512, "mushroom").map_err(io)?;
                 "Mushroom maps generated"
             }
             "gprov" => {
                 let (x, z) = start(512 / 64);
-                let map = vs_worldgen::geology::GeoProvinceMapGenerator::new(config.seed).gen_layer(x, z, 512, 512);
+                let map = vs_worldgen::geology::GeoProvinceMapGenerator::new(config.seed)
+                    .gen_layer(x, z, 512, 512);
                 draw(DrawMode::ProvinceRgb, &map, 512, 512, "gprovmap").map_err(io)?;
                 "Province map generated"
             }
@@ -4285,14 +4465,22 @@ impl GenWorker {
     ) -> Result<Vec<String>, String> {
         use crate::debugmap::{draw, DrawMode};
         use vs_worldgen::climate::{
-            debug_climate_layers, ClimateConfig, ClimateNoise, NoiseClimatePatchy, NoiseClimateRealistic,
+            debug_climate_layers, ClimateConfig, ClimateNoise, NoiseClimatePatchy,
+            NoiseClimateRealistic,
         };
         let io = |error: std::io::Error| format!("Could not write map: {error}");
         let seed = TESTMAP_SEED;
         let config = self.config.clone();
         let draw_climate = |raw: &[i32], wobbled: &[i32]| -> Result<(), String> {
             draw(DrawMode::Rgb, raw, 512, 512, "Climate 1 - Noise").map_err(io)?;
-            draw(DrawMode::Rgb, wobbled, 512, 512, "Climate 2 - Perlin Wobble").map_err(io)?;
+            draw(
+                DrawMode::Rgb,
+                wobbled,
+                512,
+                512,
+                "Climate 2 - Perlin Wobble",
+            )
+            .map_err(io)?;
             Ok(())
         };
         // `new NoiseClimateRealistic(_seed, ..., 6, 14)`: default multipliers
@@ -4338,7 +4526,14 @@ impl GenWorker {
                             "Value does not fall within the expected range."
                         }));
                     }
-                    draw(DrawMode::FirstByteGrayscale, &map, 128, size as usize, "geoactivity").map_err(io)?;
+                    draw(
+                        DrawMode::FirstByteGrayscale,
+                        &map,
+                        128,
+                        size as usize,
+                        "geoactivity",
+                    )
+                    .map_err(io)?;
                     "Geologic activity map generated"
                 } else {
                     draw(DrawMode::Rgb, &map, 128, 2048, "realisticlimate").map_err(io)?;
@@ -4361,15 +4556,32 @@ impl GenWorker {
                 // GetForestMapGen(_seed + 1) adds one more.
                 let map = vs_worldgen::forest::ForestMapGenerator::new(seed + 2, 32)
                     .gen_layer(0, 0, 512, 512, &climate, 512, 0, 512, 512);
-                draw(DrawMode::FirstByteGrayscale, &map, 512, 512, "Forest 1 - Forest").map_err(io)?;
+                draw(
+                    DrawMode::FirstByteGrayscale,
+                    &map,
+                    512,
+                    512,
+                    "Forest 1 - Forest",
+                )
+                .map_err(io)?;
                 self.noise_debug = false;
                 "Forest map generated"
             }
             "upheavel" => {
-                let map = vs_worldgen::upheaval::UpheavalMapGenerator::new(seed, config.upheavel_commonness, 64)
-                    .gen_layer(0, 0, size, size);
-                draw(DrawMode::FirstByteGrayscale, &map, size as usize, size as usize, "Geoupheavel 1")
-                    .map_err(io)?;
+                let map = vs_worldgen::upheaval::UpheavalMapGenerator::new(
+                    seed,
+                    config.upheavel_commonness,
+                    64,
+                )
+                .gen_layer(0, 0, size, size);
+                draw(
+                    DrawMode::FirstByteGrayscale,
+                    &map,
+                    size as usize,
+                    size as usize,
+                    "Geoupheavel 1",
+                )
+                .map_err(io)?;
                 self.noise_debug = false;
                 "Geo upheavel map generated"
             }
@@ -4395,7 +4607,8 @@ impl GenWorker {
                 "Ocean map generated"
             }
             "ore" => {
-                let (raw, wobbled) = vs_worldgen::oremap::debug_ore_layers(seed, ore.0, ore.1, ore.2);
+                let (raw, wobbled) =
+                    vs_worldgen::oremap::debug_ore_layers(seed, ore.0, ore.1, ore.2);
                 draw(DrawMode::Rgb, &raw, 512, 512, "Ore 1 - Noise").map_err(io)?;
                 draw(DrawMode::Rgb, &wobbled, 512, 512, "Ore 1 - Perlin Wobble").map_err(io)?;
                 self.noise_debug = false;
@@ -4417,9 +4630,16 @@ impl GenWorker {
             }
             "gprov" => {
                 // `GeoProvinceMapGenerator::new` adds the 3 GenMaps passes.
-                let map = vs_worldgen::geology::GeoProvinceMapGenerator::new(seed - 3).gen_layer(0, 0, 512, 512);
-                draw(DrawMode::ProvinceRgb, &map, 512, 512, "Geologic Province 1 - WobbleProvinces")
-                    .map_err(io)?;
+                let map = vs_worldgen::geology::GeoProvinceMapGenerator::new(seed - 3)
+                    .gen_layer(0, 0, 512, 512);
+                draw(
+                    DrawMode::ProvinceRgb,
+                    &map,
+                    512,
+                    512,
+                    "Geologic Province 1 - WobbleProvinces",
+                )
+                .map_err(io)?;
                 self.noise_debug = false;
                 "Province map generated"
             }
@@ -4432,7 +4652,14 @@ impl GenWorker {
                     ClimateNoise::Patchy(NoiseClimatePatchy::new(seed)),
                 )
                 .gen_layer(0, 0, 512, 512);
-                draw(DrawMode::LandformRgb, &map, 512, 512, "Landforms 1 - Wobble Landforms").map_err(io)?;
+                draw(
+                    DrawMode::LandformRgb,
+                    &map,
+                    512,
+                    512,
+                    "Landforms 1 - Wobble Landforms",
+                )
+                .map_err(io)?;
                 self.noise_debug = false;
                 "Landforms map generated"
             }
@@ -4616,7 +4843,11 @@ impl GenWorker {
         };
         Ok(StructurePaste {
             message,
-            solids: world.order.iter().map(|pos| (*pos, world.solids[pos])).collect(),
+            solids: world
+                .order
+                .iter()
+                .map(|pos| (*pos, world.solids[pos]))
+                .collect(),
             ..StructurePaste::default()
         })
     }
@@ -4688,14 +4919,13 @@ impl GenWorker {
         let keep_min_rz = min_rz - 2;
         let keep_max_rz = max_rz + 2;
         let keep = |rx: i32, rz: i32| {
-            rx >= keep_min_rx
-                && rx <= keep_max_rx
-                && rz >= keep_min_rz
-                && rz <= keep_max_rz
+            rx >= keep_min_rx && rx <= keep_max_rx && rz >= keep_min_rz && rz <= keep_max_rz
         };
         self.region_maps.retain(|(rx, rz), _| keep(*rx, *rz));
         self.patch_maps.retain(|(rx, rz), _| keep(*rx, *rz));
-        self.column_world.regions.retain(|(rx, rz), _| keep(*rx, *rz));
+        self.column_world
+            .regions
+            .retain(|(rx, rz), _| keep(*rx, *rz));
         self.column_world
             .patch_maps_by_region
             .retain(|(rx, rz), _| keep(*rx, *rz));
@@ -5097,11 +5327,67 @@ impl GenWorker {
     /// every visible column, which is exactly the multi-second stall a flying
     /// player sees as "chunks stopped generating".
     fn cache_encoded(&mut self, key: ChunkKey, field: Arc<[u8]>) {
-        const MAX_ENCODED_CHUNKS: usize = 6144;
         if self.encoded.insert(key, field).is_none() {
             self.encoded_order.push_back(key);
         }
-        while self.encoded.len() > MAX_ENCODED_CHUNKS {
+        // Evict in batches so the player scan runs once per batch, not once
+        // per inserted chunk.
+        if self.encoded.len() > MAX_ENCODED_CHUNKS + ENCODED_EVICT_BATCH {
+            self.evict_encoded();
+        }
+    }
+
+    /// Trim the encoded cache back to `MAX_ENCODED_CHUNKS`, oldest first,
+    /// but keep chunks within `ENCODED_KEEP_RADIUS` of a player. Without a
+    /// save file this cache is the only copy of generated terrain. Plain FIFO
+    /// eviction once the prefetch ring outgrew the cap dropped the area
+    /// players were standing in, so every respawn or rejoin regenerated the
+    /// spawn tiles and evicted something else in turn: worldgen never went
+    /// idle. Vanilla keeps chunks loaded near players and never regenerates
+    /// them. `MAX_ENCODED_CHUNKS_HARD` still bounds memory when players are
+    /// spread over more terrain than that.
+    fn evict_encoded(&mut self) {
+        let players: Vec<(i32, i32)> = self
+            .world
+            .players()
+            .iter()
+            .map(|player| {
+                let p = player.position();
+                (
+                    (p.x / CHUNK_SIZE as f64).floor() as i32,
+                    (p.z / CHUNK_SIZE as f64).floor() as i32,
+                )
+            })
+            .collect();
+        let near_player = |key: &ChunkKey| {
+            players.iter().any(|(px, pz)| {
+                (key.0 - px).abs() <= ENCODED_KEEP_RADIUS
+                    && (key.2 - pz).abs() <= ENCODED_KEEP_RADIUS
+            })
+        };
+        let mut kept = Vec::new();
+        let mut scanned = 0;
+        let budget = self.encoded_order.len();
+        while self.encoded.len() > MAX_ENCODED_CHUNKS && scanned < budget {
+            let Some(old) = self.encoded_order.pop_front() else {
+                break;
+            };
+            scanned += 1;
+            if !self.encoded.contains_key(&old) {
+                continue;
+            }
+            if near_player(&old) {
+                kept.push(old);
+            } else {
+                self.encoded.remove(&old);
+            }
+        }
+        // Kept entries go back to the front: they are still the oldest, and
+        // become evictable again once no player is near them.
+        for key in kept.into_iter().rev() {
+            self.encoded_order.push_front(key);
+        }
+        while self.encoded.len() > MAX_ENCODED_CHUNKS_HARD {
             let Some(old) = self.encoded_order.pop_front() else {
                 break;
             };
@@ -5450,6 +5736,17 @@ impl GenWorker {
                     if level <= 1 {
                         continue;
                     }
+                    // `spread` below is at most `level - 1`, so a cell whose
+                    // neighbours are all at least that bright cannot seed.
+                    // This skips the block lookups for open sky.
+                    let upper = level - 1;
+                    let maybe_darker = (x > 0 && (light[index - 1] as i32) < upper)
+                        || (x + 1 < w && (light[index + 1] as i32) < upper)
+                        || (z > 0 && (light[index - w] as i32) < upper)
+                        || (z + 1 < d && (light[index + w] as i32) < upper);
+                    if !maybe_darker {
+                        continue;
+                    }
                     let (solid, fluid) = block_at(x, y, z);
                     let spread = level - absorb(solid).max(absorb(fluid)) - 1;
                     if spread <= 0 {
@@ -5535,10 +5832,6 @@ impl GenWorker {
                     if light[index] != 0 {
                         continue;
                     }
-                    let (solid, fluid) = block_at(x, y, z);
-                    if absorb(solid).max(absorb(fluid)) >= SUN_BRIGHTNESS {
-                        continue;
-                    }
                     let mut best = 0i32;
                     if x > 0 {
                         best = best.max(light[index - 1] as i32);
@@ -5558,10 +5851,17 @@ impl GenWorker {
                     if y + 1 < h {
                         best = best.max(light[index + plane] as i32);
                     }
-                    if best > 1 {
-                        light[index] = (best - 1) as u8;
-                        dark_fix.push((x, y, z));
+                    // Neighbours first: most dark cells here are rock with
+                    // dark neighbours, and this skips their block lookup.
+                    if best <= 1 {
+                        continue;
                     }
+                    let (solid, fluid) = block_at(x, y, z);
+                    if absorb(solid).max(absorb(fluid)) >= SUN_BRIGHTNESS {
+                        continue;
+                    }
+                    light[index] = (best - 1) as u8;
+                    dark_fix.push((x, y, z));
                 }
             }
         }
@@ -5649,8 +5949,7 @@ impl GenWorker {
     ) -> (proto::ServerChunk, Vec<Vec<u8>>) {
         // `SkipEveryChunkRow`: vanilla leaves matching chunk-X rows empty
         // (sunlight only) without running worldgen passes.
-        let skip = skip_every > 0
-            && key.0.rem_euclid(skip_every + skip_width) < skip_width;
+        let skip = skip_every > 0 && key.0.rem_euclid(skip_every + skip_width) < skip_width;
         let sections = (column.map_size_y.div_euclid(CHUNK_SIZE)).max(0) as i32;
         let section = key.1.clamp(0, sections.saturating_sub(1));
         let base_y = section * CHUNK_SIZE;
@@ -5705,19 +6004,18 @@ impl GenWorker {
         let (light, light_sat) = if skip {
             encode_light_section(&vec![31u8; BLOCKS_PER_CHUNK])
         } else {
-            match column_light
-                .and_then(|column_light| column_light.get(section_start..section_end))
+            match column_light.and_then(|column_light| column_light.get(section_start..section_end))
             {
-            Some(section) => encode_light_section(section),
-            None => {
-                tracing::debug!(
-                    "worldgen chunk {}/{}/{} has no sunlight map; using surface fallback",
-                    key.0,
-                    key.1,
-                    key.2
-                );
-                fallback_light_section(column, base_y)
-            }
+                Some(section) => encode_light_section(section),
+                None => {
+                    tracing::debug!(
+                        "worldgen chunk {}/{}/{} has no sunlight map; using surface fallback",
+                        key.0,
+                        key.1,
+                        key.2
+                    );
+                    fallback_light_section(column, base_y)
+                }
             }
         };
 
@@ -6260,9 +6558,9 @@ fn attr_to_json(attr: &crate::treeattr::Attr) -> Option<serde_json::Value> {
             serde_json::Value::Array(values.iter().map(|v| Value::from(*v)).collect())
         }
         Attr::Tree(tree) => tree_to_json(tree)?,
-        Attr::TreeArray(trees) => serde_json::Value::Array(
-            trees.iter().filter_map(tree_to_json).collect(),
-        ),
+        Attr::TreeArray(trees) => {
+            serde_json::Value::Array(trees.iter().filter_map(tree_to_json).collect())
+        }
         Attr::ItemStack(_) | Attr::ByteArray(_) => return None,
     })
 }
@@ -6279,7 +6577,9 @@ fn tree_to_json(tree: &crate::treeattr::Tree) -> Option<serde_json::Value> {
 
 /// `WorldConfig.WorldConfiguration` from the official save, falling back to
 /// the server config file for new worlds.
-fn world_config_map(official: Option<&Arc<crate::official::OfficialWorld>>) -> serde_json::Map<String, serde_json::Value> {
+fn world_config_map(
+    official: Option<&Arc<crate::official::OfficialWorld>>,
+) -> serde_json::Map<String, serde_json::Value> {
     let mut map = crate::config::world_configuration();
     if let Some(official) = official {
         if let Ok((tree, _)) = crate::treeattr::decode(official.world_config()) {
@@ -6463,9 +6763,15 @@ mod tests {
         };
         let field = packets::chunk_field(&wire);
         let chunk = decode_chunk_field(&field).expect("decodes");
-        assert_eq!(crate::official::decode_layer(chunk.blocks.as_deref()).unwrap(), blocks);
+        assert_eq!(
+            crate::official::decode_layer(chunk.blocks.as_deref()).unwrap(),
+            blocks
+        );
         assert_eq!(chunk.block_entities[0].pos_x, Some(522788));
-        assert_eq!(chunk.block_entities[0].data.as_deref(), Some(&[1u8, 2, 3][..]));
+        assert_eq!(
+            chunk.block_entities[0].data.as_deref(),
+            Some(&[1u8, 2, 3][..])
+        );
         assert_eq!(heightmap_values(&heightmap_bytes(&[7, 300])), vec![7, 300]);
     }
 
@@ -6656,18 +6962,27 @@ mod tests {
         };
         let pos = (512_000, 60, 512_000);
         let out_of_range = structures.spawn_structure(&mut live, gates, 999, 0, pos, |_, _| [0; 4]);
-        assert!(out_of_range.unwrap_err().starts_with("schematicNum is out of range: 0-"));
+        assert!(out_of_range
+            .unwrap_err()
+            .starts_with("schematicNum is out of range: 0-"));
         let message = structures
             .spawn_structure(&mut live, gates, 0, 0, pos, |_, _| [0; 4])
             .expect("placement");
-        assert!(message.starts_with("placing structure: common :: "), "{message}");
+        assert!(
+            message.starts_with("placing structure: common :: "),
+            "{message}"
+        );
         assert!(message.ends_with(" placement: Underground"), "{message}");
         let paste = live.into_paste(message);
-        assert!(!paste.solids.is_empty(), "the translocator schematic places blocks");
-        let translocator = paste
-            .solids
-            .iter()
-            .any(|(_, id)| registry.code(*id).is_some_and(|code| code.contains("translocator")));
+        assert!(
+            !paste.solids.is_empty(),
+            "the translocator schematic places blocks"
+        );
+        let translocator = paste.solids.iter().any(|(_, id)| {
+            registry
+                .code(*id)
+                .is_some_and(|code| code.contains("translocator"))
+        });
         assert!(translocator, "the pasted blocks include the translocator");
         for (pos, _) in &paste.solids {
             assert!((pos.0 - 512_000).abs() < 64 && (pos.2 - 512_000).abs() < 64);
@@ -6725,7 +7040,10 @@ mod tests {
             size,
             ore: (1.0, 1.0, 0.0),
         };
-        assert_eq!(worker.debug_map(genmap("ore", None, 512)).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            worker.debug_map(genmap("ore", None, 512)).unwrap(),
+            Vec::<String>::new()
+        );
         assert_eq!(
             worker.debug_map(genmap("climate", None, 512)).unwrap(),
             vec!["Climate map generated".to_string()]
@@ -6787,17 +7105,26 @@ mod tests {
             .expect("tree");
         assert_eq!(paste.message, "game:englishoak size 1 generated.");
         assert!(paste.solids.iter().any(|((x, y, z), id)| {
-            (*x, *z) == (ground.0, ground.2) && *y > ground.1 && registry.code(*id).is_some_and(|code| code.starts_with("log-"))
+            (*x, *z) == (ground.0, ground.2)
+                && *y > ground.1
+                && registry
+                    .code(*id)
+                    .is_some_and(|code| code.starts_with("log-"))
         }));
         assert_eq!(
-            worker.test_tree("nosuchtree", 1.0, ground, false).unwrap().message,
+            worker
+                .test_tree("nosuchtree", 1.0, ground, false)
+                .unwrap()
+                .message,
             "Cannot generate this tree, no such generator found"
         );
         assert!(worker
             .test_tree("nosuchtree", 1.0, ground, true)
             .unwrap_err()
             .contains("The given key 'game:nosuchtree' was not present in the dictionary."));
-        let lineup = worker.test_tree("englishoak", 1.0, (ground.0, 51, ground.2), true).unwrap();
+        let lineup = worker
+            .test_tree("englishoak", 1.0, (ground.0, 51, ground.2), true)
+            .unwrap();
         assert!(lineup.message.is_empty());
         // The 48x24x24 cleared box, with three trees grown into it.
         assert!(lineup.solids.len() >= 48 * 24 * 24);
@@ -6876,7 +7203,9 @@ mod tests {
         );
         worker.debug_map(region("ore", false, None)).unwrap();
         check("ore-limonite-3-4", 33);
-        worker.debug_map(region("oretopdistort", false, None)).unwrap();
+        worker
+            .debug_map(region("oretopdistort", false, None))
+            .unwrap();
         check("oretopdistort-3-4", 260);
         assert_eq!(
             worker
@@ -7030,7 +7359,13 @@ mod tests {
         assert!(!generated.is_empty());
         let mut paste = StructurePaste::default();
         for (key, (solid, fluid)) in &snapshots {
-            column_edits(&column_world.columns[key].column, *key, solid, fluid, &mut paste);
+            column_edits(
+                &column_world.columns[key].column,
+                *key,
+                solid,
+                fluid,
+                &mut paste,
+            );
         }
         assert!(paste.solids.len() > 100, "{} solids", paste.solids.len());
         for (pos, id) in &paste.solids {
@@ -7259,8 +7594,7 @@ mod tests {
             .variants
             .iter()
             .find(|variant| {
-                variant.code == "surfacecopper"
-                    && variant.generator.contains("disc-followsurface")
+                variant.code == "surfacecopper" && variant.generator.contains("disc-followsurface")
             })
             .expect("surface copper deposit");
         assert!((surface.tries_per_chunk - 0.05).abs() < 1e-6);
@@ -7291,8 +7625,7 @@ mod tests {
             .expect("block patches")
             .iter()
             .filter(|patch| {
-                patch.get("_file").and_then(serde_json::Value::as_str)
-                    == Some("lorecontent.json")
+                patch.get("_file").and_then(serde_json::Value::as_str) == Some("lorecontent.json")
             })
             .collect::<Vec<_>>();
         assert!(!lore.is_empty(), "expected lore-content block patches");
@@ -7345,10 +7678,13 @@ mod tests {
             1,
             42,
         );
-        assert_eq!(wire.entities.len(), 1, "chunk should carry the schematic entity");
+        assert_eq!(
+            wire.entities.len(),
+            1,
+            "chunk should carry the schematic entity"
+        );
         assert_eq!(save_entities.len(), 1);
-        let expected =
-            prepare_schematic_entity(data, (512_000, 100, 512_000), 42, 0).unwrap();
+        let expected = prepare_schematic_entity(data, (512_000, 100, 512_000), 42, 0).unwrap();
         assert_eq!(wire.entities[0].entity_id, Some(expected.entity_id));
     }
 
@@ -7362,25 +7698,23 @@ mod tests {
         let patches = load_json_patches(&assets_root);
         let mut config = serde_json::Map::new();
         config.insert("loreContent".to_string(), serde_json::json!("false"));
-        let structures: vs_worldgen::structures::WorldGenStructuresConfigJson =
-            load_patched_json5(
-                &assets_root.join("survival/worldgen/structures.json"),
-                "structures",
-                "worldgen/structures",
-                &patches,
-                &config,
-            )
-            .expect("patched structures");
+        let structures: vs_worldgen::structures::WorldGenStructuresConfigJson = load_patched_json5(
+            &assets_root.join("survival/worldgen/structures.json"),
+            "structures",
+            "worldgen/structures",
+            &patches,
+            &config,
+        )
+        .expect("patched structures");
         assert_eq!(structures.chance_multiplier, 0.0);
-        let villages: vs_worldgen::villages::WorldGenVillagesConfigJson =
-            load_patched_json5(
-                &assets_root.join("survival/worldgen/villages.json"),
-                "villages",
-                "worldgen/villages",
-                &patches,
-                &config,
-            )
-            .expect("patched villages");
+        let villages: vs_worldgen::villages::WorldGenVillagesConfigJson = load_patched_json5(
+            &assets_root.join("survival/worldgen/villages.json"),
+            "villages",
+            "worldgen/villages",
+            &patches,
+            &config,
+        )
+        .expect("patched villages");
         assert_eq!(villages.chance_multiplier, 0.0);
     }
 
@@ -7417,11 +7751,7 @@ mod tests {
         let (_, client_tree_len) =
             crate::treeattr::decode(&entity.client[8..]).expect("client tree");
         let position = 8 + client_tree_len;
-        let x = f64::from_le_bytes(
-            entity.client[position..position + 8]
-                .try_into()
-                .unwrap(),
-        );
+        let x = f64::from_le_bytes(entity.client[position..position + 8].try_into().unwrap());
         let y = f64::from_le_bytes(
             entity.client[position + 8..position + 16]
                 .try_into()

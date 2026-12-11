@@ -195,6 +195,17 @@ mod tests {
             "underground/lakes/*",
             "underground/lakes/small8.json"
         ));
+        let traders: Vec<_> = config
+            .structures
+            .iter()
+            .filter(|structure| structure.code.starts_with("trader"))
+            .collect();
+        assert!(!traders.is_empty());
+        for trader in traders {
+            assert!(trader.build_protected, "{} not protected", trader.code);
+            assert_eq!(trader.build_protection_name.as_deref(), Some("Trader"));
+            assert_eq!(trader.protection_level, 10);
+        }
     }
 }
 
@@ -379,7 +390,10 @@ mod schematic_loader_tests {
 
     #[test]
     fn loads_all_underground_lakes_schematics() {
-        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../extracted/assets"));
+        let root = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../extracted/assets"
+        ));
         if !root.is_dir() {
             return;
         }

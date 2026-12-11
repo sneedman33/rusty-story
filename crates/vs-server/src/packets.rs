@@ -597,13 +597,15 @@ pub fn udp_single_payload(entry: &[u8]) -> Vec<u8> {
 ///
 /// The official server sends this as `UdpPacket{Id=4, BulkPositions}` and
 /// splits batches larger than eight positions into multiple datagrams.
-pub fn udp_bulk_payload(entries: &[std::sync::Arc<[u8]>]) -> Vec<u8> {
+pub fn udp_bulk_payload<T: AsRef<[u8]>>(entries: &[T]) -> Vec<u8> {
     let entries_len: usize = entries
         .iter()
+        .map(|entry| entry.as_ref())
         .map(|entry| 1 + varint_len(entry.len() as u64) + entry.len())
         .sum();
     let mut bulk = Vec::with_capacity(entries_len);
     for entry in entries {
+        let entry = entry.as_ref();
         // BulkEntityPosition.EntityPositions = 1
         write_varint(&mut bulk, (1 << 3) | 2);
         write_varint(&mut bulk, entry.len() as u64);
@@ -647,7 +649,7 @@ pub fn udp_tcp_frame(payload: &[u8], compress: bool) -> Vec<u8> {
 /// UDP, and the client accepts the same packet over TCP when it has requested
 /// TCP-only operation (`Packet_Server.Id = 79`). The TCP path is not split at
 /// eight entries; the official server only applies that split to UDP.
-pub fn bulk_position_frame(entries: &[std::sync::Arc<[u8]>], compress: bool) -> Vec<u8> {
+pub fn bulk_position_frame<T: AsRef<[u8]>>(entries: &[T], compress: bool) -> Vec<u8> {
     udp_tcp_frame(&udp_bulk_payload(entries), compress)
 }
 
@@ -990,6 +992,20 @@ pub fn ingame_error(code: &str, message: &str) -> proto::Server {
     }
 }
 
+/// `ServerPackets.IngameError(code, null, langargs)`: the client shows
+/// `Lang.Get("ingameerror-" + code, langargs)`.
+pub fn ingame_error_lang(code: &str, lang_params: &[String]) -> proto::Server {
+    proto::Server {
+        id: Some(proto::server_id::INGAME_ERROR),
+        ingame_error: Some(proto::IngameError {
+            code: Some(code.to_string()),
+            message: None,
+            lang_params: lang_params.to_vec(),
+        }),
+        ..Default::default()
+    }
+}
+
 pub fn chat_line(message: &str, groupid: i32, chat_type: i32) -> proto::Server {
     proto::Server {
         id: Some(proto::server_id::CHAT_LINE),
@@ -1283,9 +1299,7 @@ pub fn entity_bulk_attributes(
 pub fn entity_bulk_debug_attributes(full: Vec<proto::EntityAttributes>) -> proto::Server {
     proto::Server {
         id: Some(proto::server_id::ENTITY_BULK_DEBUG_ATTRIBUTES),
-        bulk_entity_debug_attributes: Some(proto::BulkEntityDebugAttributes {
-            full_updates: full,
-        }),
+        bulk_entity_debug_attributes: Some(proto::BulkEntityDebugAttributes { full_updates: full }),
         ..Default::default()
     }
 }
@@ -1479,32 +1493,17 @@ pub fn default_roles() -> proto::Roles {
     // and crashes with a null reference if the code is missing from this
     // packet. Privilege levels mirror the vanilla defaults.
     proto::Roles {
-        roles: [
-            ("suvisitor", -1),
-            ("crvisitor", -1),
-            ("limitedsuplayer", -1),
-            ("limitedcrplayer", -1),
-            ("suplayer", 0),
-            ("survival", 0),
-            ("crplayer", 100),
-            ("creative", 100),
-            ("sumod", 200),
-            ("moderator", 200),
-            ("crmod", 500),
-            ("admin", 99999),
-            ("server", 9999),
-            ("spectator", 5),
-            ("guest", -1),
-        ]
-        .into_iter()
-        .map(|(code, level)| proto::Role {
-            code: Some(code.to_string()),
-            // The official serializer writes the signed privilege level with
-            // its uint32 writer, so -1 is five bytes of 0xFF rather than a
-            // sign-extended 64-bit varint.
-            privilege_level: Some(level as u32),
-        })
-        .collect(),
+        roles: crate::roles::DEFAULT_PRIVILEGE_LEVELS
+            .into_iter()
+            .chain([("guest", -1)])
+            .map(|(code, level)| proto::Role {
+                code: Some(code.to_string()),
+                // The official serializer writes the signed privilege level with
+                // its uint32 writer, so -1 is five bytes of 0xFF rather than a
+                // sign-extended 64-bit varint.
+                privilege_level: Some(level as u32),
+            })
+            .collect(),
     }
 }
 
@@ -1999,7 +1998,10 @@ mod tests {
         assert_eq!(chunk.z, Some(-2));
         assert_eq!(chunk.block_entities[0].pos_x, Some(-10));
         assert_eq!(chunk.block_entities[0].pos_z, Some(-20));
-        assert_eq!(chunk.block_entities[0].data.as_deref(), Some(&[1, 2, 3][..]));
+        assert_eq!(
+            chunk.block_entities[0].data.as_deref(),
+            Some(&[1, 2, 3][..])
+        );
     }
 
     #[test]
@@ -2047,7 +2049,10 @@ mod tests {
             data: None,
         };
         let encoded = line.encode_to_vec();
-        assert_eq!(encoded, vec![0x0A, 0x01, b'x', 0x10, 0xFA, 0xFF, 0xFF, 0xFF, 0x0F, 0x18, 0x04]);
+        assert_eq!(
+            encoded,
+            vec![0x0A, 0x01, b'x', 0x10, 0xFA, 0xFF, 0xFF, 0xFF, 0x0F, 0x18, 0x04]
+        );
         assert_eq!(
             proto::ChatLine::decode(encoded.as_slice()).unwrap().groupid,
             Some(-6i32 as u32)

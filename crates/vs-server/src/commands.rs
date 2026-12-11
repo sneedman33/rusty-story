@@ -2903,7 +2903,8 @@ fn claim_volume_would_exceed(
 
 fn area_valid(state: &session::ServerState, area: &crate::claims::Cuboid) -> bool {
     let min = state.config.land_claim_min_size.max(1);
-    area.x2 - area.x1 + 1 >= min && area.y2 - area.y1 + 1 >= min && area.z2 - area.z1 + 1 >= min
+    // `Cuboidi.SizeX/Y/Z`: the end corner is exclusive.
+    area.x2 - area.x1 >= min && area.y2 - area.y1 >= min && area.z2 - area.z1 >= min
 }
 
 fn group_arg(args: &[String], index: usize) -> Option<String> {
@@ -3454,7 +3455,6 @@ fn cmd_land(ctx: &mut Ctx<'_>, rest: &[String]) {
                 let access = if claim.owner_uid == player.uid {
                     "owner"
                 } else if crate::claims::can_access(
-                    true,
                     std::slice::from_ref(claim),
                     &player,
                     &ctx.state
@@ -4268,7 +4268,11 @@ fn cmd_serverconfig(ctx: &mut Ctx<'_>, args: &[String]) {
     }
 }
 
-async fn run_macro(ctx: &mut Ctx<'_>, macro_def: &crate::macros::ServerCommandMacro, args: &[String]) {
+async fn run_macro(
+    ctx: &mut Ctx<'_>,
+    macro_def: &crate::macros::ServerCommandMacro,
+    args: &[String],
+) {
     if !ctx.has(&macro_def.privilege) {
         ctx.error(format!(
             "You need the '{}' privilege to run /{}.",
@@ -4509,10 +4513,7 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
                 .and_then(|value| parse_bool(value))
                 .unwrap_or(!ctx.state.chunks.decoration());
             ctx.state.chunks.set_decoration(value);
-            ctx.reply(format!(
-                "Decopass now {}",
-                if value { "on" } else { "off" }
-            ));
+            ctx.reply(format!("Decopass now {}", if value { "on" } else { "off" }));
         }
         "autogen" => {
             let value = rest
@@ -4520,10 +4521,7 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
                 .and_then(|value| parse_bool(value))
                 .unwrap_or(!ctx.state.chunks.auto_generate());
             ctx.state.chunks.set_auto_generate(value);
-            ctx.reply(format!(
-                "Autogen now {}",
-                if value { "on" } else { "off" }
-            ));
+            ctx.reply(format!("Autogen now {}", if value { "on" } else { "off" }));
         }
         "gt" => {
             let value = rest
@@ -4568,8 +4566,9 @@ async fn cmd_wgen(ctx: &mut Ctx<'_>, args: &[String]) {
             .await
         }
         "testmap" => wgen_testmap(ctx, rest).await,
-        "del" | "delr" | "delrange" | "regen" | "regenk" | "regenc" | "regenrange"
-        | "pregen" => wgen_range_command(ctx, &sub, rest).await,
+        "del" | "delr" | "delrange" | "regen" | "regenk" | "regenc" | "regenrange" | "pregen" => {
+            wgen_range_command(ctx, &sub, rest).await
+        }
         other => ctx.error(format!("Unknown /wgen subcommand '{other}'.")),
     }
 }
@@ -4711,7 +4710,12 @@ async fn wgen_structures_spawn(ctx: &mut Ctx<'_>, args: &[String]) {
 /// draw region noise maps as `map-*.png` in the server's working directory.
 /// Parse an optional numeric command argument, replying vanilla's parser
 /// error when it is malformed.
-fn optional_arg<T: std::str::FromStr>(ctx: &mut Ctx<'_>, args: &[String], index: usize, what: &str) -> Result<Option<T>, ()> {
+fn optional_arg<T: std::str::FromStr>(
+    ctx: &mut Ctx<'_>,
+    args: &[String],
+    index: usize,
+    what: &str,
+) -> Result<Option<T>, ()> {
     match args.get(index) {
         None => Ok(None),
         Some(value) => match value.parse::<T>() {
@@ -4833,7 +4837,10 @@ async fn wgen_delrock(ctx: &mut Ctx<'_>, args: &[String], around_player: bool) {
         for dz in -range..=range {
             for cy in 0..y_count {
                 let key = (mid_x + dx, cy, mid_z + dz);
-                if !players.iter().any(|player| player.is_subscribed_to_chunk(key)) {
+                if !players
+                    .iter()
+                    .any(|player| player.is_subscribed_to_chunk(key))
+                {
                     continue;
                 }
                 let (solid, _) = world.chunk_layers(key);
@@ -4860,7 +4867,11 @@ fn format_two_places(value: f32) -> String {
     let rounded = (value as f64 * 100.0).round() / 100.0;
     let text = format!("{rounded:.2}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text == "-0" { "0".to_string() } else { text.to_string() }
+    if text == "-0" {
+        "0".to_string()
+    } else {
+        text.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -4914,7 +4925,12 @@ fn wgen_testnoise(ctx: &mut Ctx<'_>, args: &[String]) {
             rgb[offset..offset + 3].fill(light);
         }
     }
-    if let Err(error) = crate::debugmap::write_png(std::path::Path::new("noise.png"), SIZE as u32, SIZE as u32, &rgb) {
+    if let Err(error) = crate::debugmap::write_png(
+        std::path::Path::new("noise.png"),
+        SIZE as u32,
+        SIZE as u32,
+        &rgb,
+    ) {
         ctx.error(format!("Could not write noise.png: {error}"));
         return;
     }
@@ -4938,9 +4954,12 @@ fn wgen_treemap(ctx: &mut Ctx<'_>) {
     let mut rgb = vec![0u8; WIDTH * HEIGHT * 3];
     let white_rows = white_bytes / (WIDTH * 4);
     rgb[..white_rows * WIDTH * 3].fill(0xFF);
-    if let Err(error) =
-        crate::debugmap::write_png(std::path::Path::new("treecoveragemap.png"), WIDTH as u32, HEIGHT as u32, &rgb)
-    {
+    if let Err(error) = crate::debugmap::write_png(
+        std::path::Path::new("treecoveragemap.png"),
+        WIDTH as u32,
+        HEIGHT as u32,
+        &rgb,
+    ) {
         ctx.error(format!("Could not write treecoveragemap.png: {error}"));
         return;
     }
@@ -4949,7 +4968,9 @@ fn wgen_treemap(ctx: &mut Ctx<'_>) {
 
 /// Vanilla `/wgen genmap <climate|forest|upheavel|mushroom|ore|gprov|landform|ocean>`.
 async fn wgen_genmap(ctx: &mut Ctx<'_>, args: &[String]) {
-    const SUBS: [&str; 8] = ["climate", "forest", "upheavel", "mushroom", "ore", "gprov", "landform", "ocean"];
+    const SUBS: [&str; 8] = [
+        "climate", "forest", "upheavel", "mushroom", "ore", "gprov", "landform", "ocean",
+    ];
     let Some(kind) = args
         .first()
         .map(|value| value.to_ascii_lowercase())
@@ -4963,10 +4984,18 @@ async fn wgen_genmap(ctx: &mut Ctx<'_>, args: &[String]) {
     };
     let position = player.position();
     let (block_x, block_z) = (position.x as i32, position.z as i32);
-    let Ok(fac) = (if kind == "climate" { optional_arg::<f32>(ctx, args, 1, "decimal number") } else { Ok(None) }) else {
+    let Ok(fac) = (if kind == "climate" {
+        optional_arg::<f32>(ctx, args, 1, "decimal number")
+    } else {
+        Ok(None)
+    }) else {
         return;
     };
-    let Ok(size) = (if kind == "upheavel" { optional_arg::<i32>(ctx, args, 1, "integer") } else { Ok(None) }) else {
+    let Ok(size) = (if kind == "upheavel" {
+        optional_arg::<i32>(ctx, args, 1, "integer")
+    } else {
+        Ok(None)
+    }) else {
         return;
     };
     send_debug_map(
@@ -4985,8 +5014,18 @@ async fn wgen_genmap(ctx: &mut Ctx<'_>, args: &[String]) {
 /// Vanilla `/wgen testmap <...>`.
 async fn wgen_testmap(ctx: &mut Ctx<'_>, args: &[String]) {
     const SUBS: [&str; 12] = [
-        "climate", "geoact", "climater", "forest", "upheavel", "ocean", "ore", "oretopdistort", "wind", "gprov",
-        "landform", "rockstrata",
+        "climate",
+        "geoact",
+        "climater",
+        "forest",
+        "upheavel",
+        "ocean",
+        "ore",
+        "oretopdistort",
+        "wind",
+        "gprov",
+        "landform",
+        "rockstrata",
     ];
     let Some(kind) = args
         .first()
@@ -5013,7 +5052,11 @@ async fn wgen_testmap(ctx: &mut Ctx<'_>, args: &[String]) {
             ) else {
                 return;
             };
-            ore = (scale.unwrap_or(1.0), contrast.unwrap_or(1.0), sub.unwrap_or(0.0));
+            ore = (
+                scale.unwrap_or(1.0),
+                contrast.unwrap_or(1.0),
+                sub.unwrap_or(0.0),
+            );
         }
         _ => {}
     }
@@ -5024,7 +5067,12 @@ async fn wgen_testmap(ctx: &mut Ctx<'_>, args: &[String]) {
         .map(|position| (position.x as i32 / 32, position.z as i32 / 32));
     send_debug_map(
         ctx,
-        crate::worldgen::DebugMapCommand::Testmap { kind, chunk, size, ore },
+        crate::worldgen::DebugMapCommand::Testmap {
+            kind,
+            chunk,
+            size,
+            ore,
+        },
     )
     .await;
 }
@@ -5036,12 +5084,7 @@ async fn wgen_debug_map(ctx: &mut Ctx<'_>, sub: &str, args: &[String]) {
     };
     let position = player.position();
     let (block_x, block_z) = (position.x as i32, position.z as i32);
-    if ctx
-        .state
-        .world
-        .rain_height_at(block_x, block_z)
-        .is_none()
-    {
+    if ctx.state.world.rain_height_at(block_x, block_z).is_none() {
         ctx.reply("Can't check here, beyond chunk boundaries!");
         return;
     }
@@ -5051,8 +5094,19 @@ async fn wgen_debug_map(ctx: &mut Ctx<'_>, sub: &str, args: &[String]) {
     let command = match sub {
         "region" => {
             const SUBS: [&str; 13] = [
-                "climate", "ore", "forest", "upheavel", "ocean", "oretopdistort", "patches",
-                "rockstrata", "gprov", "gprovi", "landform", "landformi", "animal",
+                "climate",
+                "ore",
+                "forest",
+                "upheavel",
+                "ocean",
+                "oretopdistort",
+                "patches",
+                "rockstrata",
+                "gprov",
+                "gprovi",
+                "landform",
+                "landformi",
+                "animal",
             ];
             let Some(kind) = word(0).filter(|kind| SUBS.contains(&kind.as_str())) else {
                 ctx.error(format!(
@@ -5065,12 +5119,16 @@ async fn wgen_debug_map(ctx: &mut Ctx<'_>, sub: &str, args: &[String]) {
                 region_x,
                 region_z,
                 sub: kind,
-                lerp: args.get(1).and_then(|value| parse_bool(value)).unwrap_or(false),
+                lerp: args
+                    .get(1)
+                    .and_then(|value| parse_bool(value))
+                    .unwrap_or(false),
                 ore: args.get(2).cloned(),
             }
         }
         "regions" => {
-            let Some(kind) = word(0).filter(|kind| ["ore", "upheavel", "climate"].contains(&kind.as_str()))
+            let Some(kind) =
+                word(0).filter(|kind| ["ore", "upheavel", "climate"].contains(&kind.as_str()))
             else {
                 ctx.error("Usage: /wgen regions <ore|upheavel|climate> [radius] [orename]");
                 return;
@@ -5088,7 +5146,11 @@ async fn wgen_debug_map(ctx: &mut Ctx<'_>, sub: &str, args: &[String]) {
             DebugMapCommand::Regions {
                 region_x,
                 region_z,
-                ore: if kind == "ore" { args.get(2).cloned() } else { None },
+                ore: if kind == "ore" {
+                    args.get(2).cloned()
+                } else {
+                    None
+                },
                 kind,
                 radius,
             }
@@ -5141,7 +5203,11 @@ pub(crate) fn apply_structure_paste(
     let mut decor_chunks: std::collections::HashMap<(i32, i32, i32), Vec<(i32, i32)>> =
         std::collections::HashMap::new();
     for (pos, face_and_subposition, id) in &paste.decors {
-        let chunk = (pos.0.div_euclid(32), pos.1.div_euclid(32), pos.2.div_euclid(32));
+        let chunk = (
+            pos.0.div_euclid(32),
+            pos.1.div_euclid(32),
+            pos.2.div_euclid(32),
+        );
         let entries = decor_chunks
             .entry(chunk)
             .or_insert_with(|| world.decor_entries(chunk));
@@ -5173,7 +5239,10 @@ pub(crate) fn apply_structure_paste(
 
 /// Parse an integer chunk range argument (vanilla `IntRange(0, 50)`).
 fn wgen_range(value: &str) -> Option<i32> {
-    value.parse::<i32>().ok().filter(|range| (0..=50).contains(range))
+    value
+        .parse::<i32>()
+        .ok()
+        .filter(|range| (0..=50).contains(range))
 }
 
 /// Chunk coordinates around the caller (or the world centre for console and
@@ -5213,54 +5282,49 @@ fn wgen_coords(
 }
 
 async fn wgen_range_command(ctx: &mut Ctx<'_>, sub: &str, rest: &[String]) {
-    let (columns, regions, delete, delete_regions, generate) = if sub == "delrange"
-        || sub == "regenrange"
-    {
-        if rest.len() < 4 {
-            ctx.error("Usage: /wgen delrange <x_start> <z_start> <x_end> <z_end>");
-            return;
-        }
-        let (Some(x1), Some(z1), Some(x2), Some(z2)) = (
-            rest[0].parse::<i32>().ok(),
-            rest[1].parse::<i32>().ok(),
-            rest[2].parse::<i32>().ok(),
-            rest[3].parse::<i32>().ok(),
-        ) else {
-            ctx.error("Chunk coordinates must be integers.");
-            return;
-        };
-        let mut columns = Vec::new();
-        let mut regions = Vec::new();
-        for x in x1.min(x2)..=x1.max(x2) {
-            for z in z1.min(z2)..=z1.max(z2) {
-                columns.push((x, z));
-                regions.push((x / 16, z / 16));
+    let (columns, regions, delete, delete_regions, generate) =
+        if sub == "delrange" || sub == "regenrange" {
+            if rest.len() < 4 {
+                ctx.error("Usage: /wgen delrange <x_start> <z_start> <x_end> <z_end>");
+                return;
             }
-        }
-        regions.sort_unstable();
-        regions.dedup();
-        (
-            columns,
-            regions,
-            true,
-            false,
-            sub == "regenrange",
-        )
-    } else {
-        let Some(range) = rest.first().and_then(|value| wgen_range(value)) else {
-            ctx.reply("Usage: /wgen <del|delr|regen|regenk|regenc|pregen> <chunk_range 0-50>");
-            return;
+            let (Some(x1), Some(z1), Some(x2), Some(z2)) = (
+                rest[0].parse::<i32>().ok(),
+                rest[1].parse::<i32>().ok(),
+                rest[2].parse::<i32>().ok(),
+                rest[3].parse::<i32>().ok(),
+            ) else {
+                ctx.error("Chunk coordinates must be integers.");
+                return;
+            };
+            let mut columns = Vec::new();
+            let mut regions = Vec::new();
+            for x in x1.min(x2)..=x1.max(x2) {
+                for z in z1.min(z2)..=z1.max(z2) {
+                    columns.push((x, z));
+                    regions.push((x / 16, z / 16));
+                }
+            }
+            regions.sort_unstable();
+            regions.dedup();
+            (columns, regions, true, false, sub == "regenrange")
+        } else {
+            let Some(range) = rest.first().and_then(|value| wgen_range(value)) else {
+                ctx.reply("Usage: /wgen <del|delr|regen|regenk|regenc|pregen> <chunk_range 0-50>");
+                return;
+            };
+            if rest.len() > 1 {
+                ctx.reply(
+                    "Landform overrides are not supported; regenerating with the saved landform.",
+                );
+            }
+            let world_centre = sub == "regenc";
+            let (columns, regions) = wgen_coords(ctx, range, world_centre);
+            let delete = sub != "pregen";
+            let delete_regions = matches!(sub, "delr" | "regen" | "regenc");
+            let generate = sub != "del" && sub != "delr";
+            (columns, regions, delete, delete_regions, generate)
         };
-        if rest.len() > 1 {
-            ctx.reply("Landform overrides are not supported; regenerating with the saved landform.");
-        }
-        let world_centre = sub == "regenc";
-        let (columns, regions) = wgen_coords(ctx, range, world_centre);
-        let delete = sub != "pregen";
-        let delete_regions = matches!(sub, "delr" | "regen" | "regenc");
-        let generate = sub != "del" && sub != "delr";
-        (columns, regions, delete, delete_regions, generate)
-    };
 
     let state = Arc::clone(ctx.state);
     let count = columns.len();
@@ -5585,7 +5649,10 @@ fn cmd_debug(ctx: &mut Ctx<'_>, args: &[String]) {
     if !ctx.require("debug") {
         return;
     }
-    if args.first().is_some_and(|arg| arg.eq_ignore_ascii_case("clearvariables")) {
+    if args
+        .first()
+        .is_some_and(|arg| arg.eq_ignore_ascii_case("clearvariables"))
+    {
         ctx.state.variables.clear();
         ctx.reply("Variables cleared");
         return;
@@ -6992,7 +7059,11 @@ fn cmd_entity(ctx: &mut Ctx<'_>, args: &[String]) {
     {
         Some("debug") => {
             // `/entity debug <bool>` toggles `EntityDebugMode`.
-            let on = match args.get(1).map(|value| value.to_ascii_lowercase()).as_deref() {
+            let on = match args
+                .get(1)
+                .map(|value| value.to_ascii_lowercase())
+                .as_deref()
+            {
                 Some("1" | "true" | "on" | "yes") => true,
                 Some("0" | "false" | "off" | "no") => false,
                 _ => {
@@ -7445,7 +7516,10 @@ mod tests {
             }
         ]))
         .unwrap();
-        assert_eq!(privileges_for_role("Builder"), vec!["build", "chat", "give"]);
+        assert_eq!(
+            privileges_for_role("Builder"),
+            vec!["build", "chat", "give"]
+        );
         assert!(is_known_role("builder"));
         assert!(role_codes().iter().any(|code| code == "builder"));
         assert!(role_has_privilege("builder", "build"));
@@ -7519,7 +7593,10 @@ mod tests {
             None,
         ));
         let add = execute_console(&state, "macro addcmd announce hello {param1}").await;
-        assert!(add.replies.iter().any(|line| line.contains("command added")));
+        assert!(add
+            .replies
+            .iter()
+            .any(|line| line.contains("command added")));
         execute_console(&state, "macro desc Greets someone").await;
         execute_console(&state, "macro priv controlserver").await;
         let save = execute_console(&state, "macro save greet").await;
@@ -7551,7 +7628,10 @@ mod tests {
             .any(|line| line.contains("already taken")));
 
         let delete = execute_console(&state, "macro delete greet").await;
-        assert!(delete.replies.iter().any(|line| line.contains("macro deleted")));
+        assert!(delete
+            .replies
+            .iter()
+            .any(|line| line.contains("macro deleted")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -7768,13 +7848,18 @@ fn cmd_npc(ctx: &mut Ctx<'_>, args: &[String]) {
     if !ctx.require("controlserver") {
         return;
     }
-    let sub = args.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    let sub = args
+        .first()
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
     let rest = args.get(1..).unwrap_or(&[]);
     match sub.as_str() {
         "list" | "start" | "stop" | "clear" | "loop" | "remove" | "setname" | "copyskin"
         | "enqueue" | "enq" | "exec" | "upd" => {}
         _ => {
-            ctx.error("Usage: /npc <list|enqueue|upd|start|stop|clear|exec|loop|remove|setname|copyskin>");
+            ctx.error(
+                "Usage: /npc <list|enqueue|upd|start|stop|clear|exec|loop|remove|setname|copyskin>",
+            );
             return;
         }
     }
@@ -7783,22 +7868,28 @@ fn cmd_npc(ctx: &mut Ctx<'_>, args: &[String]) {
     match sub.as_str() {
         "enqueue" | "enq" | "exec" => {
             let exec = sub == "exec";
-            let kind = rest.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+            let kind = rest
+                .first()
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
             match npc_parse_command(ctx, &kind, rest.get(1..).unwrap_or(&[]), exec) {
                 Ok(cmd) => parsed = Some(cmd),
                 Err(e) => return ctx.error(e),
             }
         }
         "upd" => {
-            let kind = rest.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+            let kind = rest
+                .first()
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
             let a = rest.get(1..).unwrap_or(&[]);
             let check = match kind.as_str() {
-                "goto" => npc_int(a, 0, "id").and_then(|_| {
-                    match a.get(1).map(|s| s.as_str()) {
-                        Some("gs") | Some("as") => npc_float(a, 2, "speed").map(|_| ()),
-                        Some(other) => Err(format!("Argument type: Invalid value '{other}', must be gs or as")),
-                        None => Err("Missing argument type".to_string()),
-                    }
+                "goto" => npc_int(a, 0, "id").and_then(|_| match a.get(1).map(|s| s.as_str()) {
+                    Some("gs") | Some("as") => npc_float(a, 2, "speed").map(|_| ()),
+                    Some(other) => Err(format!(
+                        "Argument type: Invalid value '{other}', must be gs or as"
+                    )),
+                    None => Err("Missing argument type".to_string()),
                 }),
                 "lookat" => npc_int(a, 0, "id").and_then(|_| npc_float(a, 1, "yaw").map(|_| ())),
                 _ => Err("Usage: /npc upd <goto|lookat>".to_string()),
@@ -7844,7 +7935,10 @@ fn cmd_npc(ctx: &mut Ctx<'_>, args: &[String]) {
                 if exec {
                     rt.executing.push_back(cmd);
                     crate::npc::start_execute(&mut b.npc, rt, false);
-                    format!("Started executing. {} commands in queue", rt.executing.len())
+                    format!(
+                        "Started executing. {} commands in queue",
+                        rt.executing.len()
+                    )
                 } else {
                     b.npc.commands.push(cmd);
                     "Command enqueued".to_string()
@@ -7927,7 +8021,10 @@ fn cmd_npc(ctx: &mut Ctx<'_>, args: &[String]) {
                     b.npc.loop_commands
                 })
                 .unwrap_or(false);
-            format!("Command list looping is now {}", if on { "on" } else { "off" })
+            format!(
+                "Command list looping is now {}",
+                if on { "on" } else { "off" }
+            )
         }
         "remove" => {
             let index = rest[0].parse::<i32>().unwrap_or(-1);
@@ -7984,8 +8081,15 @@ fn cmd_npc(ctx: &mut Ctx<'_>, args: &[String]) {
 /// Vanilla `CmdTimeswitch`. `toggle` only needs `chat`; the client hotkey
 /// and the timeswitch skill item send `/timeswitch toggle`.
 async fn cmd_timeswitch(ctx: &mut Ctx<'_>, args: &[String]) {
-    let sub = args.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
-    let required = if sub == "toggle" { "chat" } else { "controlserver" };
+    let sub = args
+        .first()
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let required = if sub == "toggle" {
+        "chat"
+    } else {
+        "controlserver"
+    };
     if !ctx.require(required) {
         return;
     }
@@ -8014,13 +8118,21 @@ async fn cmd_timeswitch(ctx: &mut Ctx<'_>, args: &[String]) {
             }
             let player = ctx.handle.clone();
             timeswitch
-                .rebuild(&state, player.as_ref(), crate::worldgen::AltDimensionMode::Copy)
+                .rebuild(
+                    &state,
+                    player.as_ref(),
+                    crate::worldgen::AltDimensionMode::Copy,
+                )
                 .await;
         }
         "relight" => {
             let player = ctx.handle.clone();
             timeswitch
-                .rebuild(&state, player.as_ref(), crate::worldgen::AltDimensionMode::Relight)
+                .rebuild(
+                    &state,
+                    player.as_ref(),
+                    crate::worldgen::AltDimensionMode::Relight,
+                )
                 .await;
         }
         _ => ctx.error("Usage: /timeswitch <toggle|start|setpos|copy|relight>"),
@@ -8034,7 +8146,10 @@ fn cmd_npcs(ctx: &mut Ctx<'_>, args: &[String]) {
     if ctx.current_player().is_none() {
         return;
     }
-    let sub = args.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    let sub = args
+        .first()
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
     let mobs = &ctx.state.mobs;
     match sub.as_str() {
         "startall" | "startallrandom" => {

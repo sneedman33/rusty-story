@@ -1,5 +1,6 @@
 //! Port of vanilla `GenRockStrataNew` plus the rock-strata map layers.
 
+use crate::fastmath::FloorI32;
 use serde::Deserialize;
 
 use crate::blocklayers::{BlockRegistry, ChunkColumn, Map2D};
@@ -392,8 +393,8 @@ impl RockStrataGenerator {
 impl Map2D<'_> {
     /// `IntDataMap2D.GetIntLerpedCorrectly`.
     pub fn get_int_lerped_correctly(&self, x: f32, z: f32) -> f32 {
-        let pos_x_left = (x - 0.5).floor() as i32;
-        let pos_z_left = (z - 0.5).floor() as i32;
+        let pos_x_left = (x - 0.5).floor_i32();
+        let pos_z_left = (z - 0.5).floor_i32();
         let fx = x - (pos_x_left as f32 + 0.5);
         let fz = z - (pos_z_left as f32 + 0.5);
         let size = self.size as i32;
@@ -456,7 +457,9 @@ mod column_tests {
         let generator = RockStrataGenerator::new(&file, 4242, 256, granite, &registry);
         let provinces = Provinces::vanilla(256);
         let strata = generator.generate_maps(3, 5);
-        let geo: Vec<i32> = (0..14 * 14).map(|i| (i * 7 % provinces.len()) as i32).collect();
+        let geo: Vec<i32> = (0..14 * 14)
+            .map(|i| (i * 7 % provinces.len()) as i32)
+            .collect();
         let (chunk_x, chunk_z) = (3 * 16 + 5, 5 * 16 + 9);
         let mut full = ChunkColumn::new(256);
         for lz in 0..32 {
@@ -493,7 +496,10 @@ mod column_tests {
             let a: Vec<i32> = (0..h).map(|y| full.get_block(lx, y, lz)).collect();
             let b: Vec<i32> = (0..h).map(|y| single.get_block(lx, y, lz)).collect();
             assert_eq!(a, b, "column {lx},{lz}");
-            assert!(a.iter().any(|id| *id != granite), "strata applied at {lx},{lz}");
+            assert!(
+                a.iter().any(|id| *id != granite),
+                "strata applied at {lx},{lz}"
+            );
         }
     }
 }
