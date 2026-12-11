@@ -1,4 +1,5 @@
 mod ai;
+mod player_tracking;
 mod auction;
 mod aiming;
 mod binary;
@@ -1602,6 +1603,19 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         }
     });
 
+    // Vanilla `SystemRemotePlayerTracking`: world map player markers.
+    let tracker_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        let tracker = player_tracking::PlayerTracker::new();
+        let mut interval =
+            tokio::time::interval(Duration::from_millis(player_tracking::TICK_MS));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            tracker.tick(&tracker_state);
+        }
+    });
+
     // Region weather simulation. Vanilla ticks every 200 ms and sends a
     // WeatherState whenever a pattern, wind pattern or weather event changes.
     let weather_state = Arc::clone(&state);
@@ -2411,6 +2425,7 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
     crate::monitor::start(Arc::clone(&state));
     crate::heartbeat::start(Arc::clone(&state));
     crate::session::spawn_player_ping_broadcast(Arc::clone(&state));
+    crate::session::spawn_stream_retry(Arc::clone(&state));
 
     // Save on Ctrl-C / SIGTERM because RUN.sh execs this process directly.
     let ctrl_state = Arc::clone(&state);

@@ -510,6 +510,9 @@ pub struct PlayerHandle {
     /// Newest chunk centre that movement asked to stream. Packed into i64;
     /// `i64::MIN` means no request yet.
     stream_target: AtomicI64,
+    /// Set when a stream pass could not send every chunk or map chunk in
+    /// range, so a background pass retries it while the player stands still.
+    stream_incomplete: AtomicBool,
     /// Counts rejected stale position versions so the server can periodically
     /// re-send `positionVersionNumber` to a client that missed the join
     /// teleport and would otherwise freeze in place.
@@ -644,6 +647,7 @@ impl PlayerHandle {
             ready: AtomicBool::new(false),
             chunk_stream: tokio::sync::Mutex::new(ChunkStreamState::default()),
             stream_target: AtomicI64::new(i64::MIN),
+            stream_incomplete: AtomicBool::new(false),
             version_resync: AtomicU32::new(0),
             chunk_center: AtomicI64::new(i64::MIN),
             x: AtomicU64::new(position.x.to_bits()),
@@ -1211,6 +1215,15 @@ impl PlayerHandle {
     pub fn set_stream_target(&self, center: (i32, i32)) {
         let packed = ((center.0 as i64) << 32) | (center.1 as u32 as i64);
         self.stream_target.store(packed, Ordering::Relaxed);
+    }
+
+    pub fn set_stream_incomplete(&self, incomplete: bool) {
+        self.stream_incomplete.store(incomplete, Ordering::Relaxed);
+    }
+
+    /// Clear and return the incomplete-stream flag.
+    pub fn take_stream_incomplete(&self) -> bool {
+        self.stream_incomplete.swap(false, Ordering::Relaxed)
     }
 
     /// True roughly once per second at a normal 15 Hz movement rate, used to

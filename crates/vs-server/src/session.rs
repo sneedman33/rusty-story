@@ -7021,7 +7021,7 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                             sent_chunks,
                             last_center,
                         } = &mut *stream;
-                        if let Err(err) = send_flat_world_at(
+                        match send_flat_world_at(
                             &stream_tx,
                             &stream_state,
                             center,
@@ -7032,12 +7032,18 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                         )
                         .await
                         {
-                            warn!(
-                                "initial chunk streaming failed for client {}: {err:#}",
-                                stream_handle.client_id
-                            );
+                            Ok(complete) => {
+                                *last_center = complete.then_some(center);
+                                stream_handle.set_stream_incomplete(!complete);
+                            }
+                            Err(err) => {
+                                warn!(
+                                    "initial chunk streaming failed for client {}: {err:#}",
+                                    stream_handle.client_id
+                                );
+                                *last_center = Some(center);
+                            }
                         }
-                        *last_center = Some(center);
                         drop(stream);
                         stream_handle.set_chunk_center(center);
                         stream_handle.set_stream_target(center);
@@ -29715,7 +29721,7 @@ pub(crate) async fn stream_world_at(
         sent_chunks,
         last_center,
     } = &mut *stream;
-    send_flat_world_at(
+    let complete = send_flat_world_at(
         &player.outbound,
         state,
         center,
@@ -29725,9 +29731,45 @@ pub(crate) async fn stream_world_at(
         Some(player),
     )
     .await?;
-    *last_center = Some(center);
+    // The client only draws a map tile once its MapChunk and every chunk of
+    // the column have arrived. Leave an incomplete pass unfinished so the
+    // retry loop sends the rest even if the player does not move.
+    if complete {
+        *last_center = Some(center);
+    } else {
+        *last_center = None;
+    }
+    player.set_stream_incomplete(!complete);
     player.set_chunk_center(center);
     Ok(())
+}
+
+/// Retry chunk streams that could not send everything in range (a chunk or
+/// MapChunk that was still generating or failed to load). Streaming is
+/// otherwise only driven by movement, so a player standing still kept a hole
+/// in the world and a blank tile on the map.
+pub fn spawn_stream_retry(state: Arc<ServerState>) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            for player in state.world.players() {
+                if !player.take_stream_incomplete() {
+                    continue;
+                }
+                let Some(center) = player.stream_target() else {
+                    continue;
+                };
+                let state = Arc::clone(&state);
+                tokio::spawn(async move {
+                    if let Err(err) = stream_world_at(&state, &player, center).await {
+                        debug!("chunk stream retry failed: {err:#}");
+                    }
+                });
+            }
+        }
+    });
 }
 
 /// `WorldManager.ForceSendChunkColumn` for other-dimension chunks: send the
@@ -29904,7 +29946,7 @@ async fn send_flat_world_at(
     sent_map_chunks: &mut HashSet<(i32, i32)>,
     sent_chunks: &mut HashSet<(i32, i32, i32)>,
     subscription: Option<&PlayerHandle>,
-) -> Result<()> {
+) -> Result<bool> {
     let block_id = default_surface_block_id(state);
     let official = state.world.official();
     let worldgen = state.chunks.has_worldgen();
@@ -29919,8 +29961,10 @@ async fn send_flat_world_at(
             } else if world.has_column(key.0, key.2) {
                 // Partially saved columns are complete columns: missing
                 // sections are air, not an invitation to regenerate terrain
-                // underneath the official blocks.
-                false
+                // underneath the official blocks. They are still sent (as
+                // empty chunks): the client only builds a column's map tile
+                // once every chunk of it has arrived.
+                key.1 >= 0 && key.1 < y_count
             } else {
                 worldgen && key.1 >= 0 && key.1 < y_count
             }
@@ -30148,15 +30192,35 @@ async fn send_flat_world_at(
         );
     }
 
-    let needed: Vec<(i32, i32, i32)> = (center.0 - radius..=center.0 + radius)
+    let wanted: Vec<(i32, i32, i32)> = (center.0 - radius..=center.0 + radius)
         .flat_map(|x| {
             (center.1 - radius..=center.1 + radius)
                 .flat_map(move |z| (0..y_count).map(move |y| (x, y, z)))
         })
         .filter(|key| !sent_chunks.contains(key) && has_chunk(*key))
         .collect();
+    // Vanilla sends a column's MapChunk before its chunks. A client that
+    // builds a map tile without the MapChunk falls back to its map database
+    // and does not try again, leaving the tile blank.
+    let mut complete = true;
+    let needed: Vec<(i32, i32, i32)> = wanted
+        .into_iter()
+        .filter(|key| {
+            let ready = sent_map_chunks.contains(&(key.0, key.2));
+            complete &= ready;
+            ready
+        })
+        .collect();
     let mut fields = if let Some(official) = &official {
-        official.chunk_fields(&needed).await
+        let mut fields = official.chunk_fields(&needed).await;
+        for (key, field) in needed.iter().zip(fields.iter_mut()) {
+            if field.is_none() && !official.has_chunk(*key) && official.has_column(key.0, key.2) {
+                *field = Some(Arc::from(packets::chunk_field(&flatworld::empty_chunk(
+                    key.0, key.1, key.2,
+                ))));
+            }
+        }
+        fields
     } else if worldgen {
         state.chunks.worldgen_chunks(&needed).await
     } else {
@@ -30192,6 +30256,8 @@ async fn send_flat_world_at(
             sent_chunks.insert(key);
             sent_now.insert(key);
             new_chunks.push((key, field));
+        } else {
+            complete = false;
         }
     }
     debug!(
@@ -30279,7 +30345,7 @@ async fn send_flat_world_at(
         }
     }
 
-    Ok(())
+    Ok(complete)
 }
 
 /// Official server behavior: if a client does not establish its UDP channel
@@ -30472,6 +30538,7 @@ async fn send_world_load(
             &packets::network_channels(proto::NetworkChannels {
                 channel_ids: vec![
                     1,
+                    crate::player_tracking::REMOTE_PLAYER_TRACKER_CHANNEL,
                     packets::SCREENSHAKE_CHANNEL,
                     crate::auction::AUCTION_CHANNEL,
                     CHAR_SELECTION_CHANNEL,
@@ -30484,6 +30551,7 @@ async fn send_world_load(
                 ],
                 channel_names: vec![
                     "EntityAnims".to_string(),
+                    "remoteplayertracker".to_string(),
                     "screenshake".to_string(),
                     "auctionHouse".to_string(),
                     "charselection".to_string(),

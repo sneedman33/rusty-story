@@ -245,6 +245,24 @@ pub struct Config {
     #[arg(long, env = "VS_ALLOW_MAP", default_value_t = true)]
     pub allow_map: bool,
 
+    /// Vanilla `mapHideOtherPlayers`: hide other players on the world map.
+    #[arg(long, env = "VS_MAP_HIDE_OTHER_PLAYERS", default_value_t = false)]
+    pub map_hide_other_players: bool,
+
+    /// Vanilla `mapPlayerRenderDistance`: how far away, in blocks, other
+    /// players still show on the world map. Negative shows them everywhere.
+    #[arg(
+        long,
+        env = "VS_MAP_PLAYER_RENDER_DISTANCE",
+        default_value_t = 1000.0,
+        allow_hyphen_values = true
+    )]
+    pub map_player_render_distance: f64,
+
+    /// Vanilla `mapShowGroupPlayers`: always show group members on the map.
+    #[arg(long, env = "VS_MAP_SHOW_GROUP_PLAYERS", default_value_t = true, action = clap::ArgAction::Set)]
+    pub map_show_group_players: bool,
+
     /// Vanilla `allowDeathwaypointing`: allow automatic death waypoints.
     #[arg(long, env = "VS_ALLOW_DEATHWAYPOINTING", default_value_t = true)]
     pub allow_deathwaypointing: bool,
@@ -877,6 +895,18 @@ pub fn apply_file() -> Result<LoadedConfig> {
     applied += usize::from(apply_value("VS_DEATH_PUNISHMENT", &file.death_punishment));
     applied += usize::from(apply_value("VS_ALLOW_MAP", &file.allow_map));
     applied += usize::from(apply_value(
+        "VS_MAP_HIDE_OTHER_PLAYERS",
+        &file.map_hide_other_players,
+    ));
+    applied += usize::from(apply_value(
+        "VS_MAP_PLAYER_RENDER_DISTANCE",
+        &file.map_player_render_distance,
+    ));
+    applied += usize::from(apply_value(
+        "VS_MAP_SHOW_GROUP_PLAYERS",
+        &file.map_show_group_players,
+    ));
+    applied += usize::from(apply_value(
         "VS_ALLOW_DEATHWAYPOINTING",
         &file.allow_deathwaypointing,
     ));
@@ -1356,6 +1386,9 @@ fn apply_world_configuration(
                 | "allowCropDeath"
                 | "deathPunishment"
                 | "allowMap"
+                | "mapHideOtherPlayers"
+                | "mapPlayerRenderDistance"
+                | "mapShowGroupPlayers"
                 | "allowDeathwaypointing"
                 | "propickNodeSearchRadius"
                 | "allowFallingBlocks"
@@ -1455,6 +1488,16 @@ fn apply_world_configuration(
                 .map(|value| ("VS_DEATH_PUNISHMENT", value.to_string())),
             "allowMap" if file.allow_map.is_none() => {
                 json_bool(value).map(|value| ("VS_ALLOW_MAP", value.to_string()))
+            }
+            "mapHideOtherPlayers" if file.map_hide_other_players.is_none() => {
+                json_bool(value).map(|value| ("VS_MAP_HIDE_OTHER_PLAYERS", value.to_string()))
+            }
+            "mapPlayerRenderDistance" if file.map_player_render_distance.is_none() => value
+                .as_f64()
+                .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+                .map(|value| ("VS_MAP_PLAYER_RENDER_DISTANCE", value.to_string())),
+            "mapShowGroupPlayers" if file.map_show_group_players.is_none() => {
+                json_bool(value).map(|value| ("VS_MAP_SHOW_GROUP_PLAYERS", value.to_string()))
             }
             "allowDeathwaypointing" if file.allow_deathwaypointing.is_none() => {
                 json_bool(value).map(|value| ("VS_ALLOW_DEATHWAYPOINTING", value.to_string()))
@@ -1754,6 +1797,12 @@ struct FileConfig {
     death_punishment: Option<String>,
     #[serde(default)]
     allow_map: Option<bool>,
+    #[serde(default)]
+    map_hide_other_players: Option<bool>,
+    #[serde(default)]
+    map_player_render_distance: Option<f64>,
+    #[serde(default)]
+    map_show_group_players: Option<bool>,
     #[serde(default)]
     allow_deathwaypointing: Option<bool>,
     #[serde(default, alias = "PropickNodeSearchRadius")]
