@@ -2267,6 +2267,27 @@ impl MobManager {
         })
     }
 
+    /// `ItemCreature.OnHeldInteractStart`: a creature placed from its item.
+    /// Vanilla sets `Attributes.origin = "playerplaced"` and
+    /// `WatchedAttributes.noSpawnAnim`, and with `setGuardedEntityAttribute`
+    /// makes the placing player the guarded entity.
+    pub fn spawn_player_placed(
+        &self,
+        code: &str,
+        position: Position,
+        guard: Option<(i64, &str)>,
+    ) -> Option<MobSpawn> {
+        let def = self.definition(code)?;
+        let mut behavior = self.initial_behavior(&def);
+        behavior.origin = Some("playerplaced".to_string());
+        behavior.no_spawn_anim = true;
+        if let Some((entity_id, uid)) = guard {
+            behavior.guarded_entity_id = entity_id;
+            behavior.guarded_player_uid = Some(uid.to_string());
+        }
+        self.spawn_with_behavior(code, position, Some(behavior))
+    }
+
     pub fn spawn_group(&self, code: &str, position: Position, count: usize) -> Vec<MobSpawn> {
         let Some(def) = self.definition(code) else {
             return Vec::new();
@@ -10326,6 +10347,9 @@ fn build_mob_data(
             "guardedEntityId".to_string(),
             Attr::Long(behavior.guarded_entity_id),
         ));
+    }
+    if behavior.no_spawn_anim {
+        tree.push(("noSpawnAnim".to_string(), Attr::Bool(true)));
     }
     if behavior.herd_id != 0 {
         tree.push(("herdId".to_string(), Attr::Long(behavior.herd_id)));

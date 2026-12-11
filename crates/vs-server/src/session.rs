@@ -5724,6 +5724,11 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                             &handle,
                                             (x, y, z),
                                             interaction.on_block_face.unwrap_or(0),
+                                        ) || try_place_creature_item(
+                                            &state,
+                                            &handle,
+                                            (x, y, z),
+                                            interaction.on_block_face.unwrap_or(0),
                                         ) {
                                             continue;
                                         }
@@ -24335,6 +24340,70 @@ fn try_place_boat_item(
     true
 }
 
+/// `ItemCreature.OnHeldInteractStart`: right-clicking a block with a
+/// `creature-*` item places that creature on the targeted face. Survival
+/// players use up one item (before the entity lookup, as vanilla does);
+/// creative players keep it.
+fn try_place_creature_item(
+    state: &ServerState,
+    player: &PlayerHandle,
+    pos: (i32, i32, i32),
+    face: i32,
+) -> bool {
+    let Some(held) = player.inventory().active_stack().cloned() else {
+        return false;
+    };
+    if item_class_name(state, &held).as_deref() != Some("ItemCreature") {
+        return false;
+    }
+    let Some(code) = stack_code(state, &held) else {
+        return false;
+    };
+    if !claim_allows(state, player, pos, crate::claims::BUILD_OR_BREAK) {
+        return true;
+    }
+    if player.game_mode() != 2 {
+        consume_active(state, player, 1);
+        persist_inventory(state, player);
+        queue_inventory_kind(state, player, "hotbar");
+    }
+    // `CodeEndWithoutParts(1)`: `creature-wolf-male` spawns `wolf-male`.
+    let code = code.strip_prefix("game:").unwrap_or(&code);
+    let Some((_, entity_code)) = code.split_once('-') else {
+        return true;
+    };
+    let offset = block_face_offset(face).unwrap_or((0, 0, 0));
+    let player_position = player.position();
+    let spawn_position = Position {
+        x: f64::from(pos.0 + offset.0) + 0.5,
+        y: f64::from(pos.1 + offset.1),
+        z: f64::from(pos.2 + offset.2) + 0.5,
+        yaw: player_position.yaw + std::f32::consts::PI,
+        pitch: 0.0,
+    };
+    let guards = state
+        .assets
+        .as_deref()
+        .and_then(|assets| assets.item(held.item_id.unwrap_or(0)))
+        .and_then(|item| item.attributes.as_deref())
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|value| {
+            value
+                .get("setGuardedEntityAttribute")
+                .and_then(|v| v.as_bool())
+        })
+        .unwrap_or(false);
+    let guard = guards.then(|| (player.entity_id, player.uid.as_str()));
+    if state
+        .mobs
+        .spawn_player_placed(entity_code, spawn_position, guard)
+        .is_none()
+    {
+        warn!("ItemCreature: No such entity - {entity_code}");
+    }
+    true
+}
+
 /// Finish one `EntityBoatConstruction` stage. Returns whether the interaction
 /// was consumed.
 fn try_boat_construction_interaction(
@@ -33904,6 +33973,64 @@ mod tests {
             "held boat item should spawn the raft entity"
         );
         assert!(player.inventory().active_stack().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn holding_a_creature_item_places_the_creature() {
+        let (state, dir) = real_asset_state("creature-item-place");
+        let player = test_player_handle(&state, 1, 11, "Herder", "herder-uid");
+        let assets = state.assets.as_deref().unwrap();
+        let wolf = assets
+            .item_by_code("creature-wolf-eurasian-adult-male")
+            .and_then(|item| item.item_id)
+            .expect("wolf creature item");
+        let give = |count| {
+            player.with_inventory(|inventory| {
+                inventory.hotbar[0] = Some(proto::ItemStack {
+                    item_class: Some(1),
+                    item_id: Some(wolf),
+                    stack_size: Some(count),
+                    attributes: None,
+                });
+                inventory.active_slot = 0;
+            });
+        };
+        let here = Position {
+            x: 0.5,
+            y: 101.0,
+            z: 0.5,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        // Creative: the creature appears on top of the clicked block and the
+        // item stays in the hand.
+        player.set_game_mode(2);
+        give(1);
+        assert!(try_place_creature_item(&state, &player, (0, 100, 0), 4));
+        assert_eq!(
+            state.mobs.nearby_codes(here, 1.0),
+            vec!["wolf-eurasian-adult-male".to_string()]
+        );
+        assert_eq!(
+            player.inventory().active_stack().unwrap().stack_size,
+            Some(1)
+        );
+        let saved = state.mobs.save_entities();
+        let (attributes, _) = crate::treeattr::decode(&saved[0].6).expect("attributes");
+        assert_eq!(
+            crate::treeattr::get_string_path(&attributes, "origin").as_deref(),
+            Some("playerplaced")
+        );
+        // Survival: placing uses up one item.
+        player.set_game_mode(1);
+        give(2);
+        assert!(try_place_creature_item(&state, &player, (0, 100, 0), 4));
+        assert_eq!(state.mobs.nearby_codes(here, 1.0).len(), 2);
+        assert_eq!(
+            player.inventory().active_stack().unwrap().stack_size,
+            Some(1)
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

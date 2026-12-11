@@ -187,6 +187,10 @@ pub struct SavedMobBehavior {
     /// `Entity.Attributes.origin` (`devastation`, `bellalarm`, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// `WatchedAttributes.noSpawnAnim`: set by `ItemCreature` so a placed
+    /// creature skips its `spawnAnimation`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_spawn_anim: bool,
     /// `WatchedAttributes.variables` (`VariablesModSystem` entity scope).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub variables: std::collections::BTreeMap<String, String>,
