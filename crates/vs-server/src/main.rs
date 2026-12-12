@@ -1527,6 +1527,35 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         loop {
             interval.tick().await;
             let step = item_state.entities.step(ITEM_SEND_INTERVAL);
+            for (position, frame) in step.updated {
+                item_state.world.broadcast_around(
+                    position,
+                    crate::positions::TRACKING_RANGE,
+                    frame,
+                    None,
+                );
+            }
+            for position in step.extinguished {
+                // `PlaySoundAt("sounds/effect/extinguish", X + 0.5, Y + 0.75,
+                // Z + 0.5, null, false, 16)`.
+                let frame: Arc<[u8]> = packets::frame(
+                    &packets::sound(
+                        "sounds/effect/extinguish",
+                        position.x + 0.5,
+                        position.y + 0.75,
+                        position.z + 0.5,
+                        1.0,
+                        16.0,
+                        1.0,
+                        0,
+                    ),
+                    item_state.config.compress_packets(),
+                )
+                .into();
+                item_state
+                    .world
+                    .broadcast_around(position, 16.0, frame, None);
+            }
             for (id, _, next, motion) in step.moved {
                 if let Some(payload) = item_state.entities.position_payload(id) {
                     item_state.position_queue.push_entity(
@@ -1747,6 +1776,7 @@ async fn run(mut config: Config, seed_explicit: bool) -> Result<()> {
         loop {
             interval.tick().await;
             crate::survival::tick_oxygen(&oxygen_state);
+            session::extinguish_swimming_torches(&oxygen_state);
         }
     });
 

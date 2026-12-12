@@ -148,7 +148,7 @@ impl PlayerInventory {
     /// `EnumItemClass.Block` is 0. Negative classes are empty stacks.
     pub fn active_block_id(&self) -> Option<i32> {
         self.active_stack().and_then(|stack| {
-            (stack.item_class == Some(0) && stack.item_id.unwrap_or(0) > 0)
+            (stack.item_class.unwrap_or(0) == 0 && stack.item_id.unwrap_or(0) > 0)
                 .then_some(stack.item_id.unwrap_or(0))
         })
     }
@@ -444,7 +444,17 @@ fn empty_stack() -> proto::ItemStack {
 }
 
 pub(crate) fn sanitize_stack(stack: Option<proto::ItemStack>) -> Option<proto::ItemStack> {
-    stack.filter(|stack| stack.item_class.unwrap_or(0) >= 0 && stack.item_id.unwrap_or(0) > 0)
+    stack
+        .filter(|stack| stack.item_class.unwrap_or(0) >= 0 && stack.item_id.unwrap_or(0) > 0)
+        .map(|mut stack| {
+            // The game's protobuf writer omits fields equal to 0, so a block
+            // stack from the client (ItemClass 0, e.g. a creative pick-block
+            // `CreateItemstack`) arrives with no item class. Store it
+            // explicitly so block checks like `active_block_id` see a block.
+            stack.item_class.get_or_insert(0);
+            stack.stack_size.get_or_insert(0);
+            stack
+        })
 }
 
 /// Per-client chunk streaming bookkeeping. TCP and UDP position packets both
@@ -7070,4 +7080,26 @@ pub fn world_random() -> f64 {
     value ^= value << 17;
     WORLD_RAND.store(value, Ordering::Relaxed);
     ((value >> 11) as f64) / ((1u64 << 53) as f64)
+}
+
+#[cfg(test)]
+mod sanitize_stack_tests {
+    use super::*;
+
+    #[test]
+    fn client_block_stacks_without_item_class_are_blocks() {
+        // Creative pick-block sends ItemClass 0 omitted on the wire.
+        let stack = proto::ItemStack {
+            item_class: None,
+            item_id: Some(42),
+            stack_size: Some(1),
+            attributes: None,
+        };
+        let stored = sanitize_stack(Some(stack)).expect("kept");
+        assert_eq!(stored.item_class, Some(0));
+        let mut inventory = PlayerInventory::default();
+        inventory.set_hotbar(0, Some(stored));
+        inventory.set_active_slot(0);
+        assert_eq!(inventory.active_block_id(), Some(42));
+    }
 }

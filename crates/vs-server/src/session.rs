@@ -5302,16 +5302,10 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                 ) {
                                     continue;
                                 }
-                                if handle.shift_key()
-                                    && crate::extra::try_place_pile(
-                                        &state,
-                                        &handle,
-                                        pos,
-                                        interaction.on_block_face,
-                                    )
-                                {
-                                    continue;
-                                }
+                                // Ingots, plates, planks and firewood are
+                                // `GroundStorable` in 1.22; no item uses the
+                                // legacy `IBlockItemPile` piles any more, so
+                                // sneak-placing goes to ground storage below.
                                 if crate::extra::try_block_special(&state, &handle, pos) {
                                     continue;
                                 }
@@ -5561,6 +5555,35 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                         let pos = (x, y, z);
                                         let held = handle.inventory().active_stack().cloned();
                                         if let Some(stack) = held.as_ref() {
+                                            // BlockTorch.OnHeldInteractStart: an
+                                            // extinct torch held at a block whose
+                                            // OnTryIgniteStack is Ignitable plays
+                                            // the ignite sound and starts lighting.
+                                            if held_is_extinct_torch(&state, stack)
+                                                && lights_held_torch(&state, pos)
+                                                && claim_allows(
+                                                    &state,
+                                                    &handle,
+                                                    pos,
+                                                    crate::claims::USE,
+                                                )
+                                            {
+                                                state
+                                                    .ignition_usage
+                                                    .lock()
+                                                    .expect("ignition usage")
+                                                    .insert(client_id, (Instant::now(), pos));
+                                                play_sound_at_player(
+                                                    &state,
+                                                    &handle,
+                                                    "sounds/torch-ignite",
+                                                    1.0,
+                                                    16.0,
+                                                    1.0,
+                                                    true,
+                                                );
+                                                continue;
+                                            }
                                             let firestarter = item_class_name(&state, stack)
                                                 .as_deref()
                                                 == Some("ItemFirestarter");
@@ -5981,6 +6004,30 @@ pub async fn handle_connection(socket: TcpStream, state: Arc<ServerState>) -> Re
                                     pos.2,
                                     held.as_ref().and_then(|stack| stack_code(&state, stack))
                                 );
+                                    // BlockTorch.OnHeldInteractStep lights a
+                                    // held extinct torch once OnTryIgniteStack
+                                    // reports IgniteNow (after two seconds);
+                                    // the client stops at that moment, so the
+                                    // server measures a little less.
+                                    if held
+                                        .as_ref()
+                                        .is_some_and(|stack| held_is_extinct_torch(&state, stack))
+                                    {
+                                        if seconds >= 1.6
+                                            && lights_held_torch(&state, pos)
+                                            && light_held_torch(&state, &handle)
+                                        {
+                                            persist_inventory(&state, &handle);
+                                            sync_inventory_kinds(
+                                                &tx,
+                                                &state,
+                                                &handle,
+                                                &["hotbar", "backpack"],
+                                            )
+                                            .await?;
+                                        }
+                                        continue;
+                                    }
                                     // ItemFirestarter.OnHeldInteractStop only
                                     // tries to ignite when
                                     // `world.Rand.NextDouble() <= 0.25`.
@@ -15426,6 +15473,200 @@ fn ignite_extinct_torch(state: &ServerState, pos: (i32, i32, i32)) -> bool {
     true
 }
 
+/// `ServerSystemInventory` calls `OnHeldIdle` on the left-hand slot every
+/// tick, and on the active slot unless the player is using it. For a lit
+/// torch, `BlockTorch.OnHeldIdle` swaps in the extinct variant (same stack
+/// size) while the player is swimming and plays the extinguish sound.
+pub(crate) fn extinguish_swimming_torches(state: &ServerState) {
+    let Some(assets) = state.assets.as_deref() else {
+        return;
+    };
+    for player in state.world.players() {
+        if !player.is_ready() || !player_is_swimming(state, &player) {
+            continue;
+        }
+        let using = state
+            .ignition_usage
+            .lock()
+            .expect("ignition usage")
+            .contains_key(&player.client_id);
+        let changed = player.with_inventory(|inventory| {
+            let mut slots = vec![crate::world::HOTBAR_SLOTS - 1];
+            if !using {
+                slots.push(inventory.active_slot.max(0) as usize);
+            }
+            let mut changed = false;
+            for slot in slots {
+                let Some(extinct) = inventory
+                    .hotbar
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .and_then(|stack| crate::item_entities::extinct_torch_variant(assets, stack))
+                else {
+                    continue;
+                };
+                inventory.hotbar[slot] = Some(extinct);
+                changed = true;
+            }
+            changed
+        });
+        if !changed {
+            continue;
+        }
+        let p = player.position();
+        let frame: Arc<[u8]> = packets::frame(
+            &packets::sound(
+                "sounds/effect/extinguish",
+                p.x + 0.5,
+                p.y + 0.75,
+                p.z + 0.5,
+                1.0,
+                16.0,
+                1.0,
+                0,
+            ),
+            state.config.compress_packets(),
+        )
+        .into();
+        state.world.broadcast_around(p, 16.0, frame, None);
+        persist_inventory(state, &player);
+        queue_inventory_kind(state, &player, "hotbar");
+    }
+}
+
+/// `EntityBehaviorControlledPhysics`: `Swimming` is whether the fluid layer
+/// at `Y + SwimmingOffsetY` holds a liquid. The player's selection box is
+/// 0 to 1.85, so `SwimmingOffsetY = 1.85 * 0.66`.
+fn player_is_swimming(state: &ServerState, player: &PlayerHandle) -> bool {
+    let p = player.position();
+    let pos = (
+        p.x.floor() as i32,
+        (p.y + 1.85 * 0.66).floor() as i32,
+        p.z.floor() as i32,
+    );
+    let Some(assets) = state.assets.as_deref() else {
+        return false;
+    };
+    state
+        .world
+        .liquid_edit(pos)
+        .filter(|id| *id != 0)
+        .or_else(|| state.world.official_fluid_block(pos))
+        .and_then(|id| assets.block(id))
+        .is_some_and(|block| block.liquid_code.is_some() && block.liquid_level.unwrap_or(0) > 0)
+}
+
+/// `BlockTorch.isExtinct` for a held stack: the `extinct` or `burnedout`
+/// state. Only these run the held-torch ignition in `OnHeldInteractStart`.
+fn held_is_extinct_torch(state: &ServerState, stack: &proto::ItemStack) -> bool {
+    if stack.item_class != Some(0) {
+        return false;
+    }
+    state
+        .assets
+        .as_deref()
+        .and_then(|assets| assets.block(stack.item_id.unwrap_or(0)))
+        .is_some_and(|block| {
+            block.blockclass.as_deref() == Some("BlockTorch")
+                && block
+                    .code
+                    .as_deref()
+                    .is_some_and(|code| code.contains("-extinct-") || code.contains("-burnedout-"))
+        })
+}
+
+/// `new ItemStack(GetBlock(CodeWithVariant("state", "lit")))` for a held
+/// torch: one lit torch with no attributes.
+fn lit_torch_stack(state: &ServerState, stack: &proto::ItemStack) -> Option<proto::ItemStack> {
+    let assets = state.assets.as_deref()?;
+    let code = assets.block(stack.item_id.unwrap_or(0))?.code.as_deref()?;
+    let lit_code = code
+        .replace("-extinct-", "-lit-")
+        .replace("-burnedout-", "-lit-");
+    let lit_id = assets.block_by_code(&lit_code)?.block_id?;
+    Some(proto::ItemStack {
+        item_class: Some(0),
+        item_id: Some(lit_id),
+        stack_size: Some(1),
+        ..Default::default()
+    })
+}
+
+/// `IIgnitable.OnTryIgniteStack`: whether a block lights a held extinct
+/// torch. Every vanilla implementation the server simulates returns
+/// `Ignitable` while burning and `IgniteNow` after two seconds: firepit,
+/// clay oven, forge, coal pile, pit kiln, charcoal pit and a lit torch.
+/// Bloomery, ground storage and bombs never light a held stack.
+fn lights_held_torch(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    use crate::stations::StationKind;
+    let Some(assets) = state.assets.as_deref() else {
+        return false;
+    };
+    let Some(block) = assets.block(crate::blocks::effective_block_id(state, pos)) else {
+        return false;
+    };
+    match block.blockclass.as_deref() {
+        Some("BlockTorch") => block
+            .code
+            .as_deref()
+            .is_some_and(|code| code.contains("-lit-")),
+        Some(
+            "BlockFirepit" | "BlockClayOven" | "BlockForge" | "BlockCoalPile" | "BlockPitkiln"
+            | "BlockCharcoalPit",
+        ) => state.stations.station(pos).is_some_and(|station| {
+            let data = station.data();
+            match data.kind {
+                StationKind::Firepit | StationKind::Oven => data.fuel_burn_time > 0.0,
+                StationKind::Forge => data.forge_burning,
+                StationKind::CoalPile => data.gs_burning,
+                StationKind::PitKiln => data.pitkiln_lit,
+                StationKind::CharcoalPit => data.charcoal_pit_lit,
+                _ => false,
+            }
+        }),
+        _ => false,
+    }
+}
+
+/// The `IgniteNow` branch of `BlockTorch.OnHeldInteractStep`: the held
+/// extinct torch becomes one lit torch. A single torch is replaced in its
+/// slot; from a larger stack one is taken out and the lit torch is given
+/// to the player, or dropped at their feet when it does not fit.
+fn light_held_torch(state: &ServerState, player: &PlayerHandle) -> bool {
+    let Some(held) = player.inventory().active_stack().cloned() else {
+        return false;
+    };
+    if !held_is_extinct_torch(state, &held) {
+        return false;
+    }
+    let Some(lit) = lit_torch_stack(state, &held) else {
+        return false;
+    };
+    let leftover = player.with_inventory(|inventory| {
+        let slot = inventory.active_slot.max(0) as usize;
+        if held.stack_size.unwrap_or(0) <= 1 {
+            inventory.hotbar[slot] = Some(lit);
+            None
+        } else {
+            if let Some(stack) = inventory.hotbar[slot].as_mut() {
+                stack.stack_size = Some(stack.stack_size.unwrap_or(1) - 1);
+            }
+            add_to_inventory(state, inventory, lit)
+        }
+    });
+    if let Some(stack) = leftover {
+        let outcome = state
+            .entities
+            .spawn_item(stack, player.position(), (0.0, 0.0, 0.0));
+        if let Some(frame) = outcome.spawn_frame {
+            state
+                .world
+                .broadcast_around(outcome.position, 64.0, frame, None);
+        }
+    }
+    true
+}
+
 fn is_held_ignitable_block(state: &ServerState, pos: (i32, i32, i32)) -> bool {
     is_firepit_block(state, pos)
         || is_oven_block(state, pos)
@@ -17054,6 +17295,242 @@ fn ground_storage_props_with_layout(text: &str, layout: &str) -> String {
     serde_json::to_string(&value).unwrap_or_else(|_| format!("{{\"layout\":\"{layout}\"}}"))
 }
 
+/// Whether a ground storage click hit the top face. Hits are relative to
+/// the clicked block; without one the click is taken as a top-face click.
+fn ground_storage_hit_on_top(hit: Option<(f64, f64, f64)>) -> bool {
+    hit.is_none_or(|(_, y, _)| y >= 0.999)
+}
+
+/// The `GroundStorageProperties` a pile was created with, else those of
+/// its contents or of the held stack.
+fn station_ground_storage_config(
+    state: &ServerState,
+    data: &crate::stations::StationData,
+    held: Option<&proto::ItemStack>,
+) -> GroundStorableConfig {
+    data.storage_props
+        .as_deref()
+        .map(ground_storable_config_from_json)
+        .or_else(|| {
+            data.inventory
+                .iter()
+                .flatten()
+                .next()
+                .and_then(|pile| ground_storable_config(state, pile))
+        })
+        .or_else(|| held.and_then(|stack| ground_storable_config(state, stack)))
+        .unwrap_or(GroundStorableConfig {
+            layout: GroundStorageLayout::SingleCenter,
+            capacity: 1,
+            transfer: 1,
+            bulk: 4,
+        })
+}
+
+fn ground_storage_max_stacking_height(data: &crate::stations::StationData) -> i64 {
+    data.storage_props
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|value| value.get("maxStackingHeight").and_then(|v| v.as_i64()))
+        .unwrap_or(-1)
+}
+
+/// `BlockEntityGroundStorage.putOrGetItemStacking` for Stacking and
+/// Messy12 piles: a full pile passes the click to the pile on top of it,
+/// sneaking on a full pile starts a new pile above, otherwise sneaking puts
+/// one portion in and a plain click takes one out.
+async fn groundstorage_stacking(
+    state: &Arc<ServerState>,
+    player: &PlayerHandle,
+    mut pos: (i32, i32, i32),
+    sneaking: bool,
+    hit: Option<(f64, f64, f64)>,
+) -> Result<bool> {
+    let Some(assets) = state.assets.as_deref() else {
+        return Ok(false);
+    };
+    let held = player.inventory().active_stack().cloned();
+    let creative = player.game_mode() == 2;
+    let quantity = |config: &GroundStorableConfig| {
+        if player.ctrl_key() {
+            config.bulk
+        } else {
+            config.transfer
+        }
+    };
+    let pile_at = |at: (i32, i32, i32)| {
+        let is_gs = assets
+            .block(crate::blocks::effective_block_id(state, at))
+            .and_then(|block| block.blockclass.as_deref())
+            == Some("BlockGroundStorage");
+        if !is_gs {
+            return None;
+        }
+        if state.stations.station(at).is_none() {
+            ensure_station_for_block(state, at);
+        }
+        let station = state.stations.station(at)?;
+        let data = station.data();
+        let config = station_ground_storage_config(state, &data, held.as_ref());
+        let first = data.inventory.first().cloned().flatten();
+        let max_height = ground_storage_max_stacking_height(&data);
+        Some((config, first, max_height))
+    };
+    loop {
+        let Some((config, pile, max_height)) = pile_at(pos) else {
+            return Ok(false);
+        };
+        let total = pile.as_ref().map_or(0, |pile| pile.stack_size.unwrap_or(0));
+        let equal = pile.is_none()
+            || !sneaking
+            || held
+                .as_ref()
+                .zip(pile.as_ref())
+                .is_some_and(|(held, pile)| same_stack(pile, held));
+        let above = (pos.0, pos.1 + 1, pos.2);
+        let above_pile = pile_at(above);
+        if total >= config.capacity {
+            if let Some((above_config, above_first, _)) = above_pile.as_ref() {
+                let up_stacking = equal && above_config.layout == GroundStorageLayout::Stacking;
+                let take_up = held.is_none()
+                    && above_first
+                        .as_ref()
+                        .zip(pile.as_ref())
+                        .is_some_and(|(top, ours)| same_stack(top, ours));
+                if up_stacking || take_up {
+                    pos = above;
+                    continue;
+                }
+            }
+        }
+        if sneaking && held.is_none() {
+            return Ok(false);
+        }
+        if sneaking && total >= config.capacity {
+            let Some(held) = held.as_ref() else {
+                return Ok(false);
+            };
+            let pile_block = crate::blocks::effective_block_id(state, pos);
+            if above.1 >= state.config.map_size_y as i32
+                || !block_is_replaceable_by(
+                    state,
+                    crate::blocks::effective_block_id(state, above),
+                    pile_block,
+                )
+            {
+                return Ok(false);
+            }
+            if !equal && !ground_storage_hit_on_top(hit) {
+                return Ok(false);
+            }
+            let mut height = 1;
+            if max_height > 0 {
+                let mut below = pos;
+                loop {
+                    below = (below.0, below.1 - 1, below.2);
+                    match pile_at(below) {
+                        Some((_, Some(first), _))
+                            if pile.as_ref().is_some_and(|ours| same_stack(&first, ours)) =>
+                        {
+                            height += 1
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            if !(max_height < 0 || height < max_height || !equal) {
+                return Ok(false);
+            }
+            // `BlockGroundStorage.CreateStorage` on the cell above.
+            let Some(held_config) = ground_storable_config(state, held) else {
+                return Ok(false);
+            };
+            state.world.set_block(above, pile_block);
+            state.world.broadcast_block_edit(above, pile_block, None);
+            state.worldsim.on_block_change(state, above);
+            ensure_station_for_block(state, above);
+            let Some(station) = state.stations.station(above) else {
+                return Ok(false);
+            };
+            let put = quantity(&held_config).min(held.stack_size.unwrap_or(0));
+            {
+                let mut data = station.data();
+                if data.inventory.len() < 4 {
+                    data.inventory.resize(4, None);
+                }
+                data.storage_props = ground_storable_props_json(state, held);
+                let mut stack = held.clone();
+                stack.stack_size = Some(put);
+                data.inventory[0] = (put > 0).then_some(stack);
+                data.dirty = true;
+            }
+            if put > 0 {
+                consume_active(state, player, put);
+            }
+            sync_inventory_kinds(&player.outbound, state, player, &["hotbar", "backpack"]).await?;
+            persist_inventory(state, player);
+            broadcast_station(state, above, None);
+            return Ok(true);
+        }
+        if sneaking && !equal {
+            return Ok(false);
+        }
+        if !sneaking {
+            return finish_groundstorage_take(state, player, pos, 0).await;
+        }
+        // `TryPutItem`.
+        let Some(held) = held.as_ref() else {
+            return Ok(false);
+        };
+        if total >= config.capacity {
+            return Ok(false);
+        }
+        let Some(station) = state.stations.station(pos) else {
+            return Ok(false);
+        };
+        let (put, take_from_hand) = {
+            let mut data = station.data();
+            if data.inventory.is_empty() {
+                data.inventory.resize(4, None);
+            }
+            let put = match data.inventory[0].as_mut() {
+                // An empty slot is filled with `TryPutInto`, which moves the
+                // items even in creative.
+                None => {
+                    let put = quantity(&config).min(held.stack_size.unwrap_or(0));
+                    if put > 0 {
+                        let mut stack = held.clone();
+                        stack.stack_size = Some(put);
+                        data.inventory[0] = Some(stack);
+                    }
+                    (put, true)
+                }
+                Some(pile) => {
+                    let put = quantity(&config)
+                        .min(held.stack_size.unwrap_or(0))
+                        .min(config.capacity - total);
+                    if put > 0 {
+                        pile.stack_size = Some(pile.stack_size.unwrap_or(0) + put);
+                    }
+                    (put, !creative)
+                }
+            };
+            data.dirty = true;
+            put
+        };
+        if put <= 0 {
+            return Ok(false);
+        }
+        if take_from_hand {
+            consume_active(state, player, put);
+            sync_inventory_kinds(&player.outbound, state, player, &["hotbar", "backpack"]).await?;
+            persist_inventory(state, player);
+        }
+        broadcast_station(state, pos, None);
+        return Ok(true);
+    }
+}
+
 async fn try_groundstorage_interaction_inner(
     state: &Arc<ServerState>,
     player: &PlayerHandle,
@@ -17066,6 +17543,23 @@ async fn try_groundstorage_interaction_inner(
     };
     let shift = player.shift_key() || assume_shift;
     let held = player.inventory().active_stack().cloned();
+    let is_ground_storage = |at: (i32, i32, i32)| {
+        assets
+            .block(crate::blocks::effective_block_id(state, at))
+            .and_then(|block| block.blockclass.as_deref())
+            == Some("BlockGroundStorage")
+    };
+    // `CollectibleBehaviorGroundStorable.Interact`: with a ground storage
+    // pile on the clicked block, the pile is interacted with instead of
+    // starting a new one.
+    let mut pos = pos;
+    if held.is_some()
+        && shift
+        && !is_ground_storage(pos)
+        && is_ground_storage((pos.0, pos.1 + 1, pos.2))
+    {
+        pos = (pos.0, pos.1 + 1, pos.2);
+    }
     let aimed_id = crate::blocks::effective_block_id(state, pos);
     let aimed_class = assets
         .block(aimed_id)
@@ -17075,9 +17569,19 @@ async fn try_groundstorage_interaction_inner(
         let Some(stack) = held.as_ref() else {
             return Ok(false);
         };
-        let Some(config) = ground_storable_config(state, stack) else {
+        let Some(mut config) = ground_storable_config(state, stack) else {
             return Ok(false);
         };
+        // `CreateStorage` puts the first portion in through `TryPutItem`,
+        // which moves the bulk quantity while ctrl is held.
+        if player.ctrl_key()
+            && matches!(
+                config.layout,
+                GroundStorageLayout::Stacking | GroundStorageLayout::Messy12
+            )
+        {
+            config.transfer = config.bulk;
+        }
         if !shift
             || state.stations.station(pos).is_some()
             || !crate::commands::player_has_privilege(player, "build")
@@ -17091,7 +17595,9 @@ async fn try_groundstorage_interaction_inner(
             return Ok(false);
         }
         let target = (pos.0, pos.1 + 1, pos.2);
+        // New piles only start on the top face of the clicked block.
         if crate::blocks::effective_block_id(state, pos) == 0
+            || !ground_storage_hit_on_top(hit)
             || !block_is_replaceable(state, crate::blocks::effective_block_id(state, target))
         {
             return Ok(false);
@@ -17129,6 +17635,18 @@ async fn try_groundstorage_interaction_inner(
     let Some(station) = state.stations.station(pos) else {
         return Ok(false);
     };
+    if matches!(
+        station_ground_storage_config(state, &station.data(), held.as_ref()).layout,
+        GroundStorageLayout::Stacking | GroundStorageLayout::Messy12
+    ) {
+        if held
+            .as_ref()
+            .is_some_and(|stack| ground_storable_config(state, stack).is_none())
+        {
+            return Ok(false);
+        }
+        return groundstorage_stacking(state, player, pos, shift, hit).await;
+    }
     let (config, slot, occupied) = {
         let data = station.data();
         // Fired pottery is often no longer ground-storable itself (fired tool
@@ -39752,6 +40270,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn firewood_piles_stack_upward_only_when_full() {
+        let (state, dir) = real_asset_state("ground-storage-firewood-stacking");
+        let assets = state.assets.as_ref().unwrap();
+        let firewood = assets
+            .item_by_code("firewood")
+            .and_then(|item| item.item_id)
+            .unwrap();
+        let ground = assets
+            .block_by_code("rock-granite")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        state.world.set_block((1, 99, 0), ground);
+        let player = test_player_handle(&state, 1, 11, "Camper", "camper-uid");
+        player.set_position(Position {
+            x: 0.5,
+            y: 100.0,
+            z: 0.5,
+            yaw: 0.0,
+            pitch: 0.0,
+        });
+        player.with_inventory(|inventory| {
+            inventory.hotbar[0] = Some(proto::ItemStack {
+                item_class: Some(1),
+                item_id: Some(firewood),
+                stack_size: Some(64),
+                attributes: None,
+            });
+            inventory.active_slot = 0;
+        });
+        player.set_shift_key(true);
+        let size_at = |pos: (i32, i32, i32)| {
+            state.stations.station(pos).and_then(|station| {
+                station.data().inventory.first().cloned().flatten()?.stack_size
+            })
+        };
+        let lower = (1, 100, 0);
+        let upper = (1, 101, 0);
+        let top_hit = Some((0.5, 1.0, 0.5));
+        // A side click on the ground block starts no pile.
+        assert!(
+            !try_station_interaction(&state, &player, (1, 99, 0), Some((1.0, 0.5, 0.5)), None)
+                .await
+                .unwrap()
+        );
+        assert!(
+            try_station_interaction(&state, &player, (1, 99, 0), top_hit, None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(size_at(lower), Some(2));
+        // Clicking the pile, or the block under it, fills it two at a time
+        // without starting a pile above it.
+        for click in 1..16 {
+            let target = if click % 2 == 0 { (1, 99, 0) } else { lower };
+            assert!(
+                try_station_interaction(&state, &player, target, top_hit, None)
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(size_at(lower), Some(2 + 2 * click));
+            assert_eq!(crate::blocks::effective_block_id(&state, upper), 0);
+        }
+        assert_eq!(size_at(lower), Some(32));
+        // Only a full pile starts a new one on top of it.
+        assert!(
+            try_station_interaction(&state, &player, lower, top_hit, None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(size_at(lower), Some(32));
+        assert_eq!(size_at(upper), Some(2));
+        // Clicks on the full lower pile go to the pile above it.
+        assert!(
+            try_station_interaction(&state, &player, lower, None, None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(size_at(upper), Some(4));
+        assert_eq!(
+            player
+                .inventory()
+                .active_stack()
+                .and_then(|stack| stack.stack_size),
+            Some(64 - 36)
+        );
+        // Taking without sneaking takes from the top pile first.
+        player.set_shift_key(false);
+        player.with_inventory(|inventory| inventory.hotbar[0] = None);
+        assert!(
+            try_station_interaction(&state, &player, lower, None, None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(size_at(upper), Some(2));
+        assert_eq!(size_at(lower), Some(32));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn firewood_creates_a_ground_storage_pile() {
         let (state, dir) = real_asset_state("ground-storage-firewood");
         let assets = state.assets.as_ref().unwrap();
@@ -40008,6 +40625,119 @@ mod tests {
             "dropping must spawn a ground item entity"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn held_lit_torches_go_out_while_swimming_like_vanilla() {
+        let (state, dir) = real_asset_state("swim-torch");
+        let assets = state.assets.as_deref().unwrap();
+        let id = |code: &str| assets.block_by_code(code).and_then(|b| b.block_id).unwrap();
+        let (water, lit, extinct) = (
+            id("water-still-7"),
+            id("torch-basic-lit-up"),
+            id("torch-basic-extinct-up"),
+        );
+        let torch = |size: i32| proto::ItemStack {
+            item_class: Some(0),
+            item_id: Some(lit),
+            stack_size: Some(size),
+            ..Default::default()
+        };
+        let player = test_player_handle(&state, 1, 11, "Swimmer", "swimmer-uid");
+        player.with_inventory(|inventory| {
+            inventory.active_slot = 1;
+            inventory.hotbar[1] = Some(torch(4));
+            inventory.hotbar[2] = Some(torch(1));
+            inventory.hotbar[11] = Some(torch(1));
+        });
+        let at = |y: f64| Position {
+            x: 0.5,
+            y,
+            z: 0.5,
+            ..Default::default()
+        };
+        // Water only at the feet: not swimming, the torch stays lit.
+        state.world.set_liquid_block((0, 100, 0), water);
+        player.set_position(at(100.0));
+        extinguish_swimming_torches(&state);
+        assert_eq!(
+            player.inventory().hotbar[1]
+                .as_ref()
+                .and_then(|s| s.item_id),
+            Some(lit)
+        );
+
+        // The swim line (1.22 blocks up) in water: held and offhand go out.
+        state.world.set_liquid_block((0, 101, 0), water);
+        extinguish_swimming_torches(&state);
+        let inventory = player.inventory();
+        let held = inventory.hotbar[1].as_ref().unwrap();
+        assert_eq!((held.item_id, held.stack_size), (Some(extinct), Some(4)));
+        assert_eq!(
+            inventory.hotbar[11].as_ref().and_then(|s| s.item_id),
+            Some(extinct)
+        );
+        assert_eq!(
+            inventory.hotbar[2].as_ref().and_then(|s| s.item_id),
+            Some(lit),
+            "torches that are not held stay lit"
+        );
+        drop(dir);
+    }
+
+    #[test]
+    fn held_extinct_torches_light_from_a_lit_torch_like_vanilla() {
+        let (state, dir) = real_asset_state("light-held-torch");
+        let assets = state.assets.as_deref().unwrap();
+        let id = |code: &str| assets.block_by_code(code).and_then(|b| b.block_id).unwrap();
+        let (soil, extinct, lit) = (
+            id("soil-medium-normal"),
+            id("torch-basic-extinct-up"),
+            id("torch-basic-lit-up"),
+        );
+        state.world.set_block((0, 100, 0), soil);
+        state.world.set_block((0, 101, 0), lit);
+        state.world.set_block((2, 100, 0), soil);
+        state.world.set_block((2, 101, 0), extinct);
+        assert!(lights_held_torch(&state, (0, 101, 0)));
+        assert!(!lights_held_torch(&state, (2, 101, 0)));
+        assert!(!lights_held_torch(&state, (0, 100, 0)));
+
+        let torch = |block_id: i32, size: i32| proto::ItemStack {
+            item_class: Some(0),
+            item_id: Some(block_id),
+            stack_size: Some(size),
+            ..Default::default()
+        };
+        let player = test_player_handle(&state, 1, 11, "Torch", "torch-uid");
+        player.with_inventory(|inventory| {
+            inventory.active_slot = 2;
+            inventory.hotbar[2] = Some(torch(extinct, 1));
+        });
+        assert!(held_is_extinct_torch(&state, &torch(extinct, 1)));
+        assert!(!held_is_extinct_torch(&state, &torch(lit, 1)));
+        assert!(light_held_torch(&state, &player));
+        let inventory = player.inventory();
+        assert_eq!(
+            inventory.hotbar[2].as_ref().and_then(|s| s.item_id),
+            Some(lit)
+        );
+
+        // From a stack, one torch is taken out and the lit one given away.
+        player.with_inventory(|inventory| {
+            inventory.hotbar[2] = Some(torch(extinct, 3));
+        });
+        assert!(light_held_torch(&state, &player));
+        let inventory = player.inventory();
+        let held = inventory.hotbar[2].as_ref().unwrap();
+        assert_eq!((held.item_id, held.stack_size), (Some(extinct), Some(2)));
+        assert_eq!(
+            inventory.hotbar[0]
+                .as_ref()
+                .map(|s| (s.item_id, s.stack_size)),
+            Some((Some(lit), Some(1)))
+        );
+        drop(dir);
     }
 
     #[test]

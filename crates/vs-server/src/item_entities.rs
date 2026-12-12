@@ -174,6 +174,38 @@ impl ItemEntity {
 pub struct StepResult {
     pub moved: Vec<(i64, Position, Position, (f64, f64, f64))>,
     pub expired: Vec<i64>,
+    /// Items whose stack changed in place: position and attribute frame.
+    pub updated: Vec<(Position, Arc<[u8]>)>,
+    /// Lit torches put out by water (`BlockTorch.OnGroundIdle`), for the
+    /// extinguish sound.
+    pub extinguished: Vec<Position>,
+}
+
+/// `BlockTorch.ExtinctVariant` for a lit torch stack: `new
+/// ItemStack(ExtinctVariant)` with the same size. `None` for anything that
+/// is not a lit torch (`IsExtinct` covers `extinct` and `burnedout`).
+pub(crate) fn extinct_torch_variant(
+    assets: &AssetRegistry,
+    stack: &proto::ItemStack,
+) -> Option<proto::ItemStack> {
+    if stack.item_class != Some(0) {
+        return None;
+    }
+    let block = assets.block(stack.item_id.unwrap_or(0))?;
+    if block.blockclass.as_deref() != Some("BlockTorch") {
+        return None;
+    }
+    let code = block.code.as_deref()?;
+    if !code.contains("-lit-") {
+        return None;
+    }
+    let extinct = assets.block_by_code(&code.replace("-lit-", "-extinct-"))?;
+    Some(proto::ItemStack {
+        item_class: Some(0),
+        item_id: Some(extinct.block_id?),
+        stack_size: stack.stack_size,
+        ..Default::default()
+    })
 }
 
 pub struct EntityManager {
@@ -810,6 +842,8 @@ impl EntityManager {
         let mut result = StepResult {
             moved: Vec::new(),
             expired: Vec::new(),
+            updated: Vec::new(),
+            extinguished: Vec::new(),
         };
         // Vanilla entity physics runs on a fixed 30 Hz tick; callers may step
         // at any cadence, so carry the remainder between calls.
@@ -883,6 +917,21 @@ impl EntityManager {
             if burned_up {
                 result.expired.push(item.entity_id);
                 continue;
+            }
+            // `BlockTorch.OnGroundIdle`: a swimming lit torch goes out.
+            // `EntityBehaviorPassivePhysics.ApplyTests` sets Swimming when the
+            // swim line is below the liquid surface.
+            if let (Some(fluid), Some(assets)) = (fluid.as_ref(), self.assets.as_deref()) {
+                if fluid.surface - previous.y - SWIM_LINE_OFFSET > 0.0 {
+                    if let Some(extinct) = extinct_torch_variant(assets, &item.stack()) {
+                        *item.stack.write().expect("item stack lock") = extinct;
+                        item.rebuild_data();
+                        if let Some(frame) = item.attributes_frame(self.compress) {
+                            result.updated.push((previous, frame));
+                        }
+                        result.extinguished.push(previous);
+                    }
+                }
             }
             // Resting fast path: an item with no motion, out of liquid and
             // standing on a block stays put. Every physics tick would only add
@@ -1339,6 +1388,69 @@ mod tests {
             (101.4..102.2).contains(&y),
             "item should rest near the water surface, got y={y}"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lit_torches_go_out_in_water_like_vanilla() {
+        let dir = std::env::temp_dir().join(format!("vs-item-torch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = Config::parse_from(["vs-server", "--flat-world", "--ground-y", "100"]);
+        let registry =
+            vs_assets::AssetRegistry::load(std::path::Path::new("../../data/serverassets.frame"))
+                .or_else(|_| {
+                    vs_assets::AssetRegistry::load(std::path::Path::new("data/serverassets.frame"))
+                })
+                .unwrap();
+        let assets = Arc::new(registry);
+        let world = Arc::new(World::load(&dir, false));
+        let id = |code: &str| assets.block_by_code(code).and_then(|b| b.block_id).unwrap();
+        let (water, lit, extinct) = (
+            id("water-still-7"),
+            id("torch-basic-lit-up"),
+            id("torch-basic-extinct-up"),
+        );
+        let torch = |block_id: i32| proto::ItemStack {
+            item_class: Some(0),
+            item_id: Some(block_id),
+            stack_size: Some(3),
+            attributes: None,
+        };
+        let out = extinct_torch_variant(&assets, &torch(lit)).unwrap();
+        assert_eq!((out.item_id, out.stack_size), (Some(extinct), Some(3)));
+        assert!(extinct_torch_variant(&assets, &torch(extinct)).is_none());
+
+        world.set_liquid_block((0, 101, 0), water);
+        let manager = EntityManager::new(Arc::clone(&world), Some(assets.clone()), &config);
+        let at = |x: f64| Position {
+            x,
+            y: 101.1,
+            z: 0.5,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        manager.spawn_item_unmerged(torch(lit), at(0.5), (0.0, 0.0, 0.0));
+        manager.spawn_item_unmerged(torch(lit), at(3.5), (0.0, 0.0, 0.0));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let mut extinguished = 0;
+        for _ in 0..10 {
+            extinguished += manager.step(0.05).extinguished.len();
+        }
+        assert_eq!(extinguished, 1, "only the torch in water goes out");
+        let mut ids: Vec<i32> = manager
+            .item_ids()
+            .into_iter()
+            .map(|entity| {
+                let stack = manager.items.read().unwrap()[&entity].stack();
+                assert_eq!(stack.stack_size, Some(3));
+                stack.item_id.unwrap()
+            })
+            .collect();
+        ids.sort();
+        let mut expected = vec![lit, extinct];
+        expected.sort();
+        assert_eq!(ids, expected);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
