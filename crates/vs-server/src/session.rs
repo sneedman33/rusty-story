@@ -1176,24 +1176,10 @@ fn apply_player_damage_knockback(
 /// Queue one inventory snapshot without awaiting the connection writer.
 pub(crate) fn queue_inventory_kind(state: &ServerState, player: &PlayerHandle, kind: &str) {
     let inventory = player.inventory();
-    let Some(slots) = inventory.slots(kind) else {
-        return;
-    };
-    let contents = proto::InventoryContents {
-        client_id: Some(player.client_id),
-        inventory_class: Some(kind.to_string()),
-        inventory_id: Some(format!("{kind}-{}", player.uid)),
-        itemstacks: slots
-            .iter()
-            .map(|slot| slot.clone().unwrap_or_else(empty_proto_stack))
-            .collect(),
-    };
-    let frame: Arc<[u8]> = packets::frame(
-        &packets::inventory_contents(contents),
-        state.config.compress_packets(),
-    )
-    .into();
-    player.outbound.push(Outbound::Frame(frame));
+    for packet in player_inventory_packets(state, player, kind, &inventory) {
+        let frame: Arc<[u8]> = packets::frame(&packet, state.config.compress_packets()).into();
+        player.outbound.push(Outbound::Frame(frame));
+    }
 }
 
 /// `World.PlaySoundAt(path, byEntity, dualCallByPlayer, ...)` at a player:
@@ -7770,7 +7756,14 @@ fn slot_suitability(
             if !is_merge && target.slot == 11 {
                 return 0.4;
             }
-            let ground_bonus = if source_kind == "ground" { 0.5 } else { 0.0 };
+            // `InventoryPlayerHotbar.GetSuitability`: +0.5 for an
+            // `ItemSlotGround` or `DummySlot` source. `TryGiveItemstack`
+            // (pickups) moves the stack out of a `DummySlot`.
+            let ground_bonus = if matches!(source_kind, "ground" | "pickup") {
+                0.5
+            } else {
+                0.0
+            };
             1.1 + ground_bonus + if is_merge { 3.0 } else { 1.0 }
         }
         "backpack" => {
@@ -9745,24 +9738,10 @@ fn wear_active_weapon(state: &ServerState, player: &PlayerHandle) -> bool {
 
 pub(crate) fn push_inventory_update(player: &PlayerHandle, state: &ServerState, kind: &str) {
     let inventory = player.inventory();
-    let Some(slots) = inventory.slots(kind) else {
-        return;
-    };
-    let contents = proto::InventoryContents {
-        client_id: Some(player.client_id),
-        inventory_class: Some(kind.to_string()),
-        inventory_id: Some(format!("{kind}-{}", player.uid)),
-        itemstacks: slots
-            .iter()
-            .map(|slot| slot.clone().unwrap_or_else(empty_proto_stack))
-            .collect(),
-    };
-    let frame: Arc<[u8]> = packets::frame(
-        &packets::inventory_contents(contents),
-        state.config.compress_packets(),
-    )
-    .into();
-    player.outbound.push(Outbound::Frame(frame));
+    for packet in player_inventory_packets(state, player, kind, &inventory) {
+        let frame: Arc<[u8]> = packets::frame(&packet, state.config.compress_packets()).into();
+        player.outbound.push(Outbound::Frame(frame));
+    }
 }
 
 /// Apply durability loss to the active tool. Returns whether the slot changed.
@@ -10974,28 +10953,15 @@ pub(crate) async fn deliver_item_pickup(
     true
 }
 
-/// Keep the active hand empty when a right-click pickup fills the first free
-/// hotbar slot. The client only sends `RightClickPickup` interactions while
-/// the held slot is empty or matches the drop; leaving the picked stack in the
-/// hand would stop all further pickups of other loose item types.
+/// Vanilla `BlockBehaviorRightClickPickup` gives each drop through
+/// `PlayerInventoryManager.TryGiveItemstack`, the same best-suited-slot
+/// transfer as walking over an item: an existing stack of the same item wins
+/// over the selected empty hotbar slot.
 fn add_right_click_pickup(
     state: &ServerState,
     inventory: &mut PlayerInventory,
     stack: proto::ItemStack,
 ) -> Option<proto::ItemStack> {
-    // Vanilla's pickup tip tells the player to select an empty hotbar slot.
-    // Try that slot first so the picked-up stack appears in the hand; do not
-    // relocate it to a distant empty slot afterwards.
-    let active = inventory.active_slot;
-    let mut stack = stack;
-    if (0..10).contains(&active) {
-        if let Some(leftover) = put_stack(state, inventory, stack.clone(), "hotbar", active, false)
-        {
-            stack = leftover;
-        } else {
-            return None;
-        }
-    }
     add_to_inventory(state, inventory, stack)
 }
 
@@ -28302,6 +28268,126 @@ fn handle_harvest_inventory_packet(
     }
 }
 
+/// Packets that bring the client's copy of a player inventory up to date.
+///
+/// Vanilla sends one `InventoryUpdate` per dirty slot. Sending the whole
+/// `InventoryContents` instead goes wrong on the client in two ways:
+///
+/// - `InventoryNetworkUtil.UpdateSlotStack` compares stacks with
+///   `ItemStack.Equals`, which ignores the stack size, so a slot whose count
+///   alone changed is stored but never marked modified.
+/// - A bag in the backpack inventory carries its contents in its `backpack`
+///   attribute. When that bag stack changes, the client's
+///   `InventoryPlayerBackpacks.OnItemSlotModified` rebuilds every bag content
+///   slot as a new object, while the open inventory dialog keeps drawing the
+///   old ones, so counts stay stale until the player clicks a slot.
+///
+/// So when only bag contents changed, send just the changed content slots, as
+/// vanilla does (the client's `SaveSlotIntoBag` keeps its bag attribute in
+/// step). Otherwise send the full contents, followed by an update for every
+/// slot whose stack the client would see as unchanged.
+fn player_inventory_packets(
+    state: &ServerState,
+    player: &PlayerHandle,
+    kind: &str,
+    inventory: &PlayerInventory,
+) -> Vec<proto::Server> {
+    let Some(slots) = inventory.slots(kind) else {
+        return Vec::new();
+    };
+    // The backpack packet carries only the four bag slots; the client builds
+    // the content slots after them from each bag's `backpack` attribute.
+    let view: Vec<Option<proto::ItemStack>> = if kind == "backpack" {
+        (0..BACKPACK_SLOTS + backpack_content_count(state, inventory))
+            .map(|slot| slot_stack(state, inventory, kind, slot as i32))
+            .collect()
+    } else {
+        slots.to_vec()
+    };
+    let inventory_id = format!("{kind}-{}", player.uid);
+    let update = |slot_id: usize, stack: &Option<proto::ItemStack>| {
+        packets::inventory_update(proto::InventoryUpdate {
+            client_id: Some(player.client_id),
+            inventory_id: Some(inventory_id.clone()),
+            slot_id: Some(slot_id as i32),
+            item_stack: Some(stack.clone().unwrap_or_else(empty_proto_stack)),
+        })
+    };
+    let previous = player.swap_sent_inventory(kind, view.clone());
+    if kind == "backpack" {
+        if let Some(previous) = &previous {
+            let bags_unchanged = previous.len() == view.len()
+                && (0..BACKPACK_SLOTS.min(view.len()))
+                    .all(|bag| same_bag_ignoring_contents(&previous[bag], &view[bag]));
+            if bags_unchanged {
+                return view
+                    .iter()
+                    .enumerate()
+                    .skip(BACKPACK_SLOTS)
+                    .filter(|(slot_id, stack)| previous[*slot_id] != **stack)
+                    .map(|(slot_id, stack)| update(slot_id, stack))
+                    .collect();
+            }
+        }
+    }
+    let mut out = vec![packets::inventory_contents(proto::InventoryContents {
+        client_id: Some(player.client_id),
+        inventory_class: Some(kind.to_string()),
+        inventory_id: Some(inventory_id.clone()),
+        itemstacks: slots
+            .iter()
+            .map(|slot| slot.clone().unwrap_or_else(empty_proto_stack))
+            .collect(),
+    })];
+    for (slot_id, stack) in slots.iter().enumerate() {
+        let Some(after) = stack.as_ref() else {
+            continue;
+        };
+        if let Some(previous) = &previous {
+            let Some(before) = previous.get(slot_id).and_then(Option::as_ref) else {
+                continue;
+            };
+            if before == after || !same_stack(before, after) {
+                continue;
+            }
+        }
+        out.push(update(slot_id, stack));
+    }
+    out
+}
+
+/// Whether two bag-slot stacks are the same bag apart from the contents kept
+/// in its `backpack` attribute.
+fn same_bag_ignoring_contents(
+    before: &Option<proto::ItemStack>,
+    after: &Option<proto::ItemStack>,
+) -> bool {
+    match (before, after) {
+        (None, None) => true,
+        (Some(before), Some(after)) => {
+            if before == after {
+                return true;
+            }
+            if before.item_class != after.item_class
+                || before.item_id != after.item_id
+                || before.stack_size != after.stack_size
+            {
+                return false;
+            }
+            let (Ok(mut before), Ok(mut after)) = (
+                decode_stack_attributes(before),
+                decode_stack_attributes(after),
+            ) else {
+                return false;
+            };
+            before.retain(|(key, _)| key != "backpack");
+            after.retain(|(key, _)| key != "backpack");
+            before == after
+        }
+        _ => false,
+    }
+}
+
 async fn send_inventory_kind(
     tx: &Arc<OutboundQueue>,
     state: &ServerState,
@@ -28312,19 +28398,9 @@ async fn send_inventory_kind(
         player.with_inventory(|inventory| normalize_backpack_trees(state, inventory));
     }
     let inventory = player.inventory();
-    let Some(slots) = inventory.slots(kind) else {
-        return Ok(());
-    };
-    let contents = proto::InventoryContents {
-        client_id: Some(player.client_id),
-        inventory_class: Some(kind.to_string()),
-        inventory_id: Some(format!("{kind}-{}", player.uid)),
-        itemstacks: slots
-            .iter()
-            .map(|slot| slot.clone().unwrap_or_else(empty_proto_stack))
-            .collect(),
-    };
-    send(tx, state, &packets::inventory_contents(contents)).await?;
+    for packet in player_inventory_packets(state, player, kind, &inventory) {
+        send(tx, state, &packet).await?;
+    }
     if kind == "hotbar" {
         // The offhand slot (11) is rendered from EntityPlayer.LeftHandItemSlot.
         // InventoryContents only notifies the client when a stack changed, so
@@ -35462,25 +35538,95 @@ mod tests {
     }
 
     #[test]
-    fn right_click_pickups_fill_the_selected_empty_slot() {
-        let (state, dir) = bag_test_state("pickup-selected-slot");
+    fn inventory_sync_refreshes_count_changes_like_vanilla() {
+        let (state, dir) = bag_test_state("slot-refresh");
+        let player = test_player_handle(&state, 1, 11, "Refresh", "refresh-uid");
+        let ids = |packets: &[proto::Server]| {
+            packets
+                .iter()
+                .map(|packet| match &packet.inventory_update {
+                    Some(update) => (
+                        "update",
+                        update.slot_id.unwrap_or(-1),
+                        update
+                            .item_stack
+                            .as_ref()
+                            .and_then(|s| s.stack_size)
+                            .unwrap_or(0),
+                    ),
+                    None => ("contents", -1, 0),
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // Hotbar: the first send refreshes every filled slot; afterwards only
+        // a count-only change needs its own update.
+        let mut inventory = PlayerInventory::new();
+        inventory.hotbar[0] = Some(test_item(101, 5));
+        let first = player_inventory_packets(&state, &player, "hotbar", &inventory);
+        assert_eq!(ids(&first), [("contents", -1, 0), ("update", 0, 5)]);
+        assert_eq!(
+            ids(&player_inventory_packets(
+                &state, &player, "hotbar", &inventory
+            )),
+            [("contents", -1, 0)]
+        );
+        inventory.hotbar[0] = Some(test_item(101, 7));
+        inventory.hotbar[1] = Some(test_item(103, 1));
+        assert_eq!(
+            ids(&player_inventory_packets(
+                &state, &player, "hotbar", &inventory
+            )),
+            [("contents", -1, 0), ("update", 0, 7)]
+        );
+
+        // Backpack: a change inside a bag sends only the content slot, never
+        // the bag itself, so the client keeps its bag slot objects.
+        inventory.backpack[0] = Some(test_bag());
+        normalize_backpack_trees(&state, &mut inventory);
+        for slot in 0..10 {
+            inventory.hotbar[slot] = Some(test_item(102, 64));
+        }
+        assert_eq!(
+            ids(&player_inventory_packets(
+                &state, &player, "backpack", &inventory
+            ))[0],
+            ("contents", -1, 0)
+        );
+        assert!(add_to_inventory(&state, &mut inventory, test_item(101, 9)).is_none());
+        normalize_backpack_trees(&state, &mut inventory);
+        assert_eq!(
+            ids(&player_inventory_packets(
+                &state, &player, "backpack", &inventory
+            )),
+            [("update", 4, 9)]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn right_click_pickups_merge_into_an_existing_stack_first() {
+        let (state, dir) = bag_test_state("pickup-merge-first");
         let mut inventory = PlayerInventory::new();
         inventory.active_slot = 3;
+        inventory.hotbar[7] = Some(test_item(101, 5));
         assert!(add_right_click_pickup(&state, &mut inventory, test_item(101, 2)).is_none());
-        assert_eq!(
-            inventory.hotbar[3].as_ref().and_then(|stack| stack.item_id),
-            Some(101),
-            "pickup must appear in the selected empty hotbar slot"
+        assert!(
+            inventory.hotbar[3].is_none(),
+            "pickup must not land in the selected empty slot when a stack exists"
         );
-        assert!(inventory.hotbar[..3].iter().all(Option::is_none));
-        // A different loose item still has a valid destination.
+        assert_eq!(
+            inventory.hotbar[7]
+                .as_ref()
+                .and_then(|stack| stack.stack_size),
+            Some(7)
+        );
+        // With no matching stack, vanilla takes the first empty hotbar slot.
         assert!(add_right_click_pickup(&state, &mut inventory, test_item(102, 1)).is_none());
-        assert!(inventory
-            .hotbar
-            .iter()
-            .take(10)
-            .flatten()
-            .any(|stack| stack.item_id == Some(102)));
+        assert_eq!(
+            inventory.hotbar[0].as_ref().and_then(|stack| stack.item_id),
+            Some(102)
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -513,6 +513,9 @@ pub struct PlayerHandle {
     /// Set when a stream pass could not send every chunk or map chunk in
     /// range, so a background pass retries it while the player stands still.
     stream_incomplete: AtomicBool,
+    /// Last full-contents view sent to the client per inventory kind, used to
+    /// send per-slot updates for slots whose stack size changed.
+    sent_inventories: Mutex<HashMap<String, Vec<Option<proto::ItemStack>>>>,
     /// Counts rejected stale position versions so the server can periodically
     /// re-send `positionVersionNumber` to a client that missed the join
     /// teleport and would otherwise freeze in place.
@@ -648,6 +651,7 @@ impl PlayerHandle {
             chunk_stream: tokio::sync::Mutex::new(ChunkStreamState::default()),
             stream_target: AtomicI64::new(i64::MIN),
             stream_incomplete: AtomicBool::new(false),
+            sent_inventories: Mutex::new(HashMap::new()),
             version_resync: AtomicU32::new(0),
             chunk_center: AtomicI64::new(i64::MIN),
             x: AtomicU64::new(position.x.to_bits()),
@@ -1219,6 +1223,19 @@ impl PlayerHandle {
 
     pub fn set_stream_incomplete(&self, incomplete: bool) {
         self.stream_incomplete.store(incomplete, Ordering::Relaxed);
+    }
+
+    /// Record `slots` as the client's view of inventory `kind` and return the
+    /// view it replaces.
+    pub fn swap_sent_inventory(
+        &self,
+        kind: &str,
+        slots: Vec<Option<proto::ItemStack>>,
+    ) -> Option<Vec<Option<proto::ItemStack>>> {
+        self.sent_inventories
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(kind.to_string(), slots)
     }
 
     /// Clear and return the incomplete-stream flag.
