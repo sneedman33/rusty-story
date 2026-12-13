@@ -15681,7 +15681,7 @@ fn is_held_ignitable_block(state: &ServerState, pos: (i32, i32, i32)) -> bool {
 
 /// `BlockGroundStorage.OnTryIgniteBlock`: only piles whose
 /// `BlockEntityGroundStorage.CanIgnite` holds are ignitable.
-fn is_ignitable_ground_storage(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+pub(crate) fn is_ignitable_ground_storage(state: &ServerState, pos: (i32, i32, i32)) -> bool {
     let Some(assets) = state.assets.as_deref() else {
         return false;
     };
@@ -35589,6 +35589,93 @@ mod tests {
             None,
         ));
         (state, dir)
+    }
+
+    #[tokio::test]
+    async fn ground_storage_waits_for_terrain_and_keeps_its_stacks_when_falling() {
+        let (state, dir) = real_asset_state("gs-fall-unloaded");
+        let assets = state.assets.as_ref().unwrap();
+        let groundstorage = assets
+            .block_by_code("groundstorage")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        let soil = assets
+            .block_by_code("soil-medium-normal")
+            .and_then(|block| block.block_id)
+            .unwrap();
+        let firewood = assets
+            .item_by_code("firewood")
+            .and_then(|item| item.item_id)
+            .unwrap();
+        // Only chunk column 0/0 is loaded: open air above a soil floor.
+        let sections = (state.config.map_size_y / 32).max(1) as usize;
+        let mut solid: Vec<Arc<[i32]>> = Vec::new();
+        let mut fluid: Vec<Arc<[i32]>> = Vec::new();
+        for _ in 0..sections {
+            solid.push(Arc::from(vec![0; 32 * 32 * 32]));
+            fluid.push(Arc::from(vec![0; 32 * 32 * 32]));
+        }
+        state.world.set_generated_column(
+            0,
+            0,
+            crate::world::GeneratedChunkData {
+                solid,
+                fluid,
+                rain_height: vec![0; 32 * 32],
+                terrain_height: vec![0; 32 * 32],
+                block_entities: HashMap::new(),
+            },
+        );
+        let make_pile = |pos| {
+            state.world.set_block(pos, groundstorage);
+            ensure_station_for_block(&state, pos);
+            let station = state.stations.station(pos).expect("ground storage");
+            let mut data = station.data();
+            if data.inventory.is_empty() {
+                data.inventory.push(None);
+            }
+            data.inventory[0] = Some(proto::ItemStack {
+                item_class: Some(1),
+                item_id: Some(firewood),
+                stack_size: Some(32),
+                attributes: None,
+            });
+        };
+        let pile_size = |pos| {
+            state.stations.station(pos).and_then(|station| {
+                station.data().inventory[0]
+                    .as_ref()
+                    .and_then(|stack| stack.stack_size)
+            })
+        };
+        let run = |pos| {
+            state
+                .worldsim
+                .schedule(pos, crate::worldsim::TickKind::Falling, 1);
+            for _ in 0..20 {
+                state.worldsim.tick(&state, 0.1);
+            }
+        };
+
+        // A pile in a column whose terrain is not loaded must not fall
+        // through the air the lookup reads there.
+        let unloaded = (100, 100, 10);
+        make_pile(unloaded);
+        run(unloaded);
+        assert_eq!(crate::blocks::effective_block_id(&state, unloaded), groundstorage);
+        assert_eq!(pile_size(unloaded), Some(32));
+        assert_eq!(state.world.edited_block((100, 99, 10)), None);
+
+        // In loaded terrain an unsupported pile falls and carries its stacks.
+        state.world.set_block((5, 99, 5), soil);
+        let top = (5, 102, 5);
+        make_pile(top);
+        run(top);
+        let landed = (5, 100, 5);
+        assert_eq!(crate::blocks::effective_block_id(&state, landed), groundstorage);
+        assert_eq!(pile_size(landed), Some(32), "the falling pile keeps its firewood");
+        assert!(state.stations.station(top).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn clay_recipe_int(value: i32) -> Vec<u8> {

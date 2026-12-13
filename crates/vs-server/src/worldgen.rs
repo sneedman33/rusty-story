@@ -1083,8 +1083,8 @@ impl WorldGenHandle {
     /// Queue generation without waiting for the result. `chunks` on a later
     /// request will hit the worker's encoded cache. The short delay keeps an
     /// actively moving player's real chunk requests ahead of speculation.
-    /// Rebuild released generated columns from the worker's encoded cache.
-    /// Columns that are no longer cached stay absent.
+    /// Rebuild released generated columns, from the worker's encoded cache
+    /// or by generating the chunks again when they are no longer cached.
     pub fn reinstall(&self, columns: Vec<(i32, i32)>) {
         if !columns.is_empty() {
             let _ = self.tx.send(Request::Reinstall { columns });
@@ -2067,16 +2067,19 @@ impl GenWorker {
             Request::Reinstall { columns } => {
                 let _ = catch_unwind(AssertUnwindSafe(|| {
                     let sections = (self.config.map_size_y / CHUNK_SIZE).max(0);
+                    // Columns near players must exist for server-side block
+                    // lookups (charcoal pits, spawning, physics). Chunks that
+                    // fell out of the encoded cache are generated again;
+                    // generation is deterministic, and player edits live in
+                    // their own layer.
                     let keys: Vec<ChunkKey> = columns
                         .iter()
+                        .filter(|&&(x, z)| !self.world.has_generated_column(x, z))
                         .flat_map(|&(x, z)| (0..sections).map(move |cy| (x, cy, z)))
-                        .filter(|key| self.encoded.contains_key(key))
                         .collect();
-                    let results: HashMap<ChunkKey, Arc<[u8]>> = keys
-                        .iter()
-                        .filter_map(|key| Some((*key, Arc::clone(self.encoded.get(key)?))))
-                        .collect();
-                    self.reinstall_cached_columns(&keys, &results);
+                    if !keys.is_empty() {
+                        self.generate_chunks(&keys);
+                    }
                 }));
             }
             Request::AltDimension {

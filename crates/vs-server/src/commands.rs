@@ -2067,6 +2067,16 @@ fn cmd_station(ctx: &mut Ctx<'_>, args: &[String]) {
             ));
         }
     }
+    if data.kind == crate::stations::StationKind::CharcoalPit {
+        ctx.reply(format!(
+            "  lit={} state={} starting_hours={:.2} finished_hours={:.2} now={:.2}",
+            data.charcoal_pit_lit,
+            data.charcoal_pit_state,
+            data.charcoal_pit_starting_hours,
+            data.charcoal_pit_finished_hours,
+            ctx.state.world.total_seconds() as f64 / 3600.0
+        ));
+    }
     if data.kind == crate::stations::StationKind::Firepit {
         ctx.reply(format!(
             "  temp={:.1}/{:.1} max={} fuel={:.1}/{:.1} cook={:.1} ignite={} extinguished={:.2}",

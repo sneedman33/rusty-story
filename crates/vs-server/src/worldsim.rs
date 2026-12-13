@@ -1505,6 +1505,14 @@ impl WorldSim {
         let cap = state.config.max_main_thread_block_ticks.max(1);
         let overflow: Vec<_> = due.drain(cap.min(due.len())..).collect();
         for key in due {
+            // Vanilla never ticks blocks in unloaded chunks. Our terrain
+            // columns are dropped away from players, and a lookup there reads
+            // air: a firewood pile would fall through the whole column and
+            // write air edits on the way. Wait until the columns are back.
+            if !neighbourhood_loaded(state, key.pos) {
+                self.schedule(key.pos, key.kind, UNLOADED_RETRY_TICKS);
+                continue;
+            }
             match key.kind {
                 TickKind::Fluid => self.tick_fluid(state, key.pos),
                 TickKind::Falling => self.tick_falling(state, key.pos),
@@ -3611,6 +3619,35 @@ impl WorldSim {
         true
     }
 
+    /// Moves any other block entity with its falling block, as vanilla
+    /// `EntityBlockFalling` carries the block entity tree: a falling ground
+    /// storage pile keeps its stacks instead of spilling them. Returns false
+    /// when there is no block entity at `pos`.
+    fn fall_station(
+        &self,
+        state: &ServerState,
+        pos: (i32, i32, i32),
+        below: (i32, i32, i32),
+        id: i32,
+    ) -> bool {
+        let Some(station) = state.stations.station(pos) else {
+            return false;
+        };
+        let carried = station.data().clone();
+        drop(station);
+        // Removing first keeps the stacks from spilling when the block changes.
+        state.stations.remove(pos);
+        self.set_block(state, below, id);
+        self.set_block(state, pos, 0);
+        crate::session::ensure_station_for_block(state, below);
+        if let Some(moved) = state.stations.station(below) {
+            let mut data = moved.data();
+            *data = carried;
+            data.dirty = true;
+        }
+        true
+    }
+
     fn tick_falling(&self, state: &ServerState, pos: (i32, i32, i32)) {
         if !state.config.allow_falling_blocks {
             return;
@@ -3637,7 +3674,8 @@ impl WorldSim {
         if !can_fall_into(state, assets, below_id) {
             return;
         }
-        if !self.fall_coal_pile(state, pos, below, id) {
+        if !self.fall_coal_pile(state, pos, below, id) && !self.fall_station(state, pos, below, id)
+        {
             self.set_block(state, below, id);
             self.set_block(state, pos, 0);
         }
@@ -6203,6 +6241,28 @@ fn effective_code(state: &ServerState, assets: &AssetRegistry, pos: (i32, i32, i
         .block(effective_block_id(state, pos))
         .and_then(|block| block.code.clone())
         .unwrap_or_default()
+}
+
+/// Ticks for blocks whose terrain is not loaded retry after this many ticks.
+const UNLOADED_RETRY_TICKS: u64 = 50;
+
+/// Whether the terrain column holding `pos` is loaded. Worlds without an
+/// official save or native worldgen (flat and edit-only test worlds) have no
+/// base terrain to miss.
+fn column_loaded(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    let world = &state.world;
+    if !world.has_generated_columns() && world.official().is_none() {
+        return true;
+    }
+    world.official_block((pos.0, 0, pos.2)).is_some()
+}
+
+/// The column of `pos` and its four horizontal neighbours, which fluid,
+/// support and fire ticks read.
+fn neighbourhood_loaded(state: &ServerState, pos: (i32, i32, i32)) -> bool {
+    [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]
+        .into_iter()
+        .all(|(dx, dz)| column_loaded(state, (pos.0 + dx, pos.1, pos.2 + dz)))
 }
 
 fn is_falling_block(state: &ServerState, pos: (i32, i32, i32)) -> bool {

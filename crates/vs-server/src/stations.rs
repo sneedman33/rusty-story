@@ -2851,6 +2851,13 @@ impl StationManager {
                         data.charcoal_pit_finished_hours = now + BURN_HOURS;
                         data.dirty = true;
                         finished = data.charcoal_pit_finished_hours;
+                        tracing::info!(
+                            "charcoal pit at {}/{}/{} finished warming up, burning until hour {:.2}",
+                            pos.0,
+                            pos.1,
+                            pos.2,
+                            finished
+                        );
                     }
                     drop(data);
                     changed.push(pos);
@@ -2869,12 +2876,21 @@ impl StationManager {
                     data.charcoal_pit_state = 2;
                     data.charcoal_pit_finished_hours = now + BURN_HOURS;
                     data.dirty = true;
+                    tracing::info!(
+                        "charcoal pit at {}/{}/{} unsealed: {} holes at {:?}",
+                        pos.0,
+                        pos.1,
+                        pos.2,
+                        holes.len(),
+                        holes.iter().take(8).collect::<Vec<_>>()
+                    );
                 } else if data.kind == StationKind::CharcoalPit && data.charcoal_pit_lit {
                     // Vanilla resets the timer on every unsealed tick.
                     data.charcoal_pit_finished_hours = now + BURN_HOURS;
                 }
+                let started_by = data.charcoal_pit_started_by_uid.clone();
                 drop(data);
-                self.ignite_charcoal_pit_holes(state, pos, &holes);
+                changed.extend(self.ignite_charcoal_pit_holes(state, pos, &started_by, &holes));
                 changed.push(pos);
             } else {
                 let was_sealed = pit_state == 1;
@@ -2883,6 +2899,12 @@ impl StationManager {
                     if data.charcoal_pit_state != 1 {
                         data.charcoal_pit_state = 1;
                         data.dirty = true;
+                        tracing::info!(
+                            "charcoal pit at {}/{}/{} sealed again",
+                            pos.0,
+                            pos.1,
+                            pos.2
+                        );
                     }
                     finished = data.charcoal_pit_finished_hours;
                 }
@@ -2891,6 +2913,12 @@ impl StationManager {
                     changed.push(pos);
                 }
                 if now >= finished {
+                    tracing::info!(
+                        "charcoal pit at {}/{}/{} finished, converting to charcoal",
+                        pos.0,
+                        pos.1,
+                        pos.2
+                    );
                     self.convert_charcoal_pit(state, pos);
                     changed.retain(|candidate| *candidate != pos);
                 }
@@ -2999,55 +3027,81 @@ impl StationManager {
         Some(out)
     }
 
+    /// The hole loop of `BlockEntityCharcoalPit.OnServerTick`. A hole block
+    /// that is `IIgnitable` and ignitable right now (an unlit firewood or
+    /// other fuel pile, an unlit coal pile) is set burning with `burnChance`,
+    /// on behalf of the player who started the pit or else the nearest
+    /// player. Any other hole that is not air or the pit block itself gets
+    /// fire in each air neighbour with the same chance. Returns the piles
+    /// that were lit, whose block entities need a broadcast.
     fn ignite_charcoal_pit_holes(
         &self,
         state: &crate::session::ServerState,
         origin: (i32, i32, i32),
+        started_by: &str,
         holes: &HashSet<(i32, i32, i32)>,
-    ) {
-        const FACES: [((i32, i32, i32), usize, usize); 6] = [
-            ((0, 0, -1), 0, 2),
-            ((1, 0, 0), 1, 3),
-            ((0, 0, 1), 2, 0),
-            ((-1, 0, 0), 3, 1),
-            ((0, 1, 0), 4, 5),
-            ((0, -1, 0), 5, 4),
+    ) -> Vec<(i32, i32, i32)> {
+        // `BlockFacing.ALLFACES`: north, east, south, west, up, down.
+        const FACES: [(i32, i32, i32); 6] = [
+            (0, 0, -1),
+            (1, 0, 0),
+            (0, 0, 1),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
         ];
+        let mut lit = Vec::new();
         let Some(assets) = state.assets.as_deref() else {
-            return;
+            return lit;
         };
         let Some(fire_id) = assets
             .block_by_code("fire")
             .and_then(|block| block.block_id)
         else {
-            return;
+            return lit;
         };
-        let chance = (1.0 - 0.1 * (holes.len().saturating_sub(1) as f32)).clamp(0.5, 1.0);
+        let charcoal_pit_id = assets
+            .block_by_code("charcoalpit")
+            .and_then(|block| block.block_id);
+        // `PlayerByUid(startedByPlayerUid)?.Entity ?? NearestPlayer(...)`:
+        // any online player will do, so only "nobody online" matters.
+        let has_player =
+            state.world.player_by_uid(started_by).is_some() || state.world.player_count() > 0;
+        let chance = (1.0 - 0.1 * (holes.len() as f32 - 1.0)).clamp(0.5, 1.0) as f64;
         let mut seed = 0x9e37_79b9_7f4a_7c15
             ^ state.world.total_seconds() as u64
             ^ ((origin.0 as u64) << 32)
             ^ (origin.2 as u64);
         for hole in holes {
+            let pile_ignitable = crate::session::is_ignitable_ground_storage(state, *hole);
+            let coal_ignitable = crate::session::is_ignitable_coal_pile(state, *hole);
+            if has_player && (pile_ignitable || coal_ignitable) {
+                if next_charcoal_random(&mut seed) < chance {
+                    let ignited = if pile_ignitable {
+                        crate::session::ignite_ground_storage(state, *hole)
+                    } else {
+                        crate::session::ignite_coal_pile(state, *hole)
+                    };
+                    if ignited {
+                        lit.push(*hole);
+                    }
+                }
+                continue;
+            }
             let id = crate::blocks::effective_block_id(state, *hole);
-            if id == 0 {
+            if id == 0 || Some(id) == charcoal_pit_id {
                 continue;
             }
-            if assets
-                .block(id)
-                .and_then(|block| block.blockclass.as_deref())
-                == Some("BlockCharcoalPit")
-            {
-                continue;
-            }
-            for (delta, _, _) in FACES {
+            for delta in FACES {
                 let fire_pos = (hole.0 + delta.0, hole.1 + delta.1, hole.2 + delta.2);
                 if crate::blocks::effective_block_id(state, fire_pos) == 0
-                    && next_charcoal_random(&mut seed) < chance as f64
+                    && next_charcoal_random(&mut seed) < chance
                 {
                     state.worldsim.set_block(state, fire_pos, fire_id);
                 }
             }
         }
+        lit
     }
 
     fn convert_charcoal_pit(
